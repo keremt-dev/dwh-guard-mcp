@@ -23,12 +23,28 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+# Repo içi doğrudan kullanımda kopya gerekmeden dwh_guard/masking.py bulunabilsin
+_REPO_MOD = HERE.parent.parent / "dwh_guard"
+if _REPO_MOD.is_dir():
+    sys.path.insert(1, str(_REPO_MOD))
+
+
+def _emit(blocks: list, note: str) -> None:
+    out = {"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                  "updatedMCPToolOutput": blocks, "additionalContext": note}}
+    # ensure_ascii=True: çıktı saf ASCII olur, konsol kodlamasından bağımsızdır.
+    sys.stdout.buffer.write(json.dumps(out).encode("ascii"))
+    sys.stdout.buffer.flush()
+
 
 try:
-    from masking import mask_text, mask_value  # dwh_guard/masking.py kopyası
+    from masking import mask_text, mask_value  # dwh_guard/masking.py
 except ImportError:
-    print("redact hook: masking.py bulunamadı; hook klasörüne kopyalayın.", file=sys.stderr)
-    sys.exit(0)  # çıktıyı engellemeyiz; asıl koruma sunucuda
+    # Kapalı başarısızlık (fail-closed): maskeleme modülü yoksa MCP çıktısı gizlenir
+    print("redact hook: masking.py bulunamadı; çıktı güvenlik gereği gizlendi.", file=sys.stderr)
+    _emit([{"type": "text", "text": "[dwh-guard hook: masking modulu eksik, cikti gizlendi]"}],
+          "dwh-guard hook hatasi: masking.py bulunamadi")
+    sys.exit(0)
 
 
 def _mask_response(resp):
@@ -52,22 +68,18 @@ def _mask_response(resp):
     return [{"type": "text", "text": json.dumps(masked, ensure_ascii=False)}], n
 
 
-def _emit(blocks: list, note: str) -> None:
-    out = {"hookSpecificOutput": {"hookEventName": "PostToolUse",
-                                  "updatedMCPToolOutput": blocks, "additionalContext": note}}
-    # ensure_ascii=True: çıktı saf ASCII olur, konsol kodlamasından bağımsızdır.
-    sys.stdout.buffer.write(json.dumps(out).encode("ascii"))
-    sys.stdout.buffer.flush()
-
-
 def main() -> None:
-    raw = sys.stdin.buffer.read().decode("utf-8", errors="replace").lstrip("﻿")
+    raw = sys.stdin.buffer.read().decode("utf-8", errors="replace").lstrip("\ufeff")
     if os.environ.get("DWH_HOOK_DEBUG") == "1":
+        # Hata ayıklama günlüğü dahi maskelenerek yazılır (diske ham PII düşmesin)
+        masked_raw, _ = mask_text(raw)
         with (HERE / "hook_stdin.log").open("a", encoding="utf-8") as f:
-            f.write(raw + "\n")
+            f.write(masked_raw + "\n")
     try:
         data = json.loads(raw)
     except json.JSONDecodeError:
+        _emit([{"type": "text", "text": "[dwh-guard hook: gecersiz JSON, cikti gizlendi]"}],
+              "dwh-guard hook hatasi: JSONDecodeError")
         return
     if not str(data.get("tool_name", "")).startswith("mcp__"):
         return

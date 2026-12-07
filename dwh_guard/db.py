@@ -11,20 +11,33 @@ from sqlalchemy import types as sqltypes
 
 
 class Database:
-    def __init__(self, url: str, session_init_sql: list[str], connect_args: dict | None = None):
+    def __init__(self, url: str, session_init_sql: list[str], connect_args: dict | None = None,
+                 pool_size: int | None = None, max_overflow: int | None = None,
+                 pool_timeout: int | None = None):
         # connect_args örn. Trino: {"session_properties": {"query_max_execution_time": "30s"},
         #                          "http_scheme": "https", "verify": "C:/certs/ca.pem"}
-        self.engine = create_engine(url, pool_pre_ping=True, connect_args=connect_args or {})
+        kwargs: dict[str, Any] = {"pool_pre_ping": True, "connect_args": connect_args or {}}
+        if not url.lower().startswith("sqlite"):
+            if pool_size is not None:
+                kwargs["pool_size"] = pool_size
+            if max_overflow is not None:
+                kwargs["max_overflow"] = max_overflow
+            if pool_timeout is not None:
+                kwargs["pool_timeout"] = pool_timeout
+        self.engine = create_engine(url, **kwargs)
         self.session_init_sql = session_init_sql
 
     def inspector(self):
         return inspect(self.engine)
 
+    def _run_session_init(self, conn) -> None:
+        for s in self.session_init_sql:
+            conn.exec_driver_sql(s)
+
     def execute(self, sql: str, max_rows: int) -> tuple[list[str], list[tuple]]:
         with self.engine.connect() as conn:
             try:
-                for s in self.session_init_sql:
-                    conn.exec_driver_sql(s)
+                self._run_session_init(conn)
                 res = conn.exec_driver_sql(sql)
                 cols = list(res.keys())
                 rows = [tuple(r) for r in res.fetchmany(max_rows + 1)]
@@ -34,12 +47,12 @@ class Database:
             finally:
                 conn.rollback()
 
-
     def query(self, sql: str, params: dict, max_rows: int) -> tuple[list[str], list[tuple]]:
         """Parametreli metadata sorgusu (information_schema vb.); kullanıcı SQL'i için DEĞİL."""
         from sqlalchemy import text
         with self.engine.connect() as conn:
             try:
+                self._run_session_init(conn)
                 res = conn.execute(text(sql), params)
                 cols = list(res.keys())
                 rows = [tuple(r) for r in res.fetchmany(max_rows + 1)]

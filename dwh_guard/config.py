@@ -69,15 +69,24 @@ class Config:
     pii_patterns: list[str]
     pii_columns: list[str]                 # "schema.tablo.kolon" biçiminde
     k_anonymity: int = 5
+    run_check_min_rows: int = 0            # >0 ise değer agregatı (SUM/AVG/MIN/MAX) için min satır
     max_distinct_for_distribution: int = 200
     max_top_n: int = 50
     audit_log: str = "audit.jsonl"
     audit_include_results: bool = True
+    audit_max_bytes: int = 10 * 1024 * 1024
+    audit_backup_count: int = 5
     tokens: dict[str, str] = field(default_factory=dict)   # token -> etiket
+    token_schemas: dict[str, list[str]] = field(default_factory=dict)  # token -> izinli şemalar (RBAC)
     allowed_hosts: list[str] = field(default_factory=list)
+    auth_rate_limit: int = 10              # IP başına pencere içi en fazla başarısız 401 denemesi
+    auth_rate_window_s: int = 60
     allowed_catalogs: list[str] = field(default_factory=list)   # Trino: catalog.schema.tablo
     connect_args: dict = field(default_factory=dict)            # sürücüye geçen ek bağlantı ayarları
     validate_prefix: str | None = None                          # validate_sql için EXPLAIN öneki
+    pool_size: int | None = None
+    max_overflow: int | None = None
+    pool_timeout: int | None = None
 
     @staticmethod
     def load(path: str | os.PathLike) -> "Config":
@@ -108,9 +117,14 @@ class Config:
         aud = raw.get("audit", {})
         http = raw.get("http", {})
         tokens = {}
+        token_schemas: dict[str, list[str]] = {}
         for item in http.get("tokens", []) or []:
             if item.get("token"):
-                tokens[item["token"]] = item.get("label", "anonim")
+                tok = item["token"]
+                tokens[tok] = item.get("label", "anonim")
+                if item.get("allowed_schemas"):
+                    token_schemas[tok] = [s.lower() for s in item["allowed_schemas"]]
+        pool = db.get("pool") or {}
         return Config(
             db_url=url,
             dialect=dialect,
@@ -121,13 +135,22 @@ class Config:
             pii_patterns=pii.get("column_patterns", []) or [],
             pii_columns=[c.lower() for c in pii.get("columns", []) or []],
             k_anonymity=int(lim.get("k_anonymity", 5)),
+            run_check_min_rows=int(lim.get("run_check_min_rows", 0)),
             max_distinct_for_distribution=int(lim.get("max_distinct_for_distribution", 200)),
             max_top_n=int(lim.get("max_top_n", 50)),
             audit_log=aud.get("path", "audit.jsonl"),
             audit_include_results=bool(aud.get("include_results", True)),
+            audit_max_bytes=int(aud.get("max_bytes", 10 * 1024 * 1024)),
+            audit_backup_count=int(aud.get("backup_count", 5)),
             tokens=tokens,
+            token_schemas=token_schemas,
             allowed_hosts=http.get("allowed_hosts", []) or [],
+            auth_rate_limit=int(http.get("auth_rate_limit", 10)),
+            auth_rate_window_s=int(http.get("auth_rate_window_s", 60)),
             allowed_catalogs=[s.lower() for s in db.get("allowed_catalogs", []) or []],
             connect_args=db.get("connect_args", {}) or {},
             validate_prefix=db.get("validate_prefix"),
+            pool_size=int(pool["size"]) if "size" in pool else None,
+            max_overflow=int(pool["max_overflow"]) if "max_overflow" in pool else None,
+            pool_timeout=int(pool["timeout"]) if "timeout" in pool else None,
         )

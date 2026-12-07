@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dwh-guard-mcp"
+version = "0.2.0"
+description = "Yapay zeka ajanları için korumalı veri ambarı erişim MCP sunucusu"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=2.3,<3",
+    "sqlglot>=30",
+    "SQLAlchemy>=2.0",
+    "PyYAML>=6",
+    "uvicorn>=0.30",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3"]
+trino = ["trino[sqlalchemy]"]
+mssql = ["pyodbc"]
+oracle = ["oracledb"]
+keyring = ["keyring>=25"]
+dev = ["pytest>=8", "httpx2"]
+
+[project.scripts]
+dwh-guard = "dwh_guard.server:main"
+
+[tool.setuptools.packages.find]
+include = ["dwh_guard*"]

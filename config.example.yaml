@@ -10,6 +10,11 @@ database:
   # sqlglot_dialect: postgres          # URL'den çıkarılamazsa elle verin
   allowed_schemas: [dwh, stg]           # ajan yalnızca bu şemaları görür
   default_schema: dwh
+  # Bağlantı havuzu (isteğe bağlı, SQLite dışında geçerli):
+  # pool:
+  #   size: 5
+  #   max_overflow: 10
+  #   timeout: 30
   # Her sorgudan önce aynı işlemde çalışır (lehçeye göre):
   session_init_sql:
     - SET TRANSACTION READ ONLY         # PostgreSQL
@@ -44,17 +49,25 @@ pii:
 
 limits:
   k_anonymity: 5                      # value_distribution: < k satırlı gruplar gizlenir
+  run_check_min_rows: 0               # >0 (ör. 5) ise SUM/AVG/MIN/MAX için en az bu kadar satır gerekir
   max_distinct_for_distribution: 200
   max_top_n: 50
 
 audit:
   path: logs/audit.jsonl              # müşteri ağında kalır
   include_results: true
+  max_bytes: 10485760                 # 10 MB üstünde dosya döndürülür (0 = sınırsız)
+  backup_count: 5
 
 http:
   # Danışman başına ayrı token: denetim kaydında kim olduğu görünür.
+  # İsteğe bağlı allowed_schemas ile token bazlı şema yetkisi (RBAC) daraltılabilir.
   tokens:
     - label: danisman-1
       token: ${DWH_GUARD_TOKEN_1}
-  # DNS rebinding koruması için sunucunun erişildiği host adları (boşsa kapalı)
+      # allowed_schemas: [dwh]
+  # Başarısız 401 denemelerinde IP bazlı hız sınırlama (brute-force koruması)
+  auth_rate_limit: 10
+  auth_rate_window_s: 60
+  # DNS rebinding koruması için sunucunun erişildiği host adları (boşsa uyarı verir ve kapanır)
   allowed_hosts: ["dwh-guard.musteri.local:8765"]

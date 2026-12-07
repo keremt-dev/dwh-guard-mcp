@@ -10,16 +10,38 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-# HTTP katmanında token etiketiyle doldurulur; stdio modunda "yerel"
+# HTTP katmanında token etiketi ve izinli şemalarıyla doldurulur; stdio modunda "yerel" / None
 CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("dwh_guard_client", default="yerel")
+CLIENT_SCHEMAS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
+    "dwh_guard_client_schemas", default=None
+)
 
 
 class AuditLog:
-    def __init__(self, path: str, include_results: bool = True):
+    def __init__(self, path: str, include_results: bool = True,
+                 max_bytes: int = 10 * 1024 * 1024, backup_count: int = 5):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.include_results = include_results
+        self.max_bytes = max(0, int(max_bytes))
+        self.backup_count = max(0, int(backup_count))
         self._lock = threading.Lock()
+
+    def _rotate_if_needed(self) -> None:
+        if self.max_bytes <= 0 or not self.path.exists():
+            return
+        if self.path.stat().st_size < self.max_bytes:
+            return
+        if self.backup_count == 0:
+            self.path.unlink(missing_ok=True)
+            return
+        for idx in range(self.backup_count, 0, -1):
+            src = self.path if idx == 1 else Path(f"{self.path}.{idx - 1}")
+            dst = Path(f"{self.path}.{idx}")
+            if src.exists():
+                if dst.exists():
+                    dst.unlink()
+                src.replace(dst)
 
     def write(self, event: str, **fields: Any) -> None:
         rec = {
@@ -32,6 +54,7 @@ class AuditLog:
             rec.pop("result", None)
         line = json.dumps(rec, ensure_ascii=False, default=str)
         with self._lock:
+            self._rotate_if_needed()
             with self.path.open("a", encoding="utf-8") as f:
                 f.write(line + "\n")
 

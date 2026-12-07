@@ -10,19 +10,23 @@ yalnızca metadata, profil istatistikleri ve tek satırlık toplu kontrol sonuç
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import hmac
 import json
 import re
+import sys
+import threading
+import time
 from typing import Any, Callable
 
 import sqlglot
 from sqlglot import exp
 from mcp.server.mcpserver import MCPServer
 
-from .audit import CLIENT, AuditLog, Timer
+from .audit import CLIENT, CLIENT_SCHEMAS, AuditLog, Timer
 from .config import Config
 from .db import Database, sanitize_error, to_jsonable, type_family
-from .guard import DANGEROUS_FUNC, GuardViolation, SqlGuard
+from .guard import GuardViolation, SqlGuard
 from .masking import mask_value
 
 INSTRUCTIONS = """\
@@ -72,11 +76,29 @@ def suppress_free_text(v: Any, literals: set[str]) -> Any:
 
 
 def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None) -> MCPServer:
-    db = db or Database(cfg.db_url, cfg.session_init_sql, cfg.connect_args)
-    audit = audit or AuditLog(cfg.audit_log, cfg.audit_include_results)
+    db = db or Database(
+        cfg.db_url, cfg.session_init_sql, cfg.connect_args,
+        pool_size=cfg.pool_size, max_overflow=cfg.max_overflow, pool_timeout=cfg.pool_timeout,
+    )
+    audit = audit or AuditLog(
+        cfg.audit_log, cfg.audit_include_results,
+        max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count,
+    )
     guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
                      cfg.allowed_catalogs)
-    server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.1.0")
+    server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
+
+    def effective_allowed_schemas() -> list[str] | None:
+        """None = sınırsız (config'te allowed_schemas yok, token kısıtı yok).
+        Liste = yalnızca bu şemalar; token kısıtı varsa kesişim BOŞ olabilir ve o zaman hiçbir
+        şema izinli değildir (boş liste "sınırsız" sayılmaz)."""
+        tok_schemas = CLIENT_SCHEMAS.get()
+        if tok_schemas is None:
+            return cfg.allowed_schemas or None
+        if not cfg.allowed_schemas:
+            return list(tok_schemas)
+        allowed = set(cfg.allowed_schemas)
+        return [s for s in tok_schemas if s in allowed]
 
     # ---------- ortak yardımcılar ----------
     def call(tool: str, args: dict, fn: Callable[[], dict], sql_for_errors: str = "") -> dict:
@@ -102,8 +124,9 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
 
     def resolve_schema(schema: str | None) -> str | None:
         s = (schema or cfg.default_schema or "")
-        if cfg.allowed_schemas and s.lower() not in cfg.allowed_schemas:
-            raise GuardViolation(f"Şema izinli değil: {s or '(boş)'} — izinli: {cfg.allowed_schemas}")
+        allowed = effective_allowed_schemas()
+        if allowed is not None and s.lower() not in allowed:
+            raise GuardViolation(f"Şema izinli değil: {s or '(boş)'} — izinli: {allowed}")
         return s or None
 
     def get_columns(schema: str | None, table: str) -> list[dict]:
@@ -131,8 +154,9 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         """İzinli şemaları listeler."""
         def fn():
             names = db.inspector().get_schema_names()
-            if cfg.allowed_schemas:
-                names = [n for n in names if n.lower() in cfg.allowed_schemas]
+            allowed = effective_allowed_schemas()
+            if allowed is not None:
+                names = [n for n in names if n.lower() in allowed]
             return {"semalar": names}
         return call("list_schemas", {}, fn)
 
@@ -181,14 +205,28 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             s = resolve_schema(schema)
             lim = max(1, min(int(limit), 10000))
             rows: list[tuple] = []
-            if cfg.dialect == "sqlite":
+
+            def _via_inspector() -> list[tuple]:
                 insp = db.inspector()
+                acc: list[tuple] = []
                 for t in insp.get_table_names(schema=s) + insp.get_view_names(schema=s):
-                    rows += [(t, c["name"], str(c["type"])) for c in insp.get_columns(t, schema=s)]
+                    acc += [(t, c["name"], str(c["type"])) for c in insp.get_columns(t, schema=s)]
+                return acc
+
+            if cfg.dialect in ("sqlite", "oracle"):
+                rows = _via_inspector()
             else:
-                _, rows = db.query(
-                    "SELECT table_name, column_name, data_type FROM information_schema.columns "
-                    "WHERE table_schema = :s ORDER BY table_name, ordinal_position", {"s": s}, 200000)
+                try:
+                    params: dict[str, Any] = {"s": s}
+                    where = "table_schema = :s"
+                    if len(cfg.allowed_catalogs) == 1 and cfg.dialect == "trino":
+                        where += " AND lower(table_catalog) = :c"
+                        params["c"] = cfg.allowed_catalogs[0]
+                    _, rows = db.query(
+                        f"SELECT table_name, column_name, data_type FROM information_schema.columns "
+                        f"WHERE {where} ORDER BY table_name, ordinal_position", params, 200000)
+                except Exception:
+                    rows = _via_inspector()
             out = []
             needle = (contains or "").lower()
             for t, c, ty in rows:
@@ -293,9 +331,33 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         kontrolleri). Kurallar sunucu talimatlarında. purpose: kontrolün amacı (denetim kaydına yazılır)."""
         def fn():
             g = guard.check(sql)
-            cols, rows = db.execute(g.sql, 1)
+            if CLIENT_SCHEMAS.get() is not None and g.tree is not None:
+                guard.check_tables(g.tree, set(effective_allowed_schemas() or []))
+            exec_sql = g.sql
+            enforce_k = (cfg.run_check_min_rows > 0 and g.has_value_aggs
+                         and g.has_from and g.tree is not None)
+            if enforce_k:
+                checked = g.tree.copy()
+                checked.append("expressions", exp.Count(this=exp.Star()).as_("__dwh_guard_cnt"))
+                exec_sql = checked.sql(dialect=cfg.dialect)
+            cols, rows = db.execute(exec_sql, 1)
             row = rows[0] if rows else tuple(None for _ in cols)
-            out = {k: suppress_free_text(to_jsonable(v), g.string_literals) for k, v in zip(cols, row)}
+            pairs = list(zip(cols, row))
+            if enforce_k:
+                cnt_val = None
+                filtered = []
+                for k_col, v_val in pairs:
+                    if k_col == "__dwh_guard_cnt":
+                        cnt_val = int(v_val or 0)
+                    else:
+                        filtered.append((k_col, v_val))
+                if cnt_val is not None and cnt_val < cfg.run_check_min_rows:
+                    raise GuardViolation(
+                        f"Sorgu {cfg.run_check_min_rows} satırdan az kayıttan hesaplandı "
+                        "(k-anonimlik); değer agregatları gizlendi."
+                    )
+                pairs = filtered
+            out = {k: suppress_free_text(to_jsonable(v), g.string_literals) for k, v in pairs}
             return {"durum": "OK", "sonuc": out, "calistirilan_sql": g.sql}
         return call("run_check", {"sql": sql, "purpose": purpose}, fn, sql_for_errors=sql)
 
@@ -311,10 +373,9 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             if len(stmts) != 1:
                 raise GuardViolation("Tam olarak bir SQL ifadesi gönderilmeli.")
             tree = stmts[0]
-            for f in tree.find_all(exp.Func):
-                name = f.this if isinstance(f, exp.Anonymous) else f.sql_name()
-                if isinstance(name, str) and DANGEROUS_FUNC.match(name):
-                    raise GuardViolation(f"Fonksiyon izinli değil: {name}")
+            guard.check_explain_safety(tree)
+            if CLIENT_SCHEMAS.get() is not None:
+                guard.check_tables(tree, set(effective_allowed_schemas() or []))
             out: dict[str, Any] = {"sozdizimi": "OK", "ifade_turu": type(tree).__name__}
             try:
                 guard.check(sql)
@@ -322,9 +383,6 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             except GuardViolation as e:
                 out["run_check_uyumlu"] = False
                 out["run_check_nedeni"] = str(e)
-            # EXPLAIN de olsa: izinsiz katalog/şema ve tablo fonksiyonları (Trino system.query
-            # geçişi gibi) yasak
-            guard._check_tables(tree)
             prefix = cfg.validate_prefix or _EXPLAIN_PREFIX.get(cfg.dialect)
             if prefix is None:
                 out["derleme"] = f"{cfg.dialect} için EXPLAIN desteklenmiyor (prototip)."
@@ -347,38 +405,98 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     return server
 
 
-# ---------- HTTP: Bearer token doğrulama ----------
-class BearerAuth:
-    """Saf ASGI ara katmanı. Token -> etiket eşlemesi; etiket denetim kaydına yazılır."""
+# ---------- HTTP: Sağlık ucu + Bearer token doğrulama ----------
+class HealthEndpoint:
+    """GET /health için salt-durum ASGI sarmalayıcı (kimlik bilgisi/metadata sızdırmaz)."""
 
-    def __init__(self, app, tokens: dict[str, str], audit: AuditLog):
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") == "/health" and scope.get("method") == "GET":
+            body = json.dumps({"status": "ok"}).encode()
+            await send({"type": "http.response.start", "status": 200,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
+
+
+class BearerAuth:
+    """Saf ASGI ara katmanı. Token -> etiket/şema eşlemesi ve IP bazlı 401 hız sınırlaması."""
+
+    def __init__(self, app, tokens: dict[str, str], audit: AuditLog,
+                 token_schemas: dict[str, list[str]] | None = None,
+                 rate_limit: int = 10, rate_window_s: int = 60):
         self.app, self.tokens, self.audit = app, tokens, audit
+        self.token_schemas = token_schemas or {}
+        self.rate_limit = max(0, int(rate_limit))
+        self.rate_window_s = max(1, int(rate_window_s))
+        self._failures: dict[str, deque[float]] = {}
+        self._lock = threading.Lock()
+
+    def _check_rate_limited(self, ip: str, now: float) -> bool:
+        if self.rate_limit <= 0:
+            return False
+        cutoff = now - self.rate_window_s
+        with self._lock:
+            q = self._failures.get(ip)
+            if not q:
+                return False
+            while q and q[0] < cutoff:
+                q.popleft()
+            return len(q) >= self.rate_limit
+
+    def _record_failure(self, ip: str, now: float) -> None:
+        if self.rate_limit <= 0:
+            return
+        cutoff = now - self.rate_window_s
+        with self._lock:
+            q = self._failures.setdefault(ip, deque())
+            while q and q[0] < cutoff:
+                q.popleft()
+            q.append(now)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
+        client = scope.get("client") or ("?", 0)
+        ip = str(client[0])
+        now = time.monotonic()
+        if self._check_rate_limited(ip, now):
+            self.audit.write("auth_rate_limited", remote=ip, path=scope.get("path"))
+            body = json.dumps({"error": "too_many_requests"}).encode()
+            await send({"type": "http.response.start", "status": 429,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"retry-after", str(self.rate_window_s).encode())]})
+            await send({"type": "http.response.body", "body": body})
+            return
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
         auth = headers.get(b"authorization", b"").decode("latin-1")
         label = None
+        matched_tok = None
         if auth[:7].lower() == "bearer ":
             presented = auth[7:].strip()
             for tok, lab in self.tokens.items():
                 if hmac.compare_digest(tok.encode(), presented.encode()):
                     label = lab
+                    matched_tok = tok
         if label is None:
-            client = scope.get("client") or ("?", 0)
-            self.audit.write("auth_failed", remote=f"{client[0]}", path=scope.get("path"))
+            self._record_failure(ip, now)
+            self.audit.write("auth_failed", remote=ip, path=scope.get("path"))
             body = json.dumps({"error": "unauthorized"}).encode()
             await send({"type": "http.response.start", "status": 401,
                         "headers": [(b"content-type", b"application/json"),
                                     (b"www-authenticate", b"Bearer")]})
             await send({"type": "http.response.body", "body": body})
             return
-        reset = CLIENT.set(label)
+        reset_client = CLIENT.set(label)
+        reset_schemas = CLIENT_SCHEMAS.set(self.token_schemas.get(matched_tok))
         try:
             await self.app(scope, receive, send)
         finally:
-            CLIENT.reset(reset)
+            CLIENT_SCHEMAS.reset(reset_schemas)
+            CLIENT.reset(reset_client)
 
 
 def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, insecure_no_auth: bool = False):
@@ -388,13 +506,18 @@ def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, i
         ts = TransportSecuritySettings(enable_dns_rebinding_protection=True,
                                        allowed_hosts=cfg.allowed_hosts, allowed_origins=[])
     else:
+        print("UYARI: http.allowed_hosts boş; DNS rebinding koruması kapalı. "
+              "Üretim ortamında sunucu host adını http.allowed_hosts içine ekleyin.", file=sys.stderr)
         ts = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     app = server.streamable_http_app(stateless_http=True, json_response=True, transport_security=ts, host=host)
     if insecure_no_auth:
-        return app
+        return HealthEndpoint(app)
     if not cfg.tokens:
         raise SystemExit("HTTP modunda en az bir token gerekli (http.tokens). Yerel deneme için --insecure-no-auth.")
-    return BearerAuth(app, cfg.tokens, audit)
+    return HealthEndpoint(
+        BearerAuth(app, cfg.tokens, audit, token_schemas=cfg.token_schemas,
+                   rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)
+    )
 
 
 def main(argv: list[str] | None = None) -> None:

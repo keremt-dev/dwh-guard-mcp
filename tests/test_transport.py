@@ -93,3 +93,86 @@ def test_http_with_token_and_client_label(http_server, cfg):
     recs = [json.loads(x) for x in open(cfg.audit_log, encoding="utf-8")]
     call = [r for r in recs if r["event"] == "tool_call"][-1]
     assert call["client"] == "test-danisman", call
+
+
+def test_http_health_endpoint_no_auth(http_server):
+    import httpx2 as httpx
+    health_url = http_server.rsplit("/mcp", 1)[0] + "/health"
+    r = httpx.get(health_url)
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+def test_http_rate_limit_and_token_schema_rbac(demo_path, tmp_path):
+    import httpx2 as httpx
+    from mcp.client.streamable_http import streamable_http_client
+
+    audit_path = (tmp_path / "audit.jsonl").as_posix()
+    cfg_file = tmp_path / "config.yaml"
+    cfg_file.write_text(json.dumps({
+        "database": {"url": f"sqlite:///{demo_path.as_posix()}", "allowed_schemas": ["main", "diger"],
+                     "default_schema": "main", "session_init_sql": []},
+        "pii": {"column_patterns": []},
+        "audit": {"path": audit_path, "include_results": True},
+        "http": {
+            "tokens": [
+                {"label": "kisitli", "token": "tok-diger", "allowed_schemas": ["diger"]},
+                # Config'teki izinli şemalarla kesişimi BOŞ: hiçbir şemaya erişememeli (sınırsız değil)
+                {"label": "kesisimsiz", "token": "tok-hr", "allowed_schemas": ["hr"]},
+            ],
+            "auth_rate_limit": 2,
+            "auth_rate_window_s": 60,
+            "allowed_hosts": [],
+        },
+    }), encoding="utf-8")
+
+    port = _free_port()
+    proc = subprocess.Popen([sys.executable, "-m", "dwh_guard.server", "--config", str(cfg_file),
+                             "--transport", "http", "--port", str(port)], cwd=str(ROOT),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    for _ in range(100):
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            time.sleep(0.1)
+    else:
+        proc.kill()
+        raise RuntimeError(proc.stderr.read().decode())
+
+    url = f"http://127.0.0.1:{port}/mcp"
+    try:
+        # 1) Token bazlı RBAC: 'tok-diger' yalnızca 'diger' şemasına yetkili, 'main' reddedilmeli
+        async def go_rbac():
+            async with httpx.AsyncClient(headers={"Authorization": "Bearer tok-diger"}) as hc:
+                async with Client(streamable_http_client(url, http_client=hc)) as c:
+                    r1 = await c.call_tool("list_tables", {"schema": "main"})
+                    r2 = await c.call_tool("run_check", {"sql": "SELECT COUNT(*) FROM main.musteri"})
+                    return _text(r1), _text(r2)
+
+        r1, r2 = anyio.run(go_rbac)
+        assert r1["durum"] == "REDDEDILDI" and "izinli değil" in r1["neden"]
+        assert r2["durum"] == "REDDEDILDI" and "Şema" in r2["neden"]
+
+        async def go_empty():
+            async with httpx.AsyncClient(headers={"Authorization": "Bearer tok-hr"}) as hc:
+                async with Client(streamable_http_client(url, http_client=hc)) as c:
+                    s = await c.call_tool("list_schemas", {})
+                    t = await c.call_tool("list_tables", {})
+                    q = await c.call_tool("run_check", {"sql": "SELECT COUNT(*) AS n FROM musteri"})
+                    return _text(s), _text(t), _text(q)
+
+        s, t, q = anyio.run(go_empty)
+        assert s["semalar"] == [], s
+        assert t["durum"] == "REDDEDILDI", t
+        assert q["durum"] == "REDDEDILDI" and "Şema" in q["neden"], q
+
+        # 2) Hız sınırlama: 2 başarısız 401 sonrası 3. deneme 429 dönmeli
+        hdrs = {"Accept": "application/json, text/event-stream", "Authorization": "Bearer yanlis"}
+        assert httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=hdrs).status_code == 401
+        assert httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=hdrs).status_code == 401
+        assert httpx.post(url, json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=hdrs).status_code == 429
+        events = [json.loads(x)["event"] for x in open(audit_path, encoding="utf-8")]
+        assert "auth_rate_limited" in events
+    finally:
+        proc.terminate()
+        proc.wait(5)
