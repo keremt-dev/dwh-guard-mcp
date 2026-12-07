@@ -116,6 +116,8 @@ def test_http_rate_limit_and_token_schema_rbac(demo_path, tmp_path):
         "http": {
             "tokens": [
                 {"label": "kisitli", "token": "tok-diger", "allowed_schemas": ["diger"]},
+                # Config'teki izinli şemalarla kesişimi BOŞ: hiçbir şemaya erişememeli (sınırsız değil)
+                {"label": "kesisimsiz", "token": "tok-hr", "allowed_schemas": ["hr"]},
             ],
             "auth_rate_limit": 2,
             "auth_rate_window_s": 60,
@@ -150,6 +152,19 @@ def test_http_rate_limit_and_token_schema_rbac(demo_path, tmp_path):
         r1, r2 = anyio.run(go_rbac)
         assert r1["durum"] == "REDDEDILDI" and "izinli değil" in r1["neden"]
         assert r2["durum"] == "REDDEDILDI" and "Şema" in r2["neden"]
+
+        async def go_empty():
+            async with httpx.AsyncClient(headers={"Authorization": "Bearer tok-hr"}) as hc:
+                async with Client(streamable_http_client(url, http_client=hc)) as c:
+                    s = await c.call_tool("list_schemas", {})
+                    t = await c.call_tool("list_tables", {})
+                    q = await c.call_tool("run_check", {"sql": "SELECT COUNT(*) AS n FROM musteri"})
+                    return _text(s), _text(t), _text(q)
+
+        s, t, q = anyio.run(go_empty)
+        assert s["semalar"] == [], s
+        assert t["durum"] == "REDDEDILDI", t
+        assert q["durum"] == "REDDEDILDI" and "Şema" in q["neden"], q
 
         # 2) Hız sınırlama: 2 başarısız 401 sonrası 3. deneme 429 dönmeli
         hdrs = {"Accept": "application/json, text/event-stream", "Authorization": "Bearer yanlis"}

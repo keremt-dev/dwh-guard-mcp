@@ -88,12 +88,15 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                      cfg.allowed_catalogs)
     server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
 
-    def effective_allowed_schemas() -> list[str]:
+    def effective_allowed_schemas() -> list[str] | None:
+        """None = sınırsız (config'te allowed_schemas yok, token kısıtı yok).
+        Liste = yalnızca bu şemalar; token kısıtı varsa kesişim BOŞ olabilir ve o zaman hiçbir
+        şema izinli değildir (boş liste "sınırsız" sayılmaz)."""
         tok_schemas = CLIENT_SCHEMAS.get()
         if tok_schemas is None:
-            return cfg.allowed_schemas
+            return cfg.allowed_schemas or None
         if not cfg.allowed_schemas:
-            return tok_schemas
+            return list(tok_schemas)
         allowed = set(cfg.allowed_schemas)
         return [s for s in tok_schemas if s in allowed]
 
@@ -122,7 +125,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     def resolve_schema(schema: str | None) -> str | None:
         s = (schema or cfg.default_schema or "")
         allowed = effective_allowed_schemas()
-        if allowed and s.lower() not in allowed:
+        if allowed is not None and s.lower() not in allowed:
             raise GuardViolation(f"Şema izinli değil: {s or '(boş)'} — izinli: {allowed}")
         return s or None
 
@@ -152,7 +155,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         def fn():
             names = db.inspector().get_schema_names()
             allowed = effective_allowed_schemas()
-            if allowed:
+            if allowed is not None:
                 names = [n for n in names if n.lower() in allowed]
             return {"semalar": names}
         return call("list_schemas", {}, fn)
@@ -329,7 +332,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         def fn():
             g = guard.check(sql)
             if CLIENT_SCHEMAS.get() is not None and g.tree is not None:
-                guard.check_tables(g.tree, set(effective_allowed_schemas()))
+                guard.check_tables(g.tree, set(effective_allowed_schemas() or []))
             exec_sql = g.sql
             enforce_k = (cfg.run_check_min_rows > 0 and g.has_value_aggs
                          and g.has_from and g.tree is not None)
@@ -372,7 +375,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             tree = stmts[0]
             guard.check_explain_safety(tree)
             if CLIENT_SCHEMAS.get() is not None:
-                guard.check_tables(tree, set(effective_allowed_schemas()))
+                guard.check_tables(tree, set(effective_allowed_schemas() or []))
             out: dict[str, Any] = {"sozdizimi": "OK", "ifade_turu": type(tree).__name__}
             try:
                 guard.check(sql)

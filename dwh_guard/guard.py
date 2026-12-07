@@ -180,6 +180,8 @@ class SqlGuard:
     def check_tables(self, tree: exp.Expression,
                      allowed_schemas_override: set[str] | None = None) -> list[str]:
         cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
+        # Override verildiyse (token bazlı RBAC) BOŞ küme "hiçbir şema" demektir, "sınırsız" değil.
+        restrict = allowed_schemas_override is not None or bool(self.allowed_schemas)
         eff_allowed = self.allowed_schemas if allowed_schemas_override is None else allowed_schemas_override
         out = []
         for t in tree.find_all(exp.Table):
@@ -201,7 +203,7 @@ class SqlGuard:
                     f"Katalog izinli değil: {catalog} — izinli: {sorted(self.allowed_catalogs) or '(yok)'}. "
                     "Kataloğu yazmadan schema.tablo biçimini kullanın.")
             eff = schema or self.default_schema
-            if eff_allowed and eff not in eff_allowed:
+            if restrict and eff not in eff_allowed:
                 raise GuardViolation(
                     f"Şema izinli değil: {eff or '(şemasız)'} — izinli: {sorted(eff_allowed)}")
             out.append(f"{eff}.{name}")

@@ -74,12 +74,16 @@ _SECRET_KV = re.compile(
     r"(?i)\b(?:password|passwd|pwd|api_key|apikey|secret_key|access_token)\s*[:=]\s*['\"]?[^\s'\",;}{]{6,}['\"]?"
 )
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
-_IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[0-9A-Z]{4}){3,7}(?:\s?[0-9A-Z]{1,4})?\b")
-# Prefiksli (+90 / 0) GSM + sabit hatlar (02xx-05xx, 08xx, 09xx) ve ayraçlı 10 haneli GSM
+# Büyük/küçük harf duyarsız (DB'de "tr33..." biçiminde de saklanabilir); mod-97 yanlış pozitifi süzer.
+_IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[0-9A-Z]{4}){3,7}(?:\s?[0-9A-Z]{1,4})?\b", re.IGNORECASE)
+# Prefiksli (+90 / 0) GSM + sabit hatlar (02xx-05xx, 08xx, 09xx)
 _PHONE_PREFIXED = re.compile(
     r"(?<!\d)(?:\+90[\s\-]?|0)\s?\(?[2-589]\d{2}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\d)"
 )
-_PHONE_FMT_GSM = re.compile(r"(?<!\d)\(?5\d{2}\)?[\s\-]\d{3}[\s\-]\d{2}[\s\-]\d{2}(?!\d)")
+# Prefikssiz 10 haneli GSM (ayraçlı ya da AYRAÇSIZ: Türk DWH'larında "5321234567" yaygın).
+# 5 ile başlayan 10 haneli bir ID'nin maskelenmesi bilinçli bir yanlış pozitiftir: bu katman son
+# savunmadır ve PII sayılmayan bir kolondan dönen sayısal metin serbest-metin gizlemesinden geçer.
+_PHONE_FMT_GSM = re.compile(r"(?<!\d)\(?5\d{2}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\d)")
 _VKN_LABELED = re.compile(r"(?i)(\b(?:vkn|vergi[_\s]?(?:kimlik[_\s]?)?no)\s*[:=#]?\s*)(\d{10})(?!\d)")
 _CARD = re.compile(r"(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)")
 _TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")

@@ -31,9 +31,17 @@ def test_dict_keys_and_extended_patterns_masked():
     v, n = mask_value({"10000000146": 5, "ali@ornek.com": "ok"})
     assert "[MASKED:TCKN]" in v and "[MASKED:EMAIL]" in v and n == 2
 
-    # Sabit telefon maskelenmeli, çıplak 10 haneli sayı (ID) dokunulmamalı
-    t, n = mask_text("ofis 0212 555 44 33 ve +90 (312) 444-55-66 ama id=5123456789")
-    assert t.count("[MASKED:TELEFON]") == 2 and "5123456789" in t and n == 2
+    # Sabit telefon maskelenmeli; 5 ile başlamayan çıplak 10 haneli sayı (ID) dokunulmamalı
+    t, n = mask_text("ofis 0212 555 44 33 ve +90 (312) 444-55-66 ama id=4123456789")
+    assert t.count("[MASKED:TELEFON]") == 2 and "4123456789" in t and n == 2
+
+    # Ayraçsız 10 haneli GSM (DWH'larda yaygın) son savunma olarak maskelenir
+    t, n = mask_text("gsm 5321234567")
+    assert "5321234567" not in t and "[MASKED:TELEFON]" in t and n == 1
+
+    # Küçük harfli IBAN da maskelenir
+    t, n = mask_text("iban tr330006100519786457841326")
+    assert "[MASKED:IBAN]" in t and n == 1
 
     # Uluslararası IBAN + mod-97 doğrulaması
     t, n = mask_text("de DE89370400440532013000 ve bozuk TR000006100519786457841326")
