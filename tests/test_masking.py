@@ -26,6 +26,35 @@ def test_int_tckn_masked():
     assert v["x"] == "[MASKED:TCKN]" and n == 1
 
 
+def test_dict_keys_and_extended_patterns_masked():
+    # Dict anahtarında PII maskelenmeli
+    v, n = mask_value({"10000000146": 5, "ali@ornek.com": "ok"})
+    assert "[MASKED:TCKN]" in v and "[MASKED:EMAIL]" in v and n == 2
+
+    # Sabit telefon maskelenmeli, çıplak 10 haneli sayı (ID) dokunulmamalı
+    t, n = mask_text("ofis 0212 555 44 33 ve +90 (312) 444-55-66 ama id=5123456789")
+    assert t.count("[MASKED:TELEFON]") == 2 and "5123456789" in t and n == 2
+
+    # Uluslararası IBAN + mod-97 doğrulaması
+    t, n = mask_text("de DE89370400440532013000 ve bozuk TR000006100519786457841326")
+    assert "[MASKED:IBAN]" in t and "TR000006100519786457841326" in t and n == 1
+
+    # Etiketli geçerli VKN (1234567890 geçerli değil; 1000000009 checksum test edelim)
+    from dwh_guard.masking import _vkn_valid
+    valid_vkn = next(f"123456789{d}" for d in range(10) if _vkn_valid(f"123456789{d}"))
+    invalid_vkn = f"123456789{(int(valid_vkn[-1]) + 1) % 10}"
+    t, n = mask_text(f"VKN: {valid_vkn} ve vkn: {invalid_vkn}")
+    assert "[MASKED:VKN]" in t and invalid_vkn in t and n == 1
+
+    # Bağlantı dizesi, API anahtarı, Bearer ve parola
+    s = ("url postgresql://user:gizli123@db.local:5432/dwh "
+         "key sk-ant-abcdefghijklmnopqrstuv "
+         "auth Bearer abcdefghijklmnopqrstuvwxyz1234 "
+         "password=cokgizliparola")
+    t, n = mask_text(s)
+    assert t.count("[MASKED:SECRET]") == 4 and "gizli123" not in t and "cokgizliparola" not in t and n == 4
+
+
 def test_sanitize_error_hides_values():
     err = Exception('invalid input syntax for type integer: "Ahmet Yılmaz"\nDETAIL: ...')
     msg = sanitize_error(err, "SELECT COUNT(*) FROM musteri WHERE musteri_id = ad")

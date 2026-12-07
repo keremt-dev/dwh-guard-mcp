@@ -38,6 +38,13 @@ def test_trino_allowed(g, sql):
     ("SELECT approx_most_frequent(3, sehir, 100) FROM dwh.musteri", "toplama"),
     ("SELECT COUNT(*) FROM UNNEST(ARRAY['10000000146']) AS t(x) JOIN dwh.musteri m ON m.tckn = t.x", "PII"),
     ("SELECT COUNT(*) FROM dwh.musteri WHERE contains(ARRAY['10000000146'], tckn)", "PII"),
+    # Iceberg metadata tabloları ($files, $manifests, $snapshots)
+    ('SELECT COUNT(*) FROM dwh."musteri$files"', "Metadata"),
+    ('SELECT COUNT(*) FROM dwh."musteri$manifests"', "Metadata"),
+    ('SELECT COUNT(*) FROM dwh."musteri$snapshots"', "Metadata"),
+    # Karakter / bayt kodlama atlatma fonksiyonları
+    ("SELECT MAX(CODEPOINT(CAST(SUBSTR(sehir, 1, 1) AS VARCHAR(1)))) FROM dwh.musteri", "Fonksiyon"),
+    ("SELECT MAX(TO_HEX(TO_UTF8(sehir))) FROM dwh.musteri", "Fonksiyon"),
 ])
 def test_trino_rejected(g, sql, why):
     import re

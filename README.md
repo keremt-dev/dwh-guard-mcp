@@ -45,8 +45,8 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
 
 ### `run_check` kuralları
 
-- Tek ifade, yalnızca `SELECT`. DML, DDL, `SELECT INTO`, `VALUES` ve tehlikeli fonksiyonlar (`pg_read_file`, `xp_*`, `dblink` …) yasak.
-- En dış SELECT'te `GROUP BY`, `*`, `OVER()` ve `UNION` kullanılamaz. Her kolon `COUNT/SUM/AVG/MIN/MAX/STDDEV/VARIANCE` içinde olmalı. Böylece sonuç hep tek satırdır. Gruplu mantık CTE içinde kurulur.
+- Tek ifade, yalnızca `SELECT`. DML, DDL, `SELECT INTO`, `VALUES`, `WITH RECURSIVE`, Iceberg metadata tabloları (`$files`, `$manifests` …) ve tehlikeli / karakter-kodlama fonksiyonları (`pg_read_file`, `xp_*`, `dblink`, `ascii`, `codepoint`, `to_hex` …) yasak.
+- En dış SELECT'te `GROUP BY`, `HAVING`, `*`, `OVER()` ve `UNION` kullanılamaz. İç SELECT/CTE projeksiyonlarında da `*` yasaktır (PII takibini korur). Her kolon `COUNT/SUM/AVG/MIN/MAX/STDDEV/VARIANCE` içinde olmalı. Böylece sonuç hep tek satırdır. Gruplu mantık CTE içinde kurulur.
 - **PII kolonları** yalnızca şu biçimlerde kullanılabilir:
   - `COUNT(...)`, `COUNT(DISTINCT ...)`
   - `IS [NOT] NULL`
@@ -55,7 +55,7 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
   - iç sorgu projeksiyonu
 
   Bunlar yasaktır:
-  - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`
+  - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`, `ORDER BY`
   - PII olmayan kolonla join
   - PII adlı alias'a hesaplanmış değer verme
   - PII içeren sorguda `UNION`
@@ -198,18 +198,18 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 2. Müşteri işine ayrılmış makinede ya da VM'de `claude-config/managed-settings.example.json` dosyasını `C:\Program Files\ClaudeCode\managed-settings.json` olarak dağıtın (Intune/GPO).
    - `allowManagedMcpServersOnly` makinedeki **diğer tüm MCP sunucularını** kapatır. Bu yüzden bu ayar, müşteri işine ayrılmış bir makine ya da VM için uygundur.
    - Alternatif: Team planında Owner rolü, aynı ayarları claude.ai'den "server-managed settings" olarak verebilir. Ancak bir LLM gateway (`ANTHROPIC_BASE_URL`) kullanılıyorsa bu ayarlar uygulanmaz; o durumda dosya yöntemini kullanın.
-3. Hook'u kurun: `claude-config/hooks/redact_mcp_output.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`).
+3. Hook'ları kurun: `claude-config/hooks/redact_mcp_output.py`, `claude-config/hooks/check_user_prompt.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`). Üretim ortamında `DWH_HOOK_DEBUG` ortam değişkenini **kapalı** tutun.
 4. Müşteri işinde Desktop'ın **sohbet** ekranını değil, **Code** sekmesini ya da CLI'ı kullanın. Hook ve izin kuralları yalnızca Claude Code'da çalışır.
+5. Container dağıtımı için kök dizindeki `Dockerfile` ve `/health` ucu kullanılabilir (`GET /health` -> `{"status": "ok"}`).
 
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
 
-- **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt`).
+- **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt` / `pyproject.toml`).
 - **PII tespiti kolon adına dayanır.** Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir.
-- **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. k-anonimlik şimdilik yalnızca `value_distribution` aracında uygulanıyor.
-- **Hook, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Gelen `tool_response` metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor. İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi (hook hataları engelleyici değil). Hook artık UTF-8/ASCII yazıyor ve maskeleme hatasında çıktıyı gizliyor; yine de yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görür.
+- **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir.
+- **Hook doğrulaması:** `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) kapalı başarısızlık (fail-closed) ile çalışır. Yeni Claude Code sürümlerinde test edip doğrulayın; OpenTelemetry orijinal çıktıyı görebilir.
 - `validate_sql`: EXPLAIN, SQL Server ve Oracle için henüz yok.
-- Henüz eklenmeyenler: hız sınırlama, sorgu maliyeti sınırı, token rotasyonu.
-- Guard için üretim öncesi bağımsız bir güvenlik incelemesi (red team) önerilir. Mevcut atlatma denemeleri `tests/test_guard.py` dosyasında.
+- Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py` ve `tests/test_trino_offline.py` dosyalarındadır.
 
 ## Dosyalar
 

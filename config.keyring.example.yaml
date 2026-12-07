@@ -13,11 +13,12 @@ database:
   session_init_sql: []
   connect_args:
     http_scheme: https
-    verify: true                       # kendinden imzalı sertifikada kurum CA dosyasının yolu
+    verify: true                       # kendinden imzalı sertifikada kurum CA dosyasının yolu (üretimde false KULLANMAYIN)
     session_properties:
       query_max_execution_time: 60s    # uzun sorgular kesilir
-  # Not: kişisel kullanıcı DB düzeyinde salt-okunur olmayabilir; dwh-guard yalnızca
-  # tek satırlık toplu SELECT çalıştırır ve metadata okur.
+      query_max_scan_physical_bytes: 50GB  # pahalı tam tablo taramalarına üst sınır
+  # ÖNEMLİ: Müşteri ortamında kişisel kullanıcı yerine DB düzeyinde salt-okunur (ai_readonly)
+  # rolü kullanılmalıdır. dwh-guard tek satırlık toplu SELECT ve metadata okur ama DB yetkisi asıl sınırdır.
 
 pii:
   column_patterns:
@@ -44,9 +45,12 @@ pii:
 
 limits:
   k_anonymity: 5
+  run_check_min_rows: 0                # sıkı ortamda 5 yapılabilir
   max_distinct_for_distribution: 200
   max_top_n: 50
 
 audit:
   path: logs/audit-dwh.jsonl
   include_results: true
+  max_bytes: 10485760
+  backup_count: 5

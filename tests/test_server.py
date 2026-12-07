@@ -137,3 +137,39 @@ def test_validate_sql(cfg):
     # EXPLAIN çalıştırmaz: tablo hâlâ aynı boyutta
     r = _call(cfg, "run_check", {"sql": "SELECT COUNT(*) AS n FROM siparis WHERE siparis_id = 1"})
     assert r["sonuc"]["n"] == 1
+    # İç DML ve Iceberg metadata tablosu validate_sql tarafından reddedilmeli
+    inner_dml = _call(cfg, "validate_sql",
+                      {"sql": "WITH d AS (DELETE FROM siparis) SELECT COUNT(*) FROM d"})
+    assert inner_dml["durum"] == "REDDEDILDI"
+
+
+def test_run_check_min_rows_k_anonymity(cfg):
+    cfg.run_check_min_rows = 5
+    # Tekil satırı hedefleyen değer agregatı reddedilmeli
+    r_small = _call(cfg, "run_check", {"sql": "SELECT AVG(tutar) AS ort FROM siparis WHERE siparis_id = 1"})
+    assert r_small["durum"] == "REDDEDILDI" and "k-anonimlik" in r_small["neden"]
+    # Yeterli satırlı değer agregatı geçmeli ve gizli sayaç kolonu sızmamalı
+    r_ok = _call(cfg, "run_check", {"sql": "SELECT AVG(tutar) AS ort FROM siparis"})
+    assert r_ok["durum"] == "OK" and "ort" in r_ok["sonuc"] and "__dwh_guard_cnt" not in r_ok["sonuc"]
+    # Yalnızca COUNT(*) içeren DQ kontrolü etkilenmemeli
+    r_cnt = _call(cfg, "run_check", {"sql": "SELECT COUNT(*) AS n FROM siparis WHERE siparis_id = 1"})
+    assert r_cnt["durum"] == "OK" and r_cnt["sonuc"]["n"] == 1
+
+
+def test_audit_log_rotation(tmp_path):
+    from pathlib import Path
+    log_path = tmp_path / "rot.jsonl"
+    al = AuditLog(str(log_path), max_bytes=200, backup_count=2)
+    for i in range(15):
+        al.write("tool_call", tool="run_check", seq=i, payload="x" * 60)
+    assert log_path.exists()
+    assert Path(f"{log_path}.1").exists()
+    assert not Path(f"{log_path}.3").exists()
+
+
+def test_db_query_runs_session_init_sql(demo_path):
+    from dwh_guard.db import Database
+    # SQLite'da query_only pragması session_init_sql ile db.query'de de çalışmalı
+    db = Database(f"sqlite:///{demo_path.as_posix()}", ["PRAGMA query_only = ON"])
+    _, rows = db.query("PRAGMA query_only", {}, 1)
+    assert rows == [(1,)]

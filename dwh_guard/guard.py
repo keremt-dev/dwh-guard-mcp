@@ -39,16 +39,27 @@ ALLOWED_OUTER_AGGS = _cls(
     "Count", "Sum", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp",
     "Variance", "VariancePop", "ApproxDistinct", "CountIf",
 )
+VALUE_OUTER_AGGS = _cls(
+    "Sum", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp",
+    "Variance", "VariancePop",
+)
 PII_SAFE_AGGS = _cls("Count", "ApproxDistinct")
 FORBIDDEN_NODES = _cls(
     "Insert", "Update", "Delete", "Create", "Drop", "Alter", "Merge", "Command",
     "Into", "TruncateTable", "Grant", "Use", "Set", "Copy", "LoadData",
 )
+FORBIDDEN_EXPLAIN_NODES = _cls(
+    "Drop", "Alter", "Command", "Into", "TruncateTable", "Grant", "Use", "Set",
+    "Copy", "LoadData",
+)
+DML_NODES = _cls("Insert", "Update", "Delete", "Merge")
 LITERAL_COMPARE = _cls("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "NullSafeEQ", "NullSafeNEQ")
 DANGEROUS_FUNC = re.compile(
-    r"^(pg_|lo_|dblink|xp_|sp_|openrowset|opendatasource|openquery|load_file|"
+    r"^(?:pg_|lo_|dblink|xp_|sp_|openrowset|opendatasource|openquery|load_file|"
     r"sys_exec|sys_eval|benchmark|sleep|waitfor|utl_|dbms_|current_setting|set_config|"
-    r"query_to_xml|table_to_xml|http_)",
+    r"query_to_xml|table_to_xml|http_)|"
+    r"^(?:ascii|unicode|codepoint|ord|to_utf8|from_utf8|to_hex|hex|to_base64|"
+    r"from_base64|to_base64url|encode|rawtohex)$",
     re.IGNORECASE,
 )
 
@@ -58,6 +69,9 @@ class GuardResult:
     sql: str                       # hedef lehçede normalize edilmiş SQL
     string_literals: set[str] = field(default_factory=set)
     tables: list[str] = field(default_factory=list)
+    has_value_aggs: bool = False
+    has_from: bool = False
+    tree: exp.Select | None = None
 
 
 class SqlGuard:
@@ -100,25 +114,73 @@ class SqlGuard:
                 f"En dış ifade SELECT olmalı (gelen: {type(tree).__name__}). UNION vb. desteklenmez; "
                 "farkları skaler alt sorgularla hesaplayın.")
 
+        self._check_recursive_cte(tree)
         self._check_functions(tree)
-        tables = self._check_tables(tree)
+        tables = self.check_tables(tree)
+        if tree.find(exp.Values):
+            raise GuardViolation("VALUES ifadesi izinli değil.")
+        self._check_no_select_star(tree)
         pii = self._collect_pii_names(tree)
         self._check_membership_oracles(tree, pii)
         self._check_pii_usage(tree, pii)
         self._check_aggregate_select(tree, outermost=True)
 
         literals = {lit.this for lit in tree.find_all(exp.Literal) if lit.is_string}
-        return GuardResult(sql=tree.sql(dialect=self.dialect), string_literals=literals, tables=tables)
+        has_val = any(isinstance(a, VALUE_OUTER_AGGS) for a in tree.find_all(exp.AggFunc))
+        has_from = tree.args.get("from_") is not None or bool(tree.args.get("joins"))
+        return GuardResult(
+            sql=tree.sql(dialect=self.dialect),
+            string_literals=literals,
+            tables=tables,
+            has_value_aggs=has_val,
+            has_from=has_from,
+            tree=tree,
+        )
+
+    def check_explain_safety(self, tree: exp.Expression) -> None:
+        """validate_sql (EXPLAIN) için tehlikeli ifadeleri ve iç DML'leri reddeder."""
+        for node in tree.walk():
+            if isinstance(node, FORBIDDEN_EXPLAIN_NODES):
+                raise GuardViolation(f"EXPLAIN için yasak ifade türü: {type(node).__name__}.")
+            if node is not tree and isinstance(node, DML_NODES):
+                raise GuardViolation(
+                    f"Alt sorgu / CTE içinde DML izinli değil: {type(node).__name__}."
+                )
+        self._check_recursive_cte(tree)
+        self._check_functions(tree)
+        self.check_tables(tree)
 
     # ---------- kural uygulamaları ----------
+    @staticmethod
+    def _check_recursive_cte(tree: exp.Expression) -> None:
+        for w in tree.find_all(exp.With):
+            if w.args.get("recursive"):
+                raise GuardViolation("WITH RECURSIVE izinli değil (kaynak tüketimi sınırı).")
+
+    @staticmethod
+    def _check_no_select_star(tree: exp.Expression) -> None:
+        """İç ve dış SELECT projeksiyonlarında '*' kullanımını engeller (COUNT(*) hariç).
+        CTE / alt sorguda 'SELECT *' + TableAlias ile PII kolonlarını yeniden adlandırarak
+        izlemeyi atlatma girişimlerini kapatır."""
+        for sel in tree.find_all(exp.Select):
+            for proj in sel.expressions:
+                if isinstance(proj, exp.Star) or (
+                        isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star)):
+                    raise GuardViolation(
+                        "İç veya dış SELECT ifadelerinde '*' kullanılamaz (PII takibini korur); "
+                        "kolonları açıkça yazın."
+                    )
+
     def _check_functions(self, tree: exp.Expression) -> None:
         for f in tree.find_all(exp.Func):
             name = f.this if isinstance(f, exp.Anonymous) else f.sql_name()
             if isinstance(name, str) and DANGEROUS_FUNC.match(name):
                 raise GuardViolation(f"Fonksiyon izinli değil: {name}")
 
-    def _check_tables(self, tree: exp.Expression) -> list[str]:
+    def check_tables(self, tree: exp.Expression,
+                     allowed_schemas_override: set[str] | None = None) -> list[str]:
         cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
+        eff_allowed = self.allowed_schemas if allowed_schemas_override is None else allowed_schemas_override
         out = []
         for t in tree.find_all(exp.Table):
             name = t.name.lower()
@@ -127,6 +189,10 @@ class SqlGuard:
                 continue
             if isinstance(t.this, exp.Func):
                 raise GuardViolation(f"Tablo fonksiyonları izinli değil: {t.sql(dialect=self.dialect)}")
+            if "$" in name:
+                raise GuardViolation(
+                    f"Metadata/sistem tablosu izinli değil: {t.name} (Iceberg $files/$manifests vb. kapalı)."
+                )
             catalog = (t.catalog or "").lower()
             if catalog and catalog not in self.allowed_catalogs:
                 # Üç parçalı ad (Trino catalog.schema.tablo): yalnızca açıkça izinli kataloglar.
@@ -135,11 +201,13 @@ class SqlGuard:
                     f"Katalog izinli değil: {catalog} — izinli: {sorted(self.allowed_catalogs) or '(yok)'}. "
                     "Kataloğu yazmadan schema.tablo biçimini kullanın.")
             eff = schema or self.default_schema
-            if self.allowed_schemas and eff not in self.allowed_schemas:
+            if eff_allowed and eff not in eff_allowed:
                 raise GuardViolation(
-                    f"Şema izinli değil: {eff or '(şemasız)'} — izinli: {sorted(self.allowed_schemas)}")
+                    f"Şema izinli değil: {eff or '(şemasız)'} — izinli: {sorted(eff_allowed)}")
             out.append(f"{eff}.{name}")
         return out
+
+    _check_tables = check_tables
 
     def _collect_pii_names(self, tree: exp.Expression) -> set[str]:
         """PII kolon adları + PII kolonuna verilen alias'lar (sabit noktaya kadar).
@@ -224,11 +292,6 @@ class SqlGuard:
             return True
         if isinstance(p, exp.Window) and col.arg_key == "partition_by":
             return True
-        if isinstance(p, exp.Ordered):
-            if p.find_ancestor(exp.Window) is not None:
-                return True
-            # İç sorgudaki ORDER BY izinli; en dış sorguda anlamsız ve izinsiz
-            return isinstance(p.parent, exp.Order) and p.parent.parent is not root
         if isinstance(p, exp.Length):
             return True
         # İç sorgu projeksiyonu (çıplak kolon ya da alias): en dış SELECT değilse izinli
@@ -244,6 +307,9 @@ class SqlGuard:
             raise GuardViolation(
                 f"{where} GROUP BY içeremez (çok satır döner). Gruplu analizi CTE içinde yapıp dışarıda "
                 "COUNT/SUM ile özetleyin; dağılım için value_distribution aracını kullanın.")
+        if sel.args.get("having"):
+            raise GuardViolation(
+                f"{where} HAVING içeremez (filtreyi CTE veya WHERE içinde kurun).")
         for proj in sel.expressions:
             if isinstance(proj, exp.Star) or (isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star)):
                 raise GuardViolation(f"{where} '*' içeremez.")
@@ -255,8 +321,9 @@ class SqlGuard:
                 if not isinstance(inner, exp.Select):
                     raise GuardViolation(f"{where}: alt sorgu SELECT olmalı.")
                 self._check_aggregate_select(inner, outermost=False)
-            if body.find(exp.Window) and not any(sq.find(exp.Window) for sq in subqueries):
-                raise GuardViolation(f"{where} pencere fonksiyonu (OVER) içeremez.")
+            for win in body.find_all(exp.Window):
+                if not any(win.find_ancestor(exp.Subquery) is sq for sq in subqueries):
+                    raise GuardViolation(f"{where} pencere fonksiyonu (OVER) içeremez.")
             for col in body.find_all(exp.Column):
                 if any(col.find_ancestor(exp.Subquery) is sq for sq in subqueries):
                     continue

@@ -69,6 +69,24 @@ REJECTED = [
     ("WITH r AS (SELECT FIRST_VALUE(tckn) OVER (ORDER BY musteri_id) AS f FROM musteri) SELECT COUNT(*) FROM r",
      "PII"),
     ("SELECT MAX(CAST(tckn AS BIGINT)) FROM musteri", "PII"),
+    # Issue #1: SELECT * + TableAlias ile PII takibini atlatma girişimleri
+    ("WITH a AS (SELECT tckn FROM musteri) SELECT COUNT(*) FROM (SELECT * FROM a) AS b(x) WHERE x LIKE '100%'",
+     "\\*"),
+    ("WITH a AS (SELECT * FROM musteri) SELECT MAX(CAST(c2 AS BIGINT)) FROM (SELECT * FROM a) AS t(c1, c2)",
+     "\\*"),
+    # Issue #1: Alt sorgu ve pencerede ORDER BY <pii> sıralama/kimlik sızıntısı
+    ("SELECT MAX(musteri_id) FROM (SELECT musteri_id FROM musteri ORDER BY maas DESC LIMIT 1) t", "PII"),
+    ("WITH r AS (SELECT musteri_id, ROW_NUMBER() OVER (ORDER BY tckn) AS rn FROM musteri) "
+     "SELECT MAX(musteri_id) FROM r WHERE rn = 1", "PII"),
+    # Issue #1: Dış SELECT'te HAVING, özyinelemeli CTE ve karışık OVER() hatası
+    ("SELECT COUNT(*) FROM musteri HAVING MAX(sehir) = 'Ankara'", "HAVING"),
+    ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10) SELECT COUNT(*) FROM r",
+     "RECURSIVE"),
+    ("SELECT (SELECT COUNT(*) FROM (SELECT ROW_NUMBER() OVER (ORDER BY musteri_id) AS rn FROM musteri) s) "
+     "+ COUNT(*) OVER () FROM musteri", "OVER"),
+    # Issue #2: Karakter kodlama fonksiyonları ile suppress_free_text atlatma
+    ("SELECT MAX(ASCII(SUBSTR(sehir, 1, 1))) FROM musteri", "Fonksiyon"),
+    ("SELECT MAX(HEX(sehir)) FROM musteri", "Fonksiyon"),
 ]
 
 
@@ -98,3 +116,16 @@ def test_string_literals_collected():
     g = SqlGuard("sqlite", PII_PATTERNS, [], ["main"], "main")
     r = g.check("SELECT CASE WHEN COUNT(*) > 0 THEN 'HATA' ELSE 'OK' END FROM siparis")
     assert {"HATA", "OK"} <= r.string_literals
+
+
+def test_explain_safety_blocks_inner_dml_and_commands():
+    import sqlglot
+    g = SqlGuard("postgres", PII_PATTERNS, [], ["main"], "main")
+    tree = sqlglot.parse_one("WITH d AS (DELETE FROM musteri RETURNING musteri_id) SELECT COUNT(*) FROM d",
+                             read="postgres")
+    with pytest.raises(GuardViolation, match="DML"):
+        g.check_explain_safety(tree)
+    tree_rec = sqlglot.parse_one("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT * FROM r",
+                                 read="postgres")
+    with pytest.raises(GuardViolation, match="RECURSIVE"):
+        g.check_explain_safety(tree_rec)
