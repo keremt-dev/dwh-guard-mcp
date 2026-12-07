@@ -199,6 +199,10 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
    - `allowManagedMcpServersOnly` makinedeki **diğer tüm MCP sunucularını** kapatır. Bu yüzden bu ayar, müşteri işine ayrılmış bir makine ya da VM için uygundur.
    - Alternatif: Team planında Owner rolü, aynı ayarları claude.ai'den "server-managed settings" olarak verebilir. Ancak bir LLM gateway (`ANTHROPIC_BASE_URL`) kullanılıyorsa bu ayarlar uygulanmaz; o durumda dosya yöntemini kullanın.
 3. Hook'ları kurun: `claude-config/hooks/redact_mcp_output.py`, `claude-config/hooks/check_user_prompt.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`). Üretim ortamında `DWH_HOOK_DEBUG` ortam değişkenini **kapalı** tutun.
+   Ajan için iş akışı rehberini (skill) de kurun: `claude-config/skills/dwh-guard` klasörünü
+   `%USERPROFILE%\.claude\skills\dwh-guard` (tüm projeler) ya da müşteri projesinin `.claude\skills\dwh-guard`
+   klasörüne kopyalayın. Skill veri kalitesi SQL kalıplarını ve danışmana SQL verirken uyulacak kuralları
+   içerir; **yönlendirir, zorlamaz** — asıl koruma dwh-guard, hook'lar ve DB yetkileridir.
 4. Müşteri işinde Desktop'ın **sohbet** ekranını değil, **Code** sekmesini ya da CLI'ı kullanın. Hook ve izin kuralları yalnızca Claude Code'da çalışır.
 5. Container dağıtımı için kök dizindeki `Dockerfile` ve `/health` ucu kullanılabilir (`GET /health` -> `{"status": "ok"}`).
 
@@ -219,8 +223,10 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 ```
 dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kuralları)
                       masking.py · db.py · audit.py · config.py
-claude-config/        managed-settings.example.json · mcp.example.json · hooks/redact_mcp_output.py
-tests/                186 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino
+claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
+                      skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
+tests/                241 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino,
+                      skill kalıpları (her kalıp run_check'ten geçmeli)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
 ornek_oturum.py       ajanın göreceklerini gösteren örnek oturum
