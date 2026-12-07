@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "dwh-guard-demo": {
+      "type": "stdio",
+      "command": "C:/kt/dwh-guard-mcp/.venv/Scripts/python.exe",
+      "args": ["-m", "dwh_guard.server", "--config", "C:/kt/dwh-guard-mcp/config.demo.yaml"],
+      "cwd": "C:/kt/dwh-guard-mcp"
+    },
+    "hooktest": {
+      "type": "stdio",
+      "command": "C:/kt/dwh-guard-mcp/.venv/Scripts/python.exe",
+      "args": ["C:/kt/dwh-guard-mcp/claude-config/hooktest_server.py"]
+    }
+  }
+}

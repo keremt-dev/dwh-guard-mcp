@@ -1,0 +1,35 @@
+{
+  "allowManagedMcpServersOnly": true,
+  "allowedMcpServers": [
+    { "serverUrl": "https://dwh-guard.musteri.local:8765/*" }
+  ],
+  "permissions": {
+    "deny": [
+      "Bash(psql *)",
+      "Bash(sqlcmd *)",
+      "Bash(trino *)",
+      "Bash(bcp *)",
+      "Bash(sqlplus *)",
+      "Bash(isql *)",
+      "Bash(beeline *)",
+      "Bash(mysql *)",
+      "Bash(duckdb *)",
+      "Read(**/.env)",
+      "Read(**/*.pgpass)"
+    ],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"C:/ProgramData/ClaudeCode/hooks/redact_mcp_output.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

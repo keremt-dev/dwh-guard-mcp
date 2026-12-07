@@ -1,0 +1,34 @@
+# Yerel deneme: sentetik SQLite demo veritabanı (python tests/demo_db.py demo.db ile üretilir)
+database:
+  url: sqlite:///demo.db
+  allowed_schemas: [main]
+  default_schema: main
+  session_init_sql: []
+
+pii:
+  column_patterns:
+    - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
+    - "(?i)^(ad|adi|soyad|soyadi|ad_soyad|unvan|first_name|last_name|full_name)$"
+    - "(?i)e_?mail|eposta|e_posta"
+    - "(?i)telefon|tel_no|phone|gsm|cep"
+    - "(?i)iban|hesap_no|kart_no|card_n"
+    - "(?i)adres|address"
+    - "(?i)dogum|birth"
+    - "(?i)maas|salary|ucret"
+  columns:
+    - main.musteri.notlar
+
+limits:
+  k_anonymity: 5
+  max_distinct_for_distribution: 200
+  max_top_n: 50
+
+audit:
+  path: logs/audit.jsonl
+  include_results: true
+
+http:
+  tokens:
+    - label: demo-danisman
+      token: demo-token-degistirin
+  allowed_hosts: []

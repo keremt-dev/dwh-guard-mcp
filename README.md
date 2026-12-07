@@ -1,0 +1,227 @@
+# dwh-guard — Yapay zeka ajanları için korumalı veri ambarı erişimi (prototip)
+
+Müşteri ağında çalışan bir **MCP sunucusu**. Claude Code (CLI ya da Desktop'taki Code sekmesi)
+müşteri veritabanına doğrudan değil, yalnızca bu sunucu üzerinden erişir. Sunucu ajana
+**metadata, profil istatistikleri ve tek satırlık toplu kontrol sonuçları** döndürür; ham satır,
+kişisel veri ya da DB'den gelen serbest metin dönmez.
+
+```
+ MÜŞTERİ AĞI                                         DANIŞMAN BİLGİSAYARI
+┌───────────────────────────────────────┐  HTTPS    ┌──────────────────────────────────┐
+│ dwh-guard (bu proje)                  │◄──────────│ Claude Code / Desktop Code sekmesi│
+│  • DB şifresi yalnızca burada         │  Bearer   │  • managed-settings: yalnızca     │
+│  • SQL guard (yalnızca toplu sonuç)   │  token    │    dwh-guard izinli, DB CLI yasak │
+│  • PII kolon kuralları + k-anonimlik  │           │  • PostToolUse maskeleme hook'u   │
+│  • çıkış maskeleme (TCKN/IBAN/e-posta)│           └───────────────┬──────────────────┘
+│  • denetim kaydı (JSONL, kim/ne/sonuç)│                           │ yalnızca araç çıktıları
+└──────────────────┬────────────────────┘                           ▼
+                   ▼ salt-okunur kullanıcı                     Anthropic (Team)
+             Müşteri DWH
+```
+
+## Savunma katmanları — hangisi gerçek sınır?
+
+| # | Katman | Nerede | Not |
+|---|---|---|---|
+| 1 | **Ağ**: danışman makinesi DB'ye erişemez, yalnızca dwh-guard'a | Müşteri firewall | **Asıl sınır** |
+| 2 | **DB yetkisi**: salt-okunur kullanıcı; mümkünse PII kolonlarına GRANT yok / maskeli view | Müşteri DB | **Asıl sınır** |
+| 3 | SQL guard: yalnızca tek satırlık toplu SELECT, PII kullanım kuralları | dwh-guard | Güçlü ama ayrıştırıcıya dayalı |
+| 4 | Çıkış maskeleme + serbest metin gizleme + hata mesajı temizleme | dwh-guard | Son savunma hattı |
+| 5 | Denetim kaydı | dwh-guard | Müşteriye rapor |
+| 6 | managed-settings, deny kuralları, hook | Danışman makinesi | Yardımcı; **güvenlik sınırı değil** (Windows'ta sandbox yok) |
+
+## Araçlar
+
+| Araç | Ne döner |
+|---|---|
+| `list_schemas`, `list_tables` | İzinli şemalar, tablo/view adları |
+| `describe_table` | Kolon adı/tipi/nullable, **pii bayrağı**, PK, FK |
+| `list_columns` | Şemadaki tüm tabloların kolonları tek çağrıda (tablo, kolon, tip, pii); `contains`, `only_pii`, `limit` filtreleri. Büyük DWH'larda ajanın tablo tablo gezmesini önler |
+| `get_view_definition` | View SQL'i (maskelenmiş) |
+| `profile_column` | Satır/dolu/farklı değer sayısı, NULL oranı; metinde uzunluklar; PII olmayan sayı/tarihte min/max/ortalama |
+| `value_distribution` | PII olmayan, düşük kardinaliteli kolonda en sık değerler; **k-anonimlik** (k'dan az satırlı gruplar gizlenir) |
+| `run_check(sql, purpose)` | Ajanın yazdığı kontrol SQL'inin **tek satırlık toplu** sonucu |
+| `validate_sql(sql)` | SQL'i **çalıştırmadan** derler (EXPLAIN): tablo/kolon var mı, run_check'e uygun mu |
+
+### `run_check` kuralları
+
+- Tek ifade, yalnızca `SELECT`. DML, DDL, `SELECT INTO`, `VALUES` ve tehlikeli fonksiyonlar (`pg_read_file`, `xp_*`, `dblink` …) yasak.
+- En dış SELECT'te `GROUP BY`, `*`, `OVER()` ve `UNION` kullanılamaz. Her kolon `COUNT/SUM/AVG/MIN/MAX/STDDEV/VARIANCE` içinde olmalı. Böylece sonuç hep tek satırdır. Gruplu mantık CTE içinde kurulur.
+- **PII kolonları** yalnızca şu biçimlerde kullanılabilir:
+  - `COUNT(...)`, `COUNT(DISTINCT ...)`
+  - `IS [NOT] NULL`
+  - `pii_kolon = pii_kolon` join'i
+  - `GROUP BY`, `PARTITION BY`, `LENGTH()`
+  - iç sorgu projeksiyonu
+
+  Bunlar yasaktır:
+  - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`
+  - PII olmayan kolonla join
+  - PII adlı alias'a hesaplanmış değer verme
+  - PII içeren sorguda `UNION`
+
+  Bu sonuncular "bu TCKN tabloda var mı?" türü üyelik testlerini engellemek içindir.
+- Sonuçta DB'den gelen **metin** `[METİN GİZLENDİ]` olur. Sayılar, tarihler ve SQL'de ajanın kendi yazdığı literal'ler (`'OK'`/`'HATA'`) döner.
+
+Örnek: TCKN tekrar kontrolü → `{"tekrar_eden_tckn": 10}`
+```sql
+WITH d AS (SELECT tckn FROM musteri WHERE tckn IS NOT NULL GROUP BY tckn HAVING COUNT(*) > 1)
+SELECT COUNT(*) AS tekrar_eden_tckn FROM d
+```
+
+## Hızlı deneme (yerel, sentetik veri)
+
+> Klasörü **kısa bir yola** taşıyın (ör. `C:\kt\dwh-guard-mcp`). Çok uzun yollarda Windows'ta
+> `python -m venv` pip'i eksik kurar (`No module named 'pip._internal.utils'`).
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe tests\demo_db.py demo.db
+.\.venv\Scripts\python.exe -m pytest -q tests
+.\.venv\Scripts\python.exe ornek_oturum.py config.demo.yaml
+```
+
+Claude Code'a eklemek (stdio, yalnızca yerel deneme):
+
+```powershell
+claude mcp add dwh-guard-demo -- C:\kt\dwh-guard-mcp\.venv\Scripts\python.exe -m dwh_guard.server --config C:\kt\dwh-guard-mcp\config.demo.yaml
+```
+
+Ya da hazır ayarları kullanın (yollar `C:\kt\dwh-guard-mcp` içindir, gerekirse değiştirin):
+
+```powershell
+Copy-Item claude-config\mcp.demo.json .mcp.json
+New-Item -ItemType Directory -Force .claude\hooks
+Copy-Item claude-config\settings.local.demo.json .claude\settings.local.json
+Copy-Item claude-config\hooks\redact_mcp_output.py, dwh_guard\masking.py .claude\hooks\
+```
+
+`.mcp.json`, `dwh-guard-demo` sunucusunu ve yalnızca hook testi için maskesiz sentetik veri dönen
+`hooktest` sunucusunu (`claude-config/hooktest_server.py`) tanımlar. `settings.local.json` ise araç
+izinlerini, PostToolUse hook'unu ve `DWH_HOOK_DEBUG=1` ayarını içerir. Bu klasörde **yeni** bir Code
+oturumu açınca ikisi de yüklenir; hook'a gelen ham JSON `.claude/hooks/hook_stdin.log` dosyasına yazılır.
+
+Sonra Claude'a örneğin şunu sorun: *"musteri tablosunda veri kalitesi sorunlarını dwh-guard ile incele"*.
+Denetim kaydı `logs/audit.jsonl` dosyasına yazılır.
+
+## Trino testi
+
+`trino-test/` klasörü tek kullanımlık bir Trino ortamı içerir: memory katalog ve dosya tabanlı erişim denetimi. Bu ortam iki katmanı birlikte sınar:
+- **DB katmanı:** `ai_readonly` kullanıcısı salt-okunur. `tckn` kolonu sha256 ile maskeli. `email`, `telefon` ve `notlar` kolonları bu kullanıcıya kapalı. `system` kataloğu kapalı.
+- **Guard katmanı:** dwh-guard'ın kendi SQL kuralları.
+
+Docker ya da Podman gerekir; betik hangisi kuruluysa onu kullanır. Podman, Docker Desktop'ın
+lisans koşullarına (250+ çalışan / 10M$+ ciro için ücretli) takılmayan ücretsiz bir seçenektir.
+Windows'ta Podman kurulumu: WSL2 + `winget install RedHat.Podman RedHat.Podman-Desktop` (yönetici onayı ve
+yeniden başlatma gerekir), ardından `podman machine init` ve `podman machine start`.
+
+Proje kökünden çalıştırın:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install "trino[sqlalchemy]"
+```
+
+```powershell
+.\trino-test\run_trino_test.ps1 -Down
+```
+
+Betik container'ı başlatır, hazır olmasını bekler, `seed_trino.py` ile SQLite demo'suyla aynı sentetik veriyi yükler ve `tests/test_trino_integration.py` testlerini çalıştırır (16 test). Doğrulanan noktalar:
+
+- **Maskeli TCKN üzerinde tekrar kontrolü:** hash eşitliği korunduğu için tekrar sayısı hâlâ doğru çıkar (10).
+- **İki katmanın birlikte çalışması:** guard `COUNT(email)` sorgusunu geçirir, ama Trino "Access Denied" ile reddeder. `ai_readonly` kullanıcısıyla INSERT de reddedilir.
+- **Trino tipleri:** DECIMAL, DATE, `count_if`, `approx_distinct` sonuçları doğru döner. `MAX(ARRAY[sehir])` sonucundaki metin gizlenir.
+- **Engellenenler:** `system.runtime.queries`, başka kataloglar (`tpch.*`) ve `TABLE(system.query(...))` geçişi reddedilir.
+- **`validate_sql`:** `EXPLAIN (TYPE VALIDATE)` ile kolon hataları yakalanır.
+- **View maskesi:** `SECURITY INVOKER` view üzerinden de maske geçerlidir.
+
+> Bu testler tabloları **siler ve yeniden oluşturur**. Paylaşılan ya da müşteri Trino'sunda
+> çalıştırmayın. Gerçek ortam için `trino-test/config.trino.example.yaml` dosyasını kullanın ve
+> yalnızca dwh-guard'ı (salt-okunur) bağlayın.
+
+Trino'ya bağlanmadan çalışan testler (`tests/test_trino_offline.py`) normal test koşusuna dahildir. Şunları sınarlar: Trino lehçesi, katalog kuralları, karmaşık tiplerde metin gizleme, yapılandırma.
+
+**Gerçek bir Trino ortamı için öneriler (DB katmanı):**
+- Ranger, OPA ya da dosya tabanlı kurallarla `ai_readonly` kullanıcısına yalnızca okuma yetkisi verin. Kataloğu `read-only` yapın, `system` kataloğunu kapatın.
+- Tanımlayıcı kolonlara (TCKN, VKN) **hash maskesi** koyun. Böylece tekrar ve referans kontrolleri çalışır, değer görünmez. Serbest metin ve iletişim kolonlarını kapatın.
+- View'ları `SECURITY INVOKER` ile oluşturun. Trino'nun varsayılanı olan DEFINER view'lar sahibinin yetkisiyle çalışır ve kolon maskelerini atlayabilir.
+- Maliyet sınırları için `query_max_execution_time` ve `query_max_scan_physical_bytes` değerlerini `connect_args.session_properties` altında verin.
+- Salt-okunur kullanıcıyla `validate_sql` DML'i doğrulayamaz, çünkü Trino yetkiyi EXPLAIN sırasında da kontrol eder (Trino 484'te doğrulandı: `PERMISSION_DENIED: Access Denied: Cannot insert into table ...`). DML doğrulaması gerekiyorsa ayrı bir test kataloğu ya da yazma yetkili bir geliştirme ortamı kullanın.
+
+**Trino 484 üzerinde sonuç (2026-12-07, Podman 5.8.10):** 16 entegrasyon testinin tamamı geçti. Testler ilk koşuda bir hata buldu: Trino sürücüsü tüm hata metnini `message="..."` içinde verdiği için hata temizleme mesajın tamamını gizliyordu. Bu düzeltildi; ajan artık `COLUMN_NOT_FOUND: line 1:8: Column 'olmayan_kolon' cannot be resolved` gibi okunabilir ama veri sızdırmayan hata mesajları alıyor.
+
+## Gerçek bir DWH'a salt-okuma bağlantı (Trino/Iceberg örneği)
+
+Şablon: `config.keyring.example.yaml`; keşif betiği: `dwh_kesif.py`. Parola dosyaya ya da ortam
+değişkenine yazılmaz; Windows Kimlik Bilgisi Yöneticisi'nden (keyring) çalışma anında okunur.
+Doldurulmuş `config.<musteri>.yaml` dosyaları `.gitignore` ile depoya girmez.
+
+1. Sürücü ve keyring: `.\.venv\Scripts\python.exe -m pip install "trino[sqlalchemy]" keyring`
+2. Kimlik bilgisini **kendi terminalinizde** kaydedin (parola ekrana yazılmaz):
+   ```powershell
+   .\.venv\Scripts\python.exe -c "import keyring, getpass; keyring.set_password('dwh-trino', input('kullanici: '), getpass.getpass())"
+   ```
+3. Config'te URL'de kullanıcı/parola yok; `credentials.keyring_service: dwh-trino` yeterli.
+   Kayıtta tek kullanıcı varsa adı da keyring'den gelir (`credentials.username` ile sabitlenebilir).
+4. VPN bağlıyken keşif (yalnızca metadata, veri sorgusu çalışmaz):
+   ```powershell
+   $env:PYTHONWARNINGS="ignore"; .\.venv\Scripts\python.exe dwh_kesif.py --config config.musteri.yaml
+   ```
+   `--tablo <ad>` tek tablonun kolonlarını, `--profil <ad> [--kolon <k>]` profil sorgusunu
+   (COUNT/uzunluk) **açıkça istendiğinde** çalıştırır.
+
+`verify: false` yalnızca kümede kendinden imzalı sertifika varsa kullanılmalı; mümkünse kurum CA
+dosyasını `verify: C:\path\ca.pem` olarak verin.
+
+**Gerçek bir Türkçe DWH'ta keşiften çıkan dersler (Trino/Iceberg, yalnızca metadata):**
+
+- Türkçe DWH'larda neredeyse her boyutta `*_adi` var (`ay_adi`, `malzeme_adi`, `istasyon_adi`).
+  Genel `ad|adi` deseni yüzlerce yanlış pozitif üretir. Ad kolonları yalnızca kişi önekiyle
+  (`personel_`, `kullanici_`, `musteri_`, `yolcu_`, `cocuk_` …) PII sayılıyor.
+- Genel desenlerin kaçırdığı tanımlayıcılar: `sicil`, `pnr`, `mifare_kodu`, `kart_uid`, `plaka`.
+  KVKK md.6 özel nitelikli veriler (`engellilik`, `sendika`, `kan_grubu` …) ayrı desende.
+- Kurumsal e-posta/adres kolonları da işaretlenir; bu bilinçli olarak tutucu bir seçimdir. Adından
+  anlaşılmayan kolonlar (ör. kişi adı tutan `yaratan_kullanici`) `pii.columns` listesine elle eklenir.
+
+## Müşteri ortamına kurulum (kontrol listesi)
+
+**Müşteri tarafı**
+1. dwh-guard için bir VM ya da container açın. Bu makine DB'ye erişebilmeli.
+2. DB kullanıcısı `ai_readonly` olmalı: yalnızca `SELECT` yetkisi, yalnızca izinli şemalar. Mümkünse PII kolonlarına yetki vermeyin ya da maskeli view'lar üzerinden çalışın.
+3. `config.example.yaml` dosyasını kopyalayın ve doldurun. DB URL ile tokenlar ortam değişkeninden okunur. Her danışmana ayrı token verin; etiketi denetim kaydında görünür.
+4. Sunucuyu başlatın: `python -m dwh_guard.server --config config.yaml --transport http --host 0.0.0.0 --port 8765 --ssl-certfile … --ssl-keyfile …` (ya da TLS'i bir reverse proxy üstlenir).
+5. Firewall: danışmanın VPN segmenti yalnızca `:8765` portuna erişebilmeli; **DB portları kapalı** olmalı.
+6. `session_init_sql` ile salt-okunur işlem ve sorgu zaman aşımını ayarlayın (PostgreSQL örneği config'te).
+
+**Danışman tarafı**
+1. Proje klasörüne `claude-config/mcp.example.json` dosyasını `.mcp.json` adıyla koyun ve `DWH_GUARD_TOKEN` ortam değişkenini tanımlayın.
+2. Müşteri işine ayrılmış makinede ya da VM'de `claude-config/managed-settings.example.json` dosyasını `C:\Program Files\ClaudeCode\managed-settings.json` olarak dağıtın (Intune/GPO).
+   - `allowManagedMcpServersOnly` makinedeki **diğer tüm MCP sunucularını** kapatır. Bu yüzden bu ayar, müşteri işine ayrılmış bir makine ya da VM için uygundur.
+   - Alternatif: Team planında Owner rolü, aynı ayarları claude.ai'den "server-managed settings" olarak verebilir. Ancak bir LLM gateway (`ANTHROPIC_BASE_URL`) kullanılıyorsa bu ayarlar uygulanmaz; o durumda dosya yöntemini kullanın.
+3. Hook'u kurun: `claude-config/hooks/redact_mcp_output.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`).
+4. Müşteri işinde Desktop'ın **sohbet** ekranını değil, **Code** sekmesini ya da CLI'ı kullanın. Hook ve izin kuralları yalnızca Claude Code'da çalışır.
+
+## Bilinen sınırlamalar / üretim öncesi yapılacaklar
+
+- **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt`).
+- **PII tespiti kolon adına dayanır.** Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir.
+- **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. k-anonimlik şimdilik yalnızca `value_distribution` aracında uygulanıyor.
+- **Hook, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Gelen `tool_response` metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor. İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi (hook hataları engelleyici değil). Hook artık UTF-8/ASCII yazıyor ve maskeleme hatasında çıktıyı gizliyor; yine de yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görür.
+- `validate_sql`: EXPLAIN, SQL Server ve Oracle için henüz yok.
+- Henüz eklenmeyenler: hız sınırlama, sorgu maliyeti sınırı, token rotasyonu.
+- Guard için üretim öncesi bağımsız bir güvenlik incelemesi (red team) önerilir. Mevcut atlatma denemeleri `tests/test_guard.py` dosyasında.
+
+## Dosyalar
+
+```
+dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kuralları)
+                      masking.py · db.py · audit.py · config.py
+claude-config/        managed-settings.example.json · mcp.example.json · hooks/redact_mcp_output.py
+tests/                186 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino
+trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
+config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
+ornek_oturum.py       ajanın göreceklerini gösteren örnek oturum
+config.keyring.example.yaml  gerçek Trino/Iceberg şablonu (keyring)   dwh_kesif.py  salt-okuma metadata keşfi
+```
+
+Bağımlılık: `mcp` Python SDK **2.x** (`MCPServer` API'si). 1.x ile çalışmaz.

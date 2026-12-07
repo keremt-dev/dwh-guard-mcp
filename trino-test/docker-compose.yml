@@ -1,0 +1,15 @@
+# Tek kullanımlık Trino test ortamı (memory katalog + dosya tabanlı erişim denetimi).
+# Gerçek ortamı taklit eden iki kullanıcı:
+#   admin        -> tohum verisini yazar
+#   ai_readonly  -> dwh-guard'ın kullandığı salt-okunur kullanıcı (tckn maskeli, e-posta/telefon/notlar gizli)
+# Sürümü sabitlemek için: $env:TRINO_VERSION = "<sürüm>"
+services:
+  trino:
+    image: trinodb/trino:${TRINO_VERSION:-latest}
+    container_name: dwh-guard-trino
+    ports:
+      - "${TRINO_PORT:-8080}:8080"
+    volumes:
+      - ./etc/catalog/memory.properties:/etc/trino/catalog/memory.properties:ro
+      - ./etc/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./etc/rules.json:/etc/trino/rules.json:ro

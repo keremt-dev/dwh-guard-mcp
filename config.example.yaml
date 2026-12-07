@@ -1,0 +1,60 @@
+# dwh-guard yapılandırması. ${DEGISKEN} ifadeleri ortam değişkenlerinden okunur;
+# DB şifresi ve tokenlar dosyaya yazılmamalı.
+
+database:
+  # SQLAlchemy URL. Örnekler:
+  #   postgresql+psycopg://ai_readonly:${DWH_DB_PASSWORD}@dwh-db:5432/dwh
+  #   trino://ai_readonly@trino:8080/iceberg            (pip install trino)
+  #   mssql+pyodbc://ai_readonly:${DWH_DB_PASSWORD}@dsn  (pip install pyodbc)
+  url: ${DWH_DB_URL}
+  # sqlglot_dialect: postgres          # URL'den çıkarılamazsa elle verin
+  allowed_schemas: [dwh, stg]           # ajan yalnızca bu şemaları görür
+  default_schema: dwh
+  # Her sorgudan önce aynı işlemde çalışır (lehçeye göre):
+  session_init_sql:
+    - SET TRANSACTION READ ONLY         # PostgreSQL
+    - SET LOCAL statement_timeout = '30s'
+
+pii:
+  # Kolon ADINA göre (regex, büyük/küçük harf duyarsız için (?i)). Temkinli olun:
+  # yanlış pozitif ajanı yalnızca yavaşlatır, yanlış negatif veri sızdırabilir.
+  column_patterns:
+    # Kimlik numaraları ve doğrudan tanımlayıcılar
+    - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
+    - "(?i)sicil|(^|_)pnr($|_)|mifare|kart_uid|kart_seri|kart_no|kart_numara|card_n|pasaport|vergi_no|(^|_)vkn($|_)|plaka"
+    # Ad / soyad: yalnızca kişiye ait olduğunda (Türkçe DWH'larda her boyutta *_adi var:
+    # ay_adi, malzeme_adi, vagon_adi ... bunlar PII değildir)
+    - "(?i)soyad|soyisim"
+    - "(?i)^(ad|adi|tam_adi|ad_soyad|adi_soyadi|isim)$"
+    - "(?i)(personel|kullanici|musteri|yolcu|kisi|yonetici|pompaci|cocuk|sofor|makinist|calisan|uye|veli|anne|baba|es)(_[a-z0-9]+)*_(adi|tam_adi|ad_soyad|adi_soyadi|isim)$"
+    - "(?i)first_name|last_name|full_name"
+    # İletişim
+    - "(?i)e_?mail|eposta|e_posta"
+    - "(?i)telefon|tel_no|phone|gsm_no|gsm_numara|cep_tel"
+    - "(?i)adres|address"
+    # Finansal
+    - "(?i)iban|hesap_no|maas|salary|(brut|net|aylik|yillik)_?ucret"
+    # Doğum bilgisi
+    - "(?i)dogum|birth"
+    # KVKK md.6 özel nitelikli kişisel veri (tesis özellikleri değil, kişiye ait olanlar)
+    - "(?i)engellilik|engel_orani|saglik_durum|hastalik|sendika|(^|_)din($|_)|mezhep|(^|_)irk($|_)|etnik|sabika|ceza_kayd|biyometrik|kan_grubu"
+  # Ad deseniyle yakalanmayan PII kolonları: schema.tablo.kolon
+  columns:
+    - dwh.musteri.notlar
+
+limits:
+  k_anonymity: 5                      # value_distribution: < k satırlı gruplar gizlenir
+  max_distinct_for_distribution: 200
+  max_top_n: 50
+
+audit:
+  path: logs/audit.jsonl              # müşteri ağında kalır
+  include_results: true
+
+http:
+  # Danışman başına ayrı token: denetim kaydında kim olduğu görünür.
+  tokens:
+    - label: danisman-1
+      token: ${DWH_GUARD_TOKEN_1}
+  # DNS rebinding koruması için sunucunun erişildiği host adları (boşsa kapalı)
+  allowed_hosts: ["dwh-guard.musteri.local:8765"]

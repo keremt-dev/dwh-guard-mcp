@@ -1,0 +1,139 @@
+"""MCP sunucusunu gerçek MCP istemcisiyle (bellek içi) uçtan uca test eder."""
+import json
+
+import anyio
+import pytest
+from mcp import Client
+
+from dwh_guard.audit import AuditLog
+from dwh_guard.server import build_server
+
+
+def _call(cfg, name, args):
+    server = build_server(cfg, audit=AuditLog(cfg.audit_log))
+
+    async def go():
+        async with Client(server) as c:
+            r = await c.call_tool(name, args)
+            assert not r.is_error, r
+            if r.structured_content is not None:
+                sc = r.structured_content
+                return sc.get("result", sc) if isinstance(sc, dict) and set(sc) == {"result"} else sc
+            return json.loads(r.content[0].text)
+
+    return anyio.run(go)
+
+
+def _dump(x):
+    return json.dumps(x, ensure_ascii=False)
+
+
+def test_tools_listed(cfg):
+    server = build_server(cfg, audit=AuditLog(cfg.audit_log))
+
+    async def go():
+        async with Client(server) as c:
+            return {t.name for t in (await c.list_tools()).tools}
+
+    names = anyio.run(go)
+    assert {"list_schemas", "list_tables", "describe_table", "list_columns", "get_view_definition", "profile_column",
+            "value_distribution", "run_check", "validate_sql"} <= names
+
+
+def test_describe_flags_pii(cfg):
+    r = _call(cfg, "describe_table", {"table": "musteri"})
+    pii = {c["ad"]: c["pii"] for c in r["kolonlar"]}
+    assert pii["tckn"] and pii["ad"] and pii["email"] and pii["telefon"] and pii["notlar"]
+    assert not pii["sehir"] and not pii["musteri_id"]
+    assert r["birincil_anahtar"] == ["musteri_id"]
+
+
+def test_list_columns_flags_pii_filters_and_truncates(cfg):
+    r = _call(cfg, "list_columns", {})
+    by = {(k["tablo"], k["kolon"]): k["pii"] for k in r["kolonlar"]}
+    assert by[("musteri", "tckn")] and by[("musteri", "email")]
+    assert not by[("musteri", "sehir")] and not by[("siparis", "tutar")]
+    assert r["toplam"] == len(r["kolonlar"]) and not r["kesildi"]
+
+    only = _call(cfg, "list_columns", {"only_pii": True})
+    assert only["kolonlar"] and all(k["pii"] for k in only["kolonlar"])
+
+    sip = _call(cfg, "list_columns", {"contains": "SIPARIS"})
+    assert sip["kolonlar"] and all("siparis" in (k["tablo"] + k["kolon"]).lower() for k in sip["kolonlar"])
+
+    cut = _call(cfg, "list_columns", {"limit": 2})
+    assert len(cut["kolonlar"]) == 2 and cut["kesildi"] and cut["toplam"] > 2
+
+
+def test_profile_pii_column_has_no_values(cfg):
+    r = _call(cfg, "profile_column", {"table": "musteri", "column": "tckn"})
+    p = r["profil"]
+    assert p["satir_sayisi"] == 500 and p["dolu_sayisi"] < 500 and p["min_uzunluk"] == 11
+    assert "min_deger" not in p and "max_deger" not in p
+
+
+def test_profile_numeric(cfg):
+    r = _call(cfg, "profile_column", {"table": "siparis", "column": "tutar"})
+    assert r["profil"]["min_deger"] >= 50 and "ortalama" in r["profil"]
+
+
+def test_distribution_k_anonymity(cfg):
+    r = _call(cfg, "value_distribution", {"table": "musteri", "column": "sehir"})
+    assert all(d["adet"] >= 5 for d in r["dagilim"])
+    assert r["farkli_deger_sayisi"] == 5
+
+
+def test_distribution_refuses_pii_and_high_cardinality(cfg):
+    assert _call(cfg, "value_distribution", {"table": "musteri", "column": "tckn"})["durum"] == "REDDEDILDI"
+    r = _call(cfg, "value_distribution", {"table": "musteri", "column": "musteri_id"})
+    assert r["durum"] == "REDDEDILDI" and "kardinal" in r["neden"]
+
+
+def test_run_check_duplicates_and_orphans(cfg):
+    r = _call(cfg, "run_check", {"sql": "WITH d AS (SELECT tckn FROM musteri WHERE tckn IS NOT NULL "
+                                        "GROUP BY tckn HAVING COUNT(*) > 1) SELECT COUNT(*) AS tekrar FROM d",
+                                 "purpose": "TCKN tekrar kontrolü"})
+    assert r["durum"] == "OK" and r["sonuc"]["tekrar"] > 0
+    r = _call(cfg, "run_check", {"sql": "SELECT COUNT(*) AS yetim FROM siparis s LEFT JOIN musteri m "
+                                        "ON m.musteri_id = s.musteri_id WHERE m.musteri_id IS NULL"})
+    assert r["sonuc"]["yetim"] == 7
+
+
+def test_run_check_hides_free_text_keeps_literals_and_dates(cfg):
+    r = _call(cfg, "run_check", {"sql": "SELECT MAX(sehir) AS s, MAX(siparis_tarihi) AS t, "
+                                        "CASE WHEN COUNT(*) > 0 THEN 'OK' END AS d FROM musteri, siparis "
+                                        "WHERE siparis.musteri_id = musteri.musteri_id"})
+    assert r["sonuc"]["s"] == "[METİN GİZLENDİ]"
+    assert r["sonuc"]["t"].startswith("2025-") and r["sonuc"]["d"] == "OK"
+
+
+def test_run_check_rejects_and_audits(cfg):
+    r = _call(cfg, "run_check", {"sql": "SELECT tckn, ad FROM musteri"})
+    assert r["durum"] == "REDDEDILDI"
+    lines = [json.loads(x) for x in open(cfg.audit_log, encoding="utf-8")]
+    assert lines[-1]["tool"] == "run_check" and lines[-1]["status"] == "rejected"
+
+
+def test_view_definition_and_no_pii_leak_anywhere(cfg):
+    r = _call(cfg, "get_view_definition", {"view": "v_aktif_musteri"})
+    assert "JOIN siparis" in r["tanim"]
+    # Hiçbir araç çıktısında geçerli TCKN / e-posta olmamalı
+    import re
+    from dwh_guard.masking import _tckn_valid
+    outs = [r,
+            _call(cfg, "profile_column", {"table": "musteri", "column": "notlar"}),
+            _call(cfg, "value_distribution", {"table": "musteri", "column": "segment"}),
+            _call(cfg, "describe_table", {"table": "musteri"})]
+    text = _dump(outs)
+    assert not any(_tckn_valid(m) for m in re.findall(r"\d{11}", text))
+    assert "@ornek.com.tr" not in text
+
+
+def test_validate_sql(cfg):
+    ok = _call(cfg, "validate_sql", {"sql": "INSERT INTO siparis (siparis_id, tutar) SELECT 1, 2"})
+    assert ok["derleme"] == "OK" and ok["run_check_uyumlu"] is False
+    bad = _call(cfg, "validate_sql", {"sql": "SELECT olmayan_kolon FROM siparis"})
+    assert bad["derleme"] == "HATA" and "olmayan_kolon" in bad["hata"]
+    # EXPLAIN çalıştırmaz: tablo hâlâ aynı boyutta
+    r = _call(cfg, "run_check", {"sql": "SELECT COUNT(*) AS n FROM siparis WHERE siparis_id = 1"})
+    assert r["sonuc"]["n"] == 1

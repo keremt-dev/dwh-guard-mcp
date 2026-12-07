@@ -1,0 +1,38 @@
+{
+  "catalogs": [
+    { "user": "admin", "catalog": ".*", "allow": "all" },
+    { "user": "ai_readonly", "catalog": "memory", "allow": "read-only" },
+    { "user": "ai_readonly", "catalog": "system", "allow": "none" }
+  ],
+  "tables": [
+    {
+      "user": "admin",
+      "privileges": ["SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP", "GRANT_SELECT"]
+    },
+    {
+      "user": "ai_readonly",
+      "catalog": "memory",
+      "schema": "dwh",
+      "table": "musteri",
+      "privileges": ["SELECT"],
+      "columns": [
+        { "name": "tckn", "mask": "to_hex(sha256(to_utf8(tckn)))" },
+        { "name": "email", "allow": false },
+        { "name": "telefon", "allow": false },
+        { "name": "notlar", "allow": false }
+      ]
+    },
+    {
+      "user": "ai_readonly",
+      "catalog": "memory",
+      "schema": "dwh",
+      "privileges": ["SELECT"]
+    },
+    {
+      "user": "ai_readonly",
+      "catalog": "memory",
+      "schema": "information_schema",
+      "privileges": ["SELECT"]
+    }
+  ]
+}

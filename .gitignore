@@ -1,0 +1,23 @@
+# Python / araçlar
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Çalışma çıktıları (denetim kayıtları, üretilen demo DB)
+logs/
+*.db
+*.log
+
+# Yerel / müşteriye özgü yapılandırma (şablonlar hariç)
+/config.*.yaml
+!/config.example.yaml
+!/config.demo.yaml
+!/config.keyring.example.yaml
+.env
+*.pem
+*.key
+
+# Yerel Claude Code ayarları (mutlak yollar, hook kopyası, hata ayıklama günlüğü)
+.claude/
+.mcp.json

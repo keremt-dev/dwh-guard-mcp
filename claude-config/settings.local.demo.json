@@ -1,0 +1,20 @@
+{
+  "env": { "DWH_HOOK_DEBUG": "1" },
+  "enabledMcpjsonServers": ["dwh-guard-demo", "hooktest"],
+  "permissions": {
+    "allow": ["mcp__dwh-guard-demo", "mcp__hooktest"]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__(dwh-guard-demo|hooktest)__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:/kt/dwh-guard-mcp/.venv/Scripts/python.exe \"C:/kt/dwh-guard-mcp/.claude/hooks/redact_mcp_output.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,52 @@
+# Gerçek bir Trino/Iceberg DWH'ına dwh-guard SALT-OKUMA bağlantısı (keyring ile).
+# Kimlik bilgisi dosyaya yazılmaz: Windows Kimlik Bilgisi Yöneticisi / macOS Keychain'deki
+# "dwh-trino" kaydından çalışma anında okunur. Kopyalayıp config.<musteri>.yaml olarak doldurun
+# (config.*.yaml git'e girmez).
+database:
+  url: trino://trino.musteri.local:8443/iceberg/dwh
+  credentials:
+    keyring_service: dwh-trino
+    # username: ornek-kullanici        # kayıtta birden çok kullanıcı varsa
+  allowed_catalogs: [iceberg]
+  allowed_schemas: [dwh]
+  default_schema: dwh
+  session_init_sql: []
+  connect_args:
+    http_scheme: https
+    verify: true                       # kendinden imzalı sertifikada kurum CA dosyasının yolu
+    session_properties:
+      query_max_execution_time: 60s    # uzun sorgular kesilir
+  # Not: kişisel kullanıcı DB düzeyinde salt-okunur olmayabilir; dwh-guard yalnızca
+  # tek satırlık toplu SELECT çalıştırır ve metadata okur.
+
+pii:
+  column_patterns:
+    # Kimlik numaraları ve doğrudan tanımlayıcılar
+    - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
+    - "(?i)sicil|(^|_)pnr($|_)|mifare|kart_uid|kart_seri|kart_no|kart_numara|card_n|pasaport|vergi_no|(^|_)vkn($|_)|plaka"
+    # Ad / soyad: yalnızca kişiye ait olduğunda (Türkçe DWH'larda her boyutta *_adi var:
+    # ay_adi, malzeme_adi, vagon_adi ... bunlar PII değildir)
+    - "(?i)soyad|soyisim"
+    - "(?i)^(ad|adi|tam_adi|ad_soyad|adi_soyadi|isim)$"
+    - "(?i)(personel|kullanici|musteri|yolcu|kisi|yonetici|pompaci|cocuk|sofor|makinist|calisan|uye|veli|anne|baba|es)(_[a-z0-9]+)*_(adi|tam_adi|ad_soyad|adi_soyadi|isim)$"
+    - "(?i)first_name|last_name|full_name"
+    # İletişim
+    - "(?i)e_?mail|eposta|e_posta"
+    - "(?i)telefon|tel_no|phone|gsm_no|gsm_numara|cep_tel"
+    - "(?i)adres|address"
+    # Finansal
+    - "(?i)iban|hesap_no|maas|salary|(brut|net|aylik|yillik)_?ucret"
+    # Doğum bilgisi
+    - "(?i)dogum|birth"
+    # KVKK md.6 özel nitelikli kişisel veri (tesis özellikleri değil, kişiye ait olanlar)
+    - "(?i)engellilik|engel_orani|saglik_durum|hastalik|sendika|(^|_)din($|_)|mezhep|(^|_)irk($|_)|etnik|sabika|ceza_kayd|biyometrik|kan_grubu"
+  columns: []                          # adından anlaşılmayan PII kolonları: şema.tablo.kolon
+
+limits:
+  k_anonymity: 5
+  max_distinct_for_distribution: 200
+  max_top_n: 50
+
+audit:
+  path: logs/audit-dwh.jsonl
+  include_results: true

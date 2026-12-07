@@ -1,0 +1,30 @@
+# docker-compose'daki test Trino'su için dwh-guard yapılandırması
+database:
+  url: trino://ai_readonly@localhost:8080/memory/dwh
+  allowed_catalogs: [memory]          # üç parçalı adlarda yalnızca bu katalog
+  allowed_schemas: [dwh]
+  default_schema: dwh
+  session_init_sql: []                # Trino: oturum ayarları connect_args ile
+  connect_args:
+    session_properties:
+      query_max_execution_time: 30s
+
+pii:
+  column_patterns:
+    - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
+    - "(?i)^(ad|adi|soyad|soyadi|ad_soyad|unvan|first_name|last_name|full_name)$"
+    - "(?i)e_?mail|eposta|e_posta"
+    - "(?i)telefon|tel_no|phone|gsm|cep"
+    - "(?i)adres|address"
+    - "(?i)dogum|birth"
+  columns:
+    - dwh.musteri.notlar
+
+limits:
+  k_anonymity: 5
+  max_distinct_for_distribution: 200
+  max_top_n: 50
+
+audit:
+  path: ../logs/audit-trino.jsonl
+  include_results: true

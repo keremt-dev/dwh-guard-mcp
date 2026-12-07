@@ -1,0 +1,286 @@
+"""SQL guard: ajanın yazdığı sorgunun yalnızca TOPLU (aggregate) sonuç döndürmesini
+ve PII kolonlarının değerlerini sızdıramamasını garanti etmeye çalışır.
+
+Kurallar (özet):
+  1. Tek ifade, yalnızca SELECT. DML/DDL/SELECT INTO/komut yasak.
+  2. En dış SELECT: GROUP BY yok, * yok, pencere fonksiyonu yok, UNION yok.
+     Her kolon referansı izinli bir toplama fonksiyonunun (COUNT/SUM/AVG/MIN/MAX/...)
+     içinde olmalı -> sonuç her zaman tek satır.
+  3. Projeksiyondaki skaler alt sorgular da aynı kurallarla doğrulanır.
+  4. PII kolonları (ad deseni veya açık liste) yalnızca şu bağlamlarda kullanılabilir:
+     COUNT(...) / COUNT(DISTINCT ...) / APPROX_DISTINCT argümanı, IS [NOT] NULL,
+     kolon = kolon (join), GROUP BY, PARTITION BY / ORDER BY, LENGTH(...),
+     iç sorgu projeksiyonu (alias'ı da PII sayılır). Literal ile karşılaştırma,
+     LIKE/IN/BETWEEN, MIN/MAX, fonksiyon içine sarma YASAK.
+  5. Yalnızca izinli şemalardaki tablolar; tehlikeli fonksiyonlar yasak.
+
+Bu katman tek başına güvenlik sınırı DEĞİLDİR: DB kullanıcısının salt-okunur olması,
+PII kolonlarına GRANT verilmemesi/maskeli view kullanılması ve çıkış maskelemesi ile
+birlikte derinlemesine savunma sağlar.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import sqlglot
+from sqlglot import exp
+
+
+class GuardViolation(Exception):
+    pass
+
+
+def _cls(*names):
+    return tuple(getattr(exp, n) for n in names if hasattr(exp, n))
+
+
+ALLOWED_OUTER_AGGS = _cls(
+    "Count", "Sum", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp",
+    "Variance", "VariancePop", "ApproxDistinct", "CountIf",
+)
+PII_SAFE_AGGS = _cls("Count", "ApproxDistinct")
+FORBIDDEN_NODES = _cls(
+    "Insert", "Update", "Delete", "Create", "Drop", "Alter", "Merge", "Command",
+    "Into", "TruncateTable", "Grant", "Use", "Set", "Copy", "LoadData",
+)
+LITERAL_COMPARE = _cls("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "NullSafeEQ", "NullSafeNEQ")
+DANGEROUS_FUNC = re.compile(
+    r"^(pg_|lo_|dblink|xp_|sp_|openrowset|opendatasource|openquery|load_file|"
+    r"sys_exec|sys_eval|benchmark|sleep|waitfor|utl_|dbms_|current_setting|set_config|"
+    r"query_to_xml|table_to_xml|http_)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class GuardResult:
+    sql: str                       # hedef lehçede normalize edilmiş SQL
+    string_literals: set[str] = field(default_factory=set)
+    tables: list[str] = field(default_factory=list)
+
+
+class SqlGuard:
+    def __init__(self, dialect: str, pii_patterns: list[str], pii_columns: list[str],
+                 allowed_schemas: list[str], default_schema: str | None,
+                 allowed_catalogs: list[str] | None = None):
+        self.dialect = dialect
+        self.allowed_catalogs = {c.lower() for c in (allowed_catalogs or [])}
+        self.pii_res = [re.compile(p) for p in pii_patterns]
+        # Açık listedeki kolonlar (schema.tablo.kolon) -> SQL'de yalnızca ada göre eşlenir (temkinli)
+        self.pii_names = {c.split(".")[-1].lower() for c in pii_columns}
+        self.pii_qualified = {c.lower() for c in pii_columns}
+        self.allowed_schemas = {s.lower() for s in allowed_schemas}
+        self.default_schema = (default_schema or "").lower() or None
+
+    # ---------- PII sınıflandırma ----------
+    def is_pii_name(self, name: str) -> bool:
+        n = name.lower()
+        return n in self.pii_names or any(r.search(n) for r in self.pii_res)
+
+    def is_pii_column(self, schema: str | None, table: str, column: str) -> bool:
+        q = f"{(schema or '').lower()}.{table.lower()}.{column.lower()}"
+        return q in self.pii_qualified or self.is_pii_name(column)
+
+    # ---------- ana giriş ----------
+    def check(self, sql: str) -> GuardResult:
+        try:
+            statements = [s for s in sqlglot.parse(sql, read=self.dialect) if s is not None]
+        except sqlglot.errors.ParseError as e:
+            raise GuardViolation(f"SQL ayrıştırılamadı: {str(e).splitlines()[0]}")
+        if len(statements) != 1:
+            raise GuardViolation("Tam olarak bir SQL ifadesi gönderilmeli.")
+        tree = statements[0]
+
+        for node in tree.walk():
+            if isinstance(node, FORBIDDEN_NODES):
+                raise GuardViolation(f"Yasak ifade türü: {type(node).__name__} (yalnızca SELECT).")
+        if not isinstance(tree, exp.Select):
+            raise GuardViolation(
+                f"En dış ifade SELECT olmalı (gelen: {type(tree).__name__}). UNION vb. desteklenmez; "
+                "farkları skaler alt sorgularla hesaplayın.")
+
+        self._check_functions(tree)
+        tables = self._check_tables(tree)
+        pii = self._collect_pii_names(tree)
+        self._check_membership_oracles(tree, pii)
+        self._check_pii_usage(tree, pii)
+        self._check_aggregate_select(tree, outermost=True)
+
+        literals = {lit.this for lit in tree.find_all(exp.Literal) if lit.is_string}
+        return GuardResult(sql=tree.sql(dialect=self.dialect), string_literals=literals, tables=tables)
+
+    # ---------- kural uygulamaları ----------
+    def _check_functions(self, tree: exp.Expression) -> None:
+        for f in tree.find_all(exp.Func):
+            name = f.this if isinstance(f, exp.Anonymous) else f.sql_name()
+            if isinstance(name, str) and DANGEROUS_FUNC.match(name):
+                raise GuardViolation(f"Fonksiyon izinli değil: {name}")
+
+    def _check_tables(self, tree: exp.Expression) -> list[str]:
+        cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
+        out = []
+        for t in tree.find_all(exp.Table):
+            name = t.name.lower()
+            schema = (t.db or "").lower()
+            if not schema and name in cte_names:
+                continue
+            if isinstance(t.this, exp.Func):
+                raise GuardViolation(f"Tablo fonksiyonları izinli değil: {t.sql(dialect=self.dialect)}")
+            catalog = (t.catalog or "").lower()
+            if catalog and catalog not in self.allowed_catalogs:
+                # Üç parçalı ad (Trino catalog.schema.tablo): yalnızca açıkça izinli kataloglar.
+                # Aynı adlı şema başka bir katalogda (ör. postgresql.dwh) olabilir.
+                raise GuardViolation(
+                    f"Katalog izinli değil: {catalog} — izinli: {sorted(self.allowed_catalogs) or '(yok)'}. "
+                    "Kataloğu yazmadan schema.tablo biçimini kullanın.")
+            eff = schema or self.default_schema
+            if self.allowed_schemas and eff not in self.allowed_schemas:
+                raise GuardViolation(
+                    f"Şema izinli değil: {eff or '(şemasız)'} — izinli: {sorted(self.allowed_schemas)}")
+            out.append(f"{eff}.{name}")
+        return out
+
+    def _collect_pii_names(self, tree: exp.Expression) -> set[str]:
+        """PII kolon adları + PII kolonuna verilen alias'lar (sabit noktaya kadar).
+
+        Kullanım kuralı (_check_pii_usage) PII kolonunu yalnızca değer sızdırmayan
+        bağlamlarda (COUNT, IS NULL, LENGTH, ...) ya da çıplak projeksiyon olarak
+        kabul ettiği için, değeri taşıyan tek alias biçimi `pii_kolon AS x`'tir.
+        """
+        pii = {c.name.lower() for c in tree.find_all(exp.Column) if self.is_pii_name(c.name)}
+        changed = True
+        while changed:
+            changed = False
+            for a in tree.find_all(exp.Alias):
+                alias = a.alias.lower()
+                if (alias and alias not in pii and isinstance(a.this, exp.Column)
+                        and a.this.name.lower() in pii):
+                    pii.add(alias)
+                    changed = True
+            # WITH x(a, b) AS (...) / (...) AS t(a, b): kolon alias listeleri -> temkinli
+            for ta in tree.find_all(exp.TableAlias):
+                cols = ta.args.get("columns") or []
+                if not cols:
+                    continue
+                src = ta.parent
+                if src is not None and any(c.name.lower() in pii for c in src.find_all(exp.Column)):
+                    for col in cols:
+                        n = col.name.lower()
+                        if n not in pii:
+                            pii.add(n)
+                            changed = True
+        return pii
+
+    def _check_membership_oracles(self, tree: exp.Expression, pii: set[str]) -> None:
+        """"Bu TCKN tabloda var mı?" türü üyelik sorgularını engeller: ajanın yazdığı bir
+        değerin PII adı altında sorguya sokulup gerçek PII kolonuyla karşılaştırılması."""
+        if tree.find(exp.Values):
+            raise GuardViolation("VALUES ifadesi izinli değil.")
+        if pii and tree.find(exp.Union, exp.Intersect, exp.Except):
+            raise GuardViolation(
+                "PII kolonu içeren sorgularda UNION/INTERSECT/EXCEPT izinli değil "
+                "(dışarıdan değer ekleyerek üyelik testi yapılabilir).")
+        for a in tree.find_all(exp.Alias):
+            if a.parent is tree:          # en dış projeksiyon alias'ları join'e giremez
+                continue
+            if self.is_pii_name(a.alias) and not (
+                    isinstance(a.this, exp.Column) and a.this.name.lower() in pii):
+                raise GuardViolation(
+                    f"Alt sorguda PII adına benzeyen alias '{a.alias}' yalnızca bir PII kolonunu "
+                    "yeniden adlandırabilir; hesaplanan ifadelere başka bir ad verin.")
+        for ta in tree.find_all(exp.TableAlias):
+            for col in ta.args.get("columns") or []:
+                if self.is_pii_name(col.name):
+                    raise GuardViolation(
+                        f"Kolon alias listesinde PII adı '{col.name}' kullanılamaz.")
+
+    def _check_pii_usage(self, tree: exp.Expression, pii: set[str]) -> None:
+        for col in tree.find_all(exp.Column):
+            if col.name.lower() not in pii:
+                continue
+            if not self._pii_context_ok(col, tree, pii):
+                ctx = type(col.parent).__name__ if col.parent else "?"
+                raise GuardViolation(
+                    f"PII kolonu '{col.name}' bu bağlamda kullanılamaz ({ctx}). PII kolonları yalnızca "
+                    "COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon join, GROUP BY, PARTITION BY, "
+                    "LENGTH() ve iç sorgu projeksiyonunda kullanılabilir.")
+
+    def _pii_context_ok(self, col: exp.Column, root: exp.Expression, pii: set[str]) -> bool:
+        p = col.parent
+        if isinstance(p, PII_SAFE_AGGS):
+            return True
+        if isinstance(p, exp.Distinct) and isinstance(p.parent, PII_SAFE_AGGS):
+            return True
+        if isinstance(p, exp.Is) and isinstance(p.expression, exp.Null):
+            return True
+        if isinstance(p, LITERAL_COMPARE):
+            # Yalnızca PII kolonu = PII kolonu (ör. a.tckn = b.tckn). Karşı taraf PII olmayan
+            # bir kolon olursa, ajanın ürettiği bir değerle üyelik testi yapılabilir.
+            return (isinstance(p.this, exp.Column) and isinstance(p.expression, exp.Column)
+                    and p.this.name.lower() in pii
+                    and p.expression.name.lower() in pii)
+        if isinstance(p, exp.Group):
+            return True
+        if isinstance(p, exp.Window) and col.arg_key == "partition_by":
+            return True
+        if isinstance(p, exp.Ordered):
+            if p.find_ancestor(exp.Window) is not None:
+                return True
+            # İç sorgudaki ORDER BY izinli; en dış sorguda anlamsız ve izinsiz
+            return isinstance(p.parent, exp.Order) and p.parent.parent is not root
+        if isinstance(p, exp.Length):
+            return True
+        # İç sorgu projeksiyonu (çıplak kolon ya da alias): en dış SELECT değilse izinli
+        sel = p.parent if isinstance(p, exp.Alias) else p
+        if isinstance(sel, exp.Select) and sel is not root and (
+                (isinstance(p, exp.Alias) and p.arg_key == "expressions") or col.arg_key == "expressions"):
+            return True
+        return False
+
+    def _check_aggregate_select(self, sel: exp.Select, outermost: bool) -> None:
+        where = "En dış SELECT" if outermost else "Skaler alt sorgu"
+        if sel.args.get("group"):
+            raise GuardViolation(
+                f"{where} GROUP BY içeremez (çok satır döner). Gruplu analizi CTE içinde yapıp dışarıda "
+                "COUNT/SUM ile özetleyin; dağılım için value_distribution aracını kullanın.")
+        for proj in sel.expressions:
+            if isinstance(proj, exp.Star) or (isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star)):
+                raise GuardViolation(f"{where} '*' içeremez.")
+            body = proj.this if isinstance(proj, exp.Alias) else proj
+            # Projeksiyon içindeki skaler alt sorgular kendi başına doğrulanır
+            subqueries = list(body.find_all(exp.Subquery))
+            for sq in subqueries:
+                inner = sq.this
+                if not isinstance(inner, exp.Select):
+                    raise GuardViolation(f"{where}: alt sorgu SELECT olmalı.")
+                self._check_aggregate_select(inner, outermost=False)
+            if body.find(exp.Window) and not any(sq.find(exp.Window) for sq in subqueries):
+                raise GuardViolation(f"{where} pencere fonksiyonu (OVER) içeremez.")
+            for col in body.find_all(exp.Column):
+                if any(col.find_ancestor(exp.Subquery) is sq for sq in subqueries):
+                    continue
+                if not self._under_allowed_agg(col, body):
+                    raise GuardViolation(
+                        f"{where}: '{col.sql(dialect=self.dialect)}' bir toplama fonksiyonu içinde değil. "
+                        "Yalnızca COUNT/SUM/AVG/MIN/MAX/STDDEV/VARIANCE/APPROX_DISTINCT sonuçları dönebilir.")
+            for agg in body.find_all(exp.AggFunc):
+                if any(agg.find_ancestor(exp.Subquery) is sq for sq in subqueries):
+                    continue
+                if not isinstance(agg, ALLOWED_OUTER_AGGS):
+                    raise GuardViolation(
+                        f"{where}: {agg.sql_name()} toplama fonksiyonu sonuç olarak döndürülemez "
+                        "(değer listesi/örnek değer sızdırabilir).")
+
+    @staticmethod
+    def _under_allowed_agg(col: exp.Column, stop: exp.Expression) -> bool:
+        node = col.parent
+        while node is not None:
+            if isinstance(node, ALLOWED_OUTER_AGGS):
+                return True
+            if isinstance(node, exp.Filter):   # COUNT(*) FILTER (WHERE ...)
+                return True
+            if node is stop:
+                break
+            node = node.parent
+        return False

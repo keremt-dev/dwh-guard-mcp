@@ -1,0 +1,15 @@
+mcp>=2.3,<3
+sqlglot>=30
+SQLAlchemy>=2.0
+PyYAML>=6
+uvicorn>=0.30
+# Test
+pytest>=8
+# Veritabanı sürücüleri (kullandığınızı açın):
+# psycopg[binary]>=3      # PostgreSQL
+# trino[sqlalchemy]       # Trino
+# pyodbc                  # SQL Server
+# oracledb                # Oracle
+# Kimlik bilgisini Windows Kimlik Bilgisi Yöneticisi / macOS Keychain'den okumak için
+# (config: database.credentials.keyring_service):
+# keyring>=25

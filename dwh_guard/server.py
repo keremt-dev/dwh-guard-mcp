@@ -1,0 +1,424 @@
+"""dwh-guard MCP sunucusu.
+
+Müşteri ağında çalışır; DB kimlik bilgisi yalnızca burada bulunur. Yapay zeka ajanına
+yalnızca metadata, profil istatistikleri ve tek satırlık toplu kontrol sonuçları döner.
+
+Çalıştırma:
+  python -m dwh_guard.server --config config.yaml                 # stdio (yerel deneme)
+  python -m dwh_guard.server --config config.yaml --transport http --host 0.0.0.0 --port 8765
+"""
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import re
+from typing import Any, Callable
+
+import sqlglot
+from sqlglot import exp
+from mcp.server.mcpserver import MCPServer
+
+from .audit import CLIENT, AuditLog, Timer
+from .config import Config
+from .db import Database, sanitize_error, to_jsonable, type_family
+from .guard import DANGEROUS_FUNC, GuardViolation, SqlGuard
+from .masking import mask_value
+
+INSTRUCTIONS = """\
+Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi ASLA dönmez.
+- Keşif: list_schemas, list_tables, describe_table (pii=true kolonlara dikkat), get_view_definition.
+- Profil: profile_column (sayımlar, NULL oranı, uzunluklar; PII olmayan sayısal/tarih kolonlarda min/max).
+- Dağılım: value_distribution (yalnızca PII olmayan, düşük kardinaliteli kolonlar; k-anonimlik uygulanır).
+- Kontrol: run_check(sql) yalnızca TEK SATIR toplu sonuç döndüren SELECT kabul eder:
+  * En dış SELECT'te GROUP BY, *, OVER(), UNION yok; her kolon COUNT/SUM/AVG/MIN/MAX/STDDEV içinde olmalı.
+  * Gruplu mantığı CTE içinde yapın, dışarıda özetleyin. Ör. tekrar kontrolü:
+    WITH d AS (SELECT tckn FROM s.t GROUP BY tckn HAVING COUNT(*) > 1) SELECT COUNT(*) AS tekrar FROM d
+  * PII kolonları yalnızca COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon join, GROUP BY,
+    PARTITION BY, LENGTH() içinde kullanılabilir; literal ile karşılaştırma/LIKE/IN/MIN/MAX yasak.
+  * PII desenine uyan alias adları (ör. tckn_sayisi) kullanmayın; PII sanılıp reddedilir.
+  * Sonuçta DB'den gelen serbest metin gizlenir; SQL'de sizin yazdığınız literal'ler ('OK'/'HATA') döner.
+- validate_sql: ETL/DML SQL'ini ÇALIŞTIRMADAN derler (EXPLAIN) ve run_check uyumluluğunu söyler.
+Reddedilen sorgularda 'neden' alanını okuyup sorguyu yeniden yazın.
+"""
+
+_DATEISH = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?([+-]\d{2}:?\d{2}|Z)?)?$")
+_NUMERIC = re.compile(r"^-?\d+(\.\d+)?$")
+_EXPLAIN_PREFIX = {
+    # Trino: TYPE VALIDATE yalnızca anlamsal doğrulama yapar (plan/istatistik dönmez, daha ucuz)
+    "postgres": "EXPLAIN ", "trino": "EXPLAIN (TYPE VALIDATE) ", "mysql": "EXPLAIN ",
+    "sqlite": "EXPLAIN QUERY PLAN ", "snowflake": "EXPLAIN ", "oracle": None, "tsql": None,
+}
+_EXPLAINABLE = tuple(getattr(exp, n) for n in
+                     ("Select", "Union", "Intersect", "Except", "Insert", "Update", "Delete", "Merge")
+                     if hasattr(exp, n))
+HIDDEN_TEXT = "[METİN GİZLENDİ]"
+
+
+def suppress_free_text(v: Any, literals: set[str]) -> Any:
+    """run_check sonucundaki DB kaynaklı metni gizler — dizi/map/row içindekiler dahil
+    (Trino: MAX(ARRAY[sehir]), MAX(split(...)) gibi). Sayı, tarih ve SQL'de ajanın
+    kendi yazdığı literal'ler korunur."""
+    if isinstance(v, str):
+        if v in literals or _DATEISH.match(v) or _NUMERIC.match(v):
+            return v
+        return HIDDEN_TEXT
+    if isinstance(v, dict):   # Trino MAP: anahtarlar da veri olabilir -> [anahtar, değer] çiftleri
+        return [[suppress_free_text(to_jsonable(k), literals), suppress_free_text(to_jsonable(x), literals)]
+                for k, x in v.items()]
+    if isinstance(v, (list, tuple)):   # ARRAY, ROW
+        return [suppress_free_text(x, literals) for x in v]
+    return v
+
+
+def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None) -> MCPServer:
+    db = db or Database(cfg.db_url, cfg.session_init_sql, cfg.connect_args)
+    audit = audit or AuditLog(cfg.audit_log, cfg.audit_include_results)
+    guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
+                     cfg.allowed_catalogs)
+    server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.1.0")
+
+    # ---------- ortak yardımcılar ----------
+    def call(tool: str, args: dict, fn: Callable[[], dict], sql_for_errors: str = "") -> dict:
+        with Timer() as t:
+            try:
+                result = fn()
+                status = "ok"
+                reason = None
+            except GuardViolation as e:
+                result = {"durum": "REDDEDILDI", "neden": str(e)}
+                status, reason = "rejected", str(e)
+            except LookupError as e:
+                result = {"durum": "HATA", "hata": str(e)}
+                status, reason = "error", str(e)
+            except Exception as e:  # DB hataları: mesaj temizlenir
+                msg = sanitize_error(e, sql_for_errors)
+                result = {"durum": "HATA", "hata": msg}
+                status, reason = "error", msg
+        result, masked = mask_value(result)
+        audit.write("tool_call", tool=tool, args=args, status=status, reason=reason,
+                    masked_items=masked, duration_ms=t.ms, result=result)
+        return result
+
+    def resolve_schema(schema: str | None) -> str | None:
+        s = (schema or cfg.default_schema or "")
+        if cfg.allowed_schemas and s.lower() not in cfg.allowed_schemas:
+            raise GuardViolation(f"Şema izinli değil: {s or '(boş)'} — izinli: {cfg.allowed_schemas}")
+        return s or None
+
+    def get_columns(schema: str | None, table: str) -> list[dict]:
+        insp = db.inspector()
+        names = set(insp.get_table_names(schema=schema)) | set(insp.get_view_names(schema=schema))
+        if table not in names:
+            raise LookupError(f"Tablo/view bulunamadı: {schema}.{table}")
+        return insp.get_columns(table, schema=schema)
+
+    def find_column(schema: str | None, table: str, column: str) -> dict:
+        for c in get_columns(schema, table):
+            if c["name"] == column:
+                return c
+        raise LookupError(f"Kolon bulunamadı: {schema}.{table}.{column}")
+
+    def tbl(schema: str | None, table: str) -> exp.Table:
+        return exp.table_(table, db=schema, quoted=True)
+
+    def run_built(select: exp.Select, max_rows: int) -> tuple[list[str], list[tuple]]:
+        return db.execute(select.sql(dialect=cfg.dialect), max_rows)
+
+    # ---------- keşif araçları ----------
+    @server.tool()
+    def list_schemas() -> dict:
+        """İzinli şemaları listeler."""
+        def fn():
+            names = db.inspector().get_schema_names()
+            if cfg.allowed_schemas:
+                names = [n for n in names if n.lower() in cfg.allowed_schemas]
+            return {"semalar": names}
+        return call("list_schemas", {}, fn)
+
+    @server.tool()
+    def list_tables(schema: str | None = None) -> dict:
+        """Şemadaki tablo ve view adlarını listeler."""
+        def fn():
+            s = resolve_schema(schema)
+            insp = db.inspector()
+            return {"sema": s, "tablolar": insp.get_table_names(schema=s), "viewler": insp.get_view_names(schema=s)}
+        return call("list_tables", {"schema": schema}, fn)
+
+    @server.tool()
+    def describe_table(table: str, schema: str | None = None) -> dict:
+        """Kolonlar (ad, tip, nullable, pii), birincil ve yabancı anahtarlar. Veri dönmez."""
+        def fn():
+            s = resolve_schema(schema)
+            cols = get_columns(s, table)
+            insp = db.inspector()
+            try:
+                pk = insp.get_pk_constraint(table, schema=s).get("constrained_columns", [])
+            except Exception:
+                pk = []
+            try:
+                fks = [{"kolonlar": f["constrained_columns"],
+                        "referans": f"{f.get('referred_schema') or s}.{f['referred_table']}",
+                        "referans_kolonlar": f["referred_columns"]}
+                       for f in insp.get_foreign_keys(table, schema=s)]
+            except Exception:
+                fks = []
+            return {
+                "tablo": f"{s}.{table}",
+                "kolonlar": [{"ad": c["name"], "tip": str(c["type"]), "nullable": c.get("nullable"),
+                              "pii": guard.is_pii_column(s, table, c["name"])} for c in cols],
+                "birincil_anahtar": pk,
+                "yabanci_anahtarlar": fks,
+            }
+        return call("describe_table", {"schema": schema, "table": table}, fn)
+
+    @server.tool()
+    def list_columns(schema: str | None = None, contains: str | None = None, only_pii: bool = False,
+                     limit: int = 2000) -> dict:
+        """Şemadaki TÜM tabloların kolonlarını tek seferde listeler (tablo, kolon, tip, pii).
+        contains: kolon ya da tablo adında geçen metin (büyük/küçük harf duyarsız). Veri dönmez."""
+        def fn():
+            s = resolve_schema(schema)
+            lim = max(1, min(int(limit), 10000))
+            rows: list[tuple] = []
+            if cfg.dialect == "sqlite":
+                insp = db.inspector()
+                for t in insp.get_table_names(schema=s) + insp.get_view_names(schema=s):
+                    rows += [(t, c["name"], str(c["type"])) for c in insp.get_columns(t, schema=s)]
+            else:
+                _, rows = db.query(
+                    "SELECT table_name, column_name, data_type FROM information_schema.columns "
+                    "WHERE table_schema = :s ORDER BY table_name, ordinal_position", {"s": s}, 200000)
+            out = []
+            needle = (contains or "").lower()
+            for t, c, ty in rows:
+                if needle and needle not in t.lower() and needle not in c.lower():
+                    continue
+                pii = guard.is_pii_column(s, t, c)
+                if only_pii and not pii:
+                    continue
+                out.append({"tablo": t, "kolon": c, "tip": str(ty), "pii": pii})
+            return {"sema": s, "toplam": len(out), "kesildi": len(out) > lim, "kolonlar": out[:lim]}
+        return call("list_columns", {"schema": schema, "contains": contains, "only_pii": only_pii}, fn)
+
+    @server.tool()
+    def get_view_definition(view: str, schema: str | None = None) -> dict:
+        """View'ın SQL tanımını döner (içindeki kişisel veri desenleri maskelenir)."""
+        def fn():
+            s = resolve_schema(schema)
+            insp = db.inspector()
+            if view not in insp.get_view_names(schema=s):
+                raise LookupError(f"View bulunamadı: {s}.{view}")
+            return {"view": f"{s}.{view}", "tanim": insp.get_view_definition(view, schema=s)}
+        return call("get_view_definition", {"schema": schema, "view": view}, fn)
+
+    # ---------- profil araçları ----------
+    @server.tool()
+    def profile_column(table: str, column: str, schema: str | None = None) -> dict:
+        """Kolon profili: satır/dolu/farklı değer sayısı, NULL oranı; metin için uzunluklar;
+        PII olmayan sayısal/tarih kolonlar için min/max/ortalama. Örnek değer DÖNMEZ."""
+        def fn():
+            s = resolve_schema(schema)
+            info = find_column(s, table, column)
+            fam = type_family(info["type"])
+            pii = guard.is_pii_column(s, table, column)
+            c = exp.column(column, quoted=True)
+            exprs = [
+                exp.Count(this=exp.Star()).as_("satir_sayisi"),
+                exp.Count(this=c.copy()).as_("dolu_sayisi"),
+                exp.Count(this=exp.Distinct(expressions=[c.copy()])).as_("farkli_deger_sayisi"),
+            ]
+            if fam == "string":
+                exprs += [exp.Min(this=exp.Length(this=c.copy())).as_("min_uzunluk"),
+                          exp.Max(this=exp.Length(this=c.copy())).as_("max_uzunluk"),
+                          exp.Avg(this=exp.Length(this=c.copy())).as_("ort_uzunluk")]
+            elif fam in ("numeric", "temporal") and not pii:
+                exprs += [exp.Min(this=c.copy()).as_("min_deger"), exp.Max(this=c.copy()).as_("max_deger")]
+                if fam == "numeric":
+                    exprs.append(exp.Avg(this=c.copy()).as_("ortalama"))
+            cols, rows = run_built(exp.select(*exprs).from_(tbl(s, table)), 1)
+            out = {k: to_jsonable(v) for k, v in zip(cols, rows[0])}
+            n = out.get("satir_sayisi") or 0
+            out["null_orani"] = round(1 - (out.get("dolu_sayisi") or 0) / n, 4) if n else None
+            if isinstance(out.get("ort_uzunluk"), float):
+                out["ort_uzunluk"] = round(out["ort_uzunluk"], 2)
+            return {"kolon": f"{s}.{table}.{column}", "tip": str(info["type"]), "aile": fam, "pii": pii,
+                    "profil": out}
+        return call("profile_column", {"schema": schema, "table": table, "column": column}, fn)
+
+    @server.tool()
+    def value_distribution(table: str, column: str, schema: str | None = None, top_n: int = 20) -> dict:
+        """PII OLMAYAN, düşük kardinaliteli bir kolonun değer dağılımı (en sık top_n değer).
+        k-anonimlik: k'dan az satırı olan gruplar tek tek gösterilmez, toplu sayılır."""
+        def fn():
+            s = resolve_schema(schema)
+            find_column(s, table, column)
+            if guard.is_pii_column(s, table, column):
+                raise GuardViolation(f"'{column}' PII kolonu; değer dağılımı verilemez. profile_column kullanın.")
+            n = max(1, min(int(top_n), cfg.max_top_n))
+            c = exp.column(column, quoted=True)
+            _, rows = run_built(exp.select(exp.Count(this=exp.Distinct(expressions=[c.copy()])))
+                                .from_(tbl(s, table)), 1)
+            distinct = int(rows[0][0] or 0)
+            if distinct > cfg.max_distinct_for_distribution:
+                raise GuardViolation(
+                    f"Kolonda {distinct} farklı değer var (sınır {cfg.max_distinct_for_distribution}); "
+                    "yüksek kardinaliteli kolonlar tanımlayıcı olabilir, dağılım verilmez.")
+            q = (exp.select(c.copy().as_("deger"), exp.Count(this=exp.Star()).as_("adet"))
+                 .from_(tbl(s, table)).group_by(c.copy())
+                 .order_by(exp.Ordered(this=exp.column("adet"), desc=True)))
+            _, rows = run_built(q, max(distinct, 1) + 1)
+            k = cfg.k_anonymity
+            shown, sup_groups, sup_rows = [], 0, 0
+            for val, cnt in rows:
+                cnt = int(cnt)
+                if cnt < k:
+                    sup_groups += 1
+                    sup_rows += cnt
+                elif len(shown) < n:
+                    shown.append({"deger": to_jsonable(val), "adet": cnt})
+                else:
+                    sup_groups += 1
+                    sup_rows += cnt
+            return {"kolon": f"{s}.{table}.{column}", "farkli_deger_sayisi": distinct, "k": k,
+                    "dagilim": shown,
+                    "gizlenen_veya_kalan": {"grup_sayisi": sup_groups, "satir_sayisi": sup_rows}}
+        return call("value_distribution",
+                    {"schema": schema, "table": table, "column": column, "top_n": top_n}, fn)
+
+    # ---------- kontrol araçları ----------
+    @server.tool()
+    def run_check(sql: str, purpose: str = "") -> dict:
+        """Tek satırlık TOPLU sonuç döndüren bir SELECT çalıştırır (veri kalitesi / mutabakat
+        kontrolleri). Kurallar sunucu talimatlarında. purpose: kontrolün amacı (denetim kaydına yazılır)."""
+        def fn():
+            g = guard.check(sql)
+            cols, rows = db.execute(g.sql, 1)
+            row = rows[0] if rows else tuple(None for _ in cols)
+            out = {k: suppress_free_text(to_jsonable(v), g.string_literals) for k, v in zip(cols, row)}
+            return {"durum": "OK", "sonuc": out, "calistirilan_sql": g.sql}
+        return call("run_check", {"sql": sql, "purpose": purpose}, fn, sql_for_errors=sql)
+
+    @server.tool()
+    def validate_sql(sql: str) -> dict:
+        """SQL'i ÇALIŞTIRMADAN doğrular: sözdizimi, EXPLAIN ile derleme (tablo/kolon var mı)
+        ve run_check kurallarına uygunluk. ETL/DML SQL'i yazarken kullanın."""
+        def fn():
+            try:
+                stmts = [x for x in sqlglot.parse(sql, read=cfg.dialect) if x is not None]
+            except sqlglot.errors.ParseError as e:
+                return {"sozdizimi": "HATA", "hata": str(e).splitlines()[0]}
+            if len(stmts) != 1:
+                raise GuardViolation("Tam olarak bir SQL ifadesi gönderilmeli.")
+            tree = stmts[0]
+            for f in tree.find_all(exp.Func):
+                name = f.this if isinstance(f, exp.Anonymous) else f.sql_name()
+                if isinstance(name, str) and DANGEROUS_FUNC.match(name):
+                    raise GuardViolation(f"Fonksiyon izinli değil: {name}")
+            out: dict[str, Any] = {"sozdizimi": "OK", "ifade_turu": type(tree).__name__}
+            try:
+                guard.check(sql)
+                out["run_check_uyumlu"] = True
+            except GuardViolation as e:
+                out["run_check_uyumlu"] = False
+                out["run_check_nedeni"] = str(e)
+            # EXPLAIN de olsa: izinsiz katalog/şema ve tablo fonksiyonları (Trino system.query
+            # geçişi gibi) yasak
+            guard._check_tables(tree)
+            prefix = cfg.validate_prefix or _EXPLAIN_PREFIX.get(cfg.dialect)
+            if prefix is None:
+                out["derleme"] = f"{cfg.dialect} için EXPLAIN desteklenmiyor (prototip)."
+            elif not isinstance(tree, _EXPLAINABLE) and not (
+                    isinstance(tree, exp.Create) and isinstance(tree.expression, exp.Select)):
+                out["derleme"] = f"{type(tree).__name__} türü EXPLAIN ile doğrulanmaz."
+            else:
+                try:
+                    _, rows = db.execute(prefix + tree.sql(dialect=cfg.dialect), 200)
+                    # Trino/PostgreSQL planı tek hücrede çok satırlı metin olabilir
+                    plan = [line for r in rows for line in " | ".join(str(x) for x in r).splitlines()][:80]
+                    out["derleme"] = "OK"
+                    out["plan"] = plan
+                except Exception as e:
+                    out["derleme"] = "HATA"
+                    out["hata"] = sanitize_error(e, sql)
+            return out
+        return call("validate_sql", {"sql": sql}, fn, sql_for_errors=sql)
+
+    return server
+
+
+# ---------- HTTP: Bearer token doğrulama ----------
+class BearerAuth:
+    """Saf ASGI ara katmanı. Token -> etiket eşlemesi; etiket denetim kaydına yazılır."""
+
+    def __init__(self, app, tokens: dict[str, str], audit: AuditLog):
+        self.app, self.tokens, self.audit = app, tokens, audit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        auth = headers.get(b"authorization", b"").decode("latin-1")
+        label = None
+        if auth[:7].lower() == "bearer ":
+            presented = auth[7:].strip()
+            for tok, lab in self.tokens.items():
+                if hmac.compare_digest(tok.encode(), presented.encode()):
+                    label = lab
+        if label is None:
+            client = scope.get("client") or ("?", 0)
+            self.audit.write("auth_failed", remote=f"{client[0]}", path=scope.get("path"))
+            body = json.dumps({"error": "unauthorized"}).encode()
+            await send({"type": "http.response.start", "status": 401,
+                        "headers": [(b"content-type", b"application/json"),
+                                    (b"www-authenticate", b"Bearer")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        reset = CLIENT.set(label)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            CLIENT.reset(reset)
+
+
+def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, insecure_no_auth: bool = False):
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    if cfg.allowed_hosts:
+        ts = TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                                       allowed_hosts=cfg.allowed_hosts, allowed_origins=[])
+    else:
+        ts = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    app = server.streamable_http_app(stateless_http=True, json_response=True, transport_security=ts, host=host)
+    if insecure_no_auth:
+        return app
+    if not cfg.tokens:
+        raise SystemExit("HTTP modunda en az bir token gerekli (http.tokens). Yerel deneme için --insecure-no-auth.")
+    return BearerAuth(app, cfg.tokens, audit)
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(prog="dwh-guard")
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--ssl-certfile")
+    ap.add_argument("--ssl-keyfile")
+    ap.add_argument("--insecure-no-auth", action="store_true")
+    a = ap.parse_args(argv)
+
+    cfg = Config.load(a.config)
+    audit = AuditLog(cfg.audit_log, cfg.audit_include_results)
+    server = build_server(cfg, audit=audit)
+    if a.transport == "stdio":
+        server.run("stdio")
+        return
+    import uvicorn
+    app = build_http_app(cfg, server, audit, a.host, a.insecure_no_auth)
+    uvicorn.run(app, host=a.host, port=a.port, ssl_certfile=a.ssl_certfile, ssl_keyfile=a.ssl_keyfile,
+                log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

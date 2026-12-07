@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "dwh-guard": {
+      "type": "http",
+      "url": "https://dwh-guard.musteri.local:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer ${DWH_GUARD_TOKEN}"
+      }
+    }
+  }
+}
