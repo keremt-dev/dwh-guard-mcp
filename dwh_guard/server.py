@@ -532,7 +532,8 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
 
     cfg = Config.load(a.config)
-    audit = AuditLog(cfg.audit_log, cfg.audit_include_results)
+    audit = AuditLog(cfg.audit_log, cfg.audit_include_results,
+                     max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count)
     server = build_server(cfg, audit=audit)
     if a.transport == "stdio":
         server.run("stdio")
