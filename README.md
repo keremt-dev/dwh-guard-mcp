@@ -18,6 +18,7 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
                    ▼ salt-okunur kullanıcı                     Anthropic (Team)
              Müşteri DWH
 ```
+<img width="1873" height="850" alt="image" src="https://github.com/user-attachments/assets/d7768e76-f6f1-4ea7-a42a-bc81093cf65f" />
 
 ## Savunma katmanları — hangisi gerçek sınır?
 
