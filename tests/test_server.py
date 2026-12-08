@@ -167,6 +167,31 @@ def test_audit_log_rotation(tmp_path):
     assert not Path(f"{log_path}.3").exists()
 
 
+def test_main_passes_audit_rotation_settings(cfg, tmp_path, monkeypatch):
+    """main() config'teki audit.max_bytes / audit.backup_count değerlerini AuditLog'a geçirmeli
+    (önceden varsayılan 10 MB / 5 kullanılıyordu)."""
+    from dwh_guard import server as srv
+    p = tmp_path / "rot_config.yaml"
+    p.write_text(json.dumps({
+        "database": {"url": cfg.db_url, "allowed_schemas": ["main"], "default_schema": "main"},
+        "audit": {"path": str(tmp_path / "rot_audit.jsonl"), "max_bytes": 1234, "backup_count": 2},
+    }), encoding="utf-8")
+    seen = {}
+
+    class _Dummy:
+        def run(self, transport):
+            seen["transport"] = transport
+
+    def fake_build_server(c, db=None, audit=None):
+        seen["audit"] = audit
+        return _Dummy()
+
+    monkeypatch.setattr(srv, "build_server", fake_build_server)
+    srv.main(["--config", str(p)])
+    assert seen["transport"] == "stdio"
+    assert (seen["audit"].max_bytes, seen["audit"].backup_count) == (1234, 2)
+
+
 def test_db_query_runs_session_init_sql(demo_path):
     from dwh_guard.db import Database
     # SQLite'da query_only pragması session_init_sql ile db.query'de de çalışmalı
