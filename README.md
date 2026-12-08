@@ -27,7 +27,7 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
 | 2 | **DB yetkisi**: salt-okunur kullanıcı; mümkünse PII kolonlarına GRANT yok / maskeli view | Müşteri DB | **Asıl sınır** |
 | 3 | SQL guard: yalnızca tek satırlık toplu SELECT, PII kullanım kuralları | dwh-guard | Güçlü ama ayrıştırıcıya dayalı |
 | 4 | Çıkış maskeleme + serbest metin gizleme + hata mesajı temizleme | dwh-guard | Son savunma hattı |
-| 5 | Denetim kaydı | dwh-guard | Müşteriye rapor |
+| 5 | Denetim kaydı + izleme paneli | dwh-guard | Müşteriye rapor; panel ayrı admin token'ıyla açılır |
 | 6 | managed-settings, deny kuralları, hook | Danışman makinesi | Yardımcı; **güvenlik sınırı değil** (Windows'ta sandbox yok) |
 
 ## Araçlar
@@ -206,6 +206,56 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 4. Müşteri işinde Desktop'ın **sohbet** ekranını değil, **Code** sekmesini ya da CLI'ı kullanın. Hook ve izin kuralları yalnızca Claude Code'da çalışır.
 5. Container dağıtımı için kök dizindeki `Dockerfile` ve `/health` ucu kullanılabilir (`GET /health` -> `{"status": "ok"}`).
 
+## İzleme paneli (denetim kaydı)
+
+Müşteri BT'si ya da proje yöneticisi, danışmanların dwh-guard'ı nasıl kullandığını bir web panelinden
+izleyebilir. Panel ayrı bir süreçtir, **yalnızca denetim kaydını okur** ve yeni bir platform (Grafana, Loki,
+veritabanı vb.) gerektirmez.
+
+Gösterdikleri: zaman içinde çağrı sayısı (ok / reddedildi / hata / giriş olayı), araç ve danışman (client
+etiketi) bazında dağılım, reddedilen sorgular ve nedenleri, hata nedenleri, maskelenen öğe sayısı, hata ve red
+oranı, p95 süre, MCP ve panel için başarısız giriş / hız sınırı olayları (IP bazında) ve son olayların listesi.
+Zaman, danışman, araç ve durum filtreleri vardır; panel 30 saniyede bir yenilenir. Döndürülmüş kayıt dosyaları
+(`audit.jsonl.1`, `.2`, …) da okunur.
+
+**Açma**
+
+1. Config'e ayrı bir admin token'ı ekleyin (danışman token'larından farklı olmalı, en az 16 karakter):
+   ```yaml
+   panel:
+     tokens:
+       - label: musteri-bt
+         token: ${DWH_GUARD_PANEL_TOKEN}
+   ```
+2. Paneli dwh-guard'ın çalıştığı makinede başlatın. Panel varsayılan olarak yalnızca `127.0.0.1:8766` adresini dinler:
+   ```
+   python -m dwh_guard.panel --config config.yaml
+   ```
+3. Tarayıcıda `http://127.0.0.1:8766/` adresini açın. Kullanıcı adı sorulursa herhangi bir değer girin; parola olarak
+   admin token'ını girin. Komut satırından erişmek için `Authorization: Bearer <token>` başlığıyla
+   `GET /api/summary?range=24h&client=…&tool=…&status=…` isteğini kullanabilirsiniz.
+
+Paneli başka bir makineden açmak gerekiyorsa `--host 0.0.0.0 --ssl-certfile … --ssl-keyfile …` ile TLS açın ve
+`panel.allowed_hosts` listesini doldurun. Panel portunu firewall'da yalnızca yönetim segmentine açın,
+**danışman VPN segmentine açmayın**. Container ile çalıştırmak için aynı imajı
+`--entrypoint python … -m dwh_guard.panel --config /etc/dwh-guard/config.yaml --host 0.0.0.0` ile başlatın ve
+denetim kaydı klasörünü iki container'a da bağlayın (panele salt-okunur).
+
+**Güvenlik sınırları**
+
+| Konu | Davranış |
+|---|---|
+| Veri kaynağı | Yalnızca `audit.path` ve döndürülmüş kopyaları okunur. Panel veritabanına bağlanmaz ve `database` bölümünü yüklemez; DB parolası ya da keyring gerekmez. |
+| Yetki | `/health` dışındaki her yol (sayfa, JS/CSS ve API) admin token'ı ister. Token Basic (parola) ya da Bearer başlığıyla gönderilebilir. `http.tokens` içindeki danışman token'ları reddedilir; iki listede aynı token varsa panel başlamaz. |
+| Kaba kuvvet | IP başına başarısız deneme sınırı uygulanır (`panel.auth_rate_limit`, varsayılan 5 / 300 sn). Başarısız denemeler ve panelin her açılışı (`panel_view`) ayrı bir kayıt dosyasına, `panel_audit.jsonl`'ye yazılır. |
+| Gösterilen içerik | Kayıttaki `result` alanı **hiç gösterilmez**. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). |
+| Tarayıcı | Sayfa tüm metni `textContent` ile yazar (kayıttaki HTML çalışmaz). Harici kaynak ya da CDN kullanılmaz. Sıkı CSP, `X-Frame-Options: DENY` ve `Cache-Control: no-store` başlıkları gönderilir. |
+
+Sınırlar: tırnak içindeki düz bir kelime (ör. bir red nedeninde geçen `'Ahmet'`) tanımlayıcıdan ayırt edilemez
+ve görünür kalabilir. Ancak guard mesajları değer değil, yalnızca kolon/alias adı içerir. Panelde oturum ya da
+çıkış yoktur: tarayıcı Basic kimlik bilgisini kapatılana kadar hatırlar. Paylaşılan bir makinede tarayıcıyı
+kapatın.
+
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
 
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt` / `pyproject.toml`).
@@ -223,9 +273,10 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 ```
 dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kuralları)
                       masking.py · db.py · audit.py · config.py
+                      panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                241 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino,
+tests/                260 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme

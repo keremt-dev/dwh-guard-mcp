@@ -1,0 +1,254 @@
+"""İzleme paneli: ayrı yetki, maskeleme/literal gizleme, döndürülmüş kayıtların okunması."""
+import base64
+import json
+from datetime import datetime, timedelta, timezone
+
+import anyio
+import pytest
+from mcp import Client
+
+from dwh_guard.audit import AuditLog
+from dwh_guard.panel import PanelConfig, build_panel_app, redact_sql, redact_text
+from dwh_guard.server import build_server
+
+ADMIN = "panel-admin-token-0123456789"
+CONSULTANT = "test-token-123"          # conftest'teki MCP danışman token'ı
+TCKN = "10000000146"                   # algoritmaya uygun (masking.py yakalar)
+TCKN_BAD = "12345678901"               # checksum'ı geçersiz (masking.py yakalamaz; literal gizleme yakalar)
+EMAIL = "ali.veli@ornek.com"
+
+
+def _write_panel_cfg(tmp_path, audit_path, **panel_extra):
+    p = tmp_path / "panel.yaml"
+    p.write_text(json.dumps({
+        # Panel DB'ye bağlanmaz: tanımsız ortam değişkeni yüklemeyi bozmamalı
+        "database": {"url": "${PANEL_TEST_TANIMSIZ_DB_URL}"},
+        "audit": {"path": str(audit_path)},
+        "http": {"tokens": [{"label": "test-danisman", "token": CONSULTANT}]},
+        "panel": {"tokens": [{"label": "denetci", "token": ADMIN}], **panel_extra},
+    }), encoding="utf-8")
+    return p
+
+
+def _basic(token, user="admin"):
+    return {"Authorization": "Basic " + base64.b64encode(f"{user}:{token}".encode()).decode()}
+
+
+def _request(app, method, path, headers=None, host="127.0.0.1:8766"):
+    import httpx2 as httpx
+
+    async def go():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=f"http://{host}") as c:
+            return await c.request(method, path, headers=headers or {})
+
+    return anyio.run(go)
+
+
+def _run_tools(cfg, calls):
+    server = build_server(cfg, audit=AuditLog(cfg.audit_log))
+
+    async def go():
+        async with Client(server) as c:
+            for name, args in calls:
+                await c.call_tool(name, args)
+
+    anyio.run(go)
+
+
+@pytest.fixture()
+def panel(cfg, tmp_path):
+    _run_tools(cfg, [
+        ("run_check", {"sql": "SELECT COUNT(*) AS n FROM musteri"}),
+        ("run_check", {"sql": f"SELECT COUNT(*) AS n FROM musteri WHERE tckn = '{TCKN}'",
+                       "purpose": f"{TCKN} numaralı kişiyi ara"}),
+        ("run_check", {"sql": f"SELECT COUNT(*) AS n FROM musteri WHERE tckn = '{TCKN_BAD}' -- {EMAIL}"}),
+        ("run_check", {"sql": f"SELECT COUNT(*) AS n FROM musteri WHERE email = '{EMAIL}'"}),
+        ("list_tables", {}),
+    ])
+    pcfg = PanelConfig.load(_write_panel_cfg(tmp_path, cfg.audit_log))
+    return pcfg, build_panel_app(pcfg)
+
+
+# ---------------------------------------------------------------- yetki
+@pytest.mark.parametrize("path", ["/", "/api/summary", "/app.js", "/app.css", "/olmayan"])
+def test_unauthenticated_rejected(panel, path):
+    _, app = panel
+    r = _request(app, "GET", path)
+    assert r.status_code == 401
+    assert r.headers["www-authenticate"].startswith("Basic")
+    assert "tool_call" not in r.text
+
+
+def test_health_needs_no_auth(panel):
+    _, app = panel
+    r = _request(app, "GET", "/health")
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize("headers", [
+    {"Authorization": f"Bearer {CONSULTANT}"}, _basic(CONSULTANT), _basic("yanlis-token-yanlis"),
+    {"Authorization": "Basic !!!bozuk"},
+])
+def test_consultant_or_wrong_token_rejected(panel, headers):
+    pcfg, app = panel
+    r = _request(app, "GET", "/api/summary", headers)
+    assert r.status_code == 401
+    events = [json.loads(x)["event"] for x in open(pcfg.panel_audit_path, encoding="utf-8")]
+    assert events == ["panel_auth_failed"]
+
+
+def test_admin_token_basic_and_bearer(panel):
+    _, app = panel
+    r = _request(app, "GET", "/", _basic(ADMIN))
+    assert r.status_code == 200 and "dwh-guard izleme paneli" in r.text
+    assert "default-src 'none'" in r.headers["content-security-policy"]
+    assert r.headers["x-frame-options"] == "DENY" and r.headers["cache-control"] == "no-store"
+    r = _request(app, "GET", "/api/summary?range=all", {"Authorization": f"Bearer {ADMIN}"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d["izleyen"] == "denetci"
+    assert d["ozet"]["cagri"] == 5 and d["ozet"]["reddedilen"] == 3 and d["ozet"]["ok"] == 2
+
+
+def test_rate_limit_after_failures(cfg, tmp_path):
+    pcfg = PanelConfig.load(_write_panel_cfg(tmp_path, cfg.audit_log, auth_rate_limit=2))
+    app = build_panel_app(pcfg)
+    assert _request(app, "GET", "/", _basic("yanlis-token-yanlis")).status_code == 401
+    assert _request(app, "GET", "/", _basic("yanlis-token-yanlis")).status_code == 401
+    # sınır aşıldı: doğru token bile pencere boyunca 429 alır
+    assert _request(app, "GET", "/", _basic(ADMIN)).status_code == 429
+    events = [json.loads(x)["event"] for x in open(pcfg.panel_audit_path, encoding="utf-8")]
+    assert events.count("panel_auth_failed") == 2 and events[-1] == "panel_auth_rate_limited"
+
+
+def test_allowed_hosts_enforced(cfg, tmp_path):
+    pcfg = PanelConfig.load(_write_panel_cfg(tmp_path, cfg.audit_log, allowed_hosts=["panel.local:8766"]))
+    app = build_panel_app(pcfg)
+    assert _request(app, "GET", "/", _basic(ADMIN), host="kotu.example:8766").status_code == 421
+    assert _request(app, "GET", "/", _basic(ADMIN), host="panel.local:8766").status_code == 200
+
+
+def test_panel_token_must_differ_from_mcp_tokens(cfg, tmp_path):
+    p = tmp_path / "cakisma.yaml"
+    p.write_text(json.dumps({
+        "audit": {"path": cfg.audit_log},
+        "http": {"tokens": [{"label": "d", "token": ADMIN}]},
+        "panel": {"tokens": [{"label": "denetci", "token": ADMIN}]},
+    }), encoding="utf-8")
+    with pytest.raises(SystemExit, match="ayrı token"):
+        PanelConfig.load(p)
+
+
+def test_panel_requires_token(cfg, tmp_path):
+    p = tmp_path / "tokensiz.yaml"
+    p.write_text(json.dumps({"audit": {"path": cfg.audit_log}}), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        PanelConfig.load(p)
+
+
+# ---------------------------------------------------------------- maskeleme
+def test_pii_literals_masked_in_panel(panel, cfg):
+    _, app = panel
+    raw = open(cfg.audit_log, encoding="utf-8").read()
+    assert TCKN in raw and EMAIL in raw            # ham kayıtta var (önkoşul)
+    r = _request(app, "GET", "/api/summary?range=all", _basic(ADMIN))
+    body = r.text
+    for secret in (TCKN, TCKN_BAD, EMAIL, "ornek.com"):
+        assert secret not in body, secret
+    d = r.json()
+    sqls = [e["args"]["sql"] for e in d["son_olaylar"] if e.get("args", {}).get("sql")]
+    assert any("tckn = ?" in s for s in sqls)
+    assert any("email = ?" in s for s in sqls)
+    assert any("/*…*/" in s for s in sqls)          # yorum içindeki e-posta da gitti
+    assert all("result" not in e for e in d["son_olaylar"])
+    purposes = [e["args"].get("purpose", "") for e in d["son_olaylar"] if e.get("args")]
+    assert any("[MASKED:TCKN]" in p for p in purposes)
+    assert d["red_nedenleri"] and all(TCKN not in x["neden"] for x in d["red_nedenleri"])
+
+
+def test_redact_sql_and_text_units():
+    s, _ = redact_sql("SELECT COUNT(*) FROM t WHERE ad = 'Ahmet' AND yas > 40 /* not: 5321234567 */")
+    assert "Ahmet" not in s and "40" not in s and "5321234567" not in s
+    assert s.startswith("SELECT COUNT(*) FROM t WHERE ad = ? AND yas > ?")
+    # Kapanmamış tırnak: tokenizer hata verir, düzenli ifade yedeği devreye girer
+    s, _ = redact_sql(f"SELECT COUNT(*) FROM t WHERE x = '{TCKN_BAD} -- {EMAIL}")
+    assert TCKN_BAD not in s and EMAIL not in s
+    t, _ = redact_text(f"invalid input syntax for integer: \"{TCKN_BAD}\" kolon 'tckn' e-posta {EMAIL}")
+    assert TCKN_BAD not in t and EMAIL not in t and "'tckn'" in t
+
+
+def test_malicious_records_are_whitelisted(cfg, tmp_path):
+    audit = tmp_path / "kotu" / "audit.jsonl"
+    audit.parent.mkdir()
+    now = datetime.now(timezone.utc).isoformat()
+    audit.write_text("\n".join([
+        json.dumps({"ts": now, "event": "tool_call", "client": "<script>x</script>", "tool": "run_check<img>",
+                    "status": "ok", "args": {"sql": "SELECT 1"}, "result": {"sonuc": {"tckn": TCKN}},
+                    "gizli_alan": "x"}),
+        "bozuk satır {",
+        json.dumps({"ts": now, "event": "auth_failed", "remote": "not-an-ip; drop", "path": "/mcp"}),
+    ]) + "\n", encoding="utf-8")
+    app = build_panel_app(PanelConfig.load(_write_panel_cfg(tmp_path, audit)))
+    d = _request(app, "GET", "/api/summary?range=all", _basic(ADMIN)).json()
+    assert d["kaynak"]["okunamayan_satir"] == 1
+    call = next(e for e in d["son_olaylar"] if e["event"] == "tool_call")
+    assert call["tool"] == "run_checkimg" and "gizli_alan" not in call and "result" not in call
+    assert TCKN not in json.dumps(d)
+    auth = next(e for e in d["son_olaylar"] if e["event"] == "auth_failed")
+    assert auth["remote"] == "?"
+
+
+# ---------------------------------------------------------------- döndürülmüş dosyalar ve filtreler
+def _rec(ts, **kw):
+    return json.dumps({"ts": ts.isoformat(timespec="milliseconds"), **kw}, ensure_ascii=False)
+
+
+def test_rotated_files_and_filters(tmp_path):
+    audit = tmp_path / "logs" / "audit.jsonl"
+    audit.parent.mkdir()
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=3)
+    (audit.parent / "audit.jsonl.2").write_text(
+        _rec(old, event="tool_call", client="d1", tool="run_check", status="rejected",
+             reason="Fonksiyon izinli değil: x", masked_items=0, duration_ms=1.0) + "\n", encoding="utf-8")
+    (audit.parent / "audit.jsonl.1").write_text("\n".join([
+        _rec(now - timedelta(hours=5), event="tool_call", client="d2", tool="profile_column", status="ok",
+             masked_items=2, duration_ms=3.0),
+        _rec(now - timedelta(hours=4), event="auth_failed", client="yerel", remote="10.0.0.9", path="/mcp"),
+    ]) + "\n", encoding="utf-8")
+    audit.write_text("\n".join([
+        _rec(now - timedelta(minutes=10), event="tool_call", client="d1", tool="run_check", status="error",
+             reason="HATA", masked_items=0, duration_ms=8.0),
+        _rec(now - timedelta(minutes=5), event="auth_rate_limited", client="yerel", remote="10.0.0.9", path="/mcp"),
+    ]) + "\n", encoding="utf-8")
+    (audit.parent / "audit.jsonl.bak").write_text("yok sayılmalı\n", encoding="utf-8")
+
+    app = build_panel_app(PanelConfig.load(_write_panel_cfg(tmp_path, audit)))
+    get = lambda q: _request(app, "GET", "/api/summary?" + q, _basic(ADMIN)).json()  # noqa: E731
+
+    d = get("range=all")
+    assert [f["dosya"] for f in d["kaynak"]["dosyalar"]][:3] == ["audit.jsonl.2", "audit.jsonl.1", "audit.jsonl"]
+    assert d["kaynak"]["okunamayan_satir"] == 0
+    o = d["ozet"]
+    assert (o["cagri"], o["ok"], o["reddedilen"], o["hata"]) == (3, 1, 1, 1)
+    assert o["maskelenen_oge"] == 2 and o["giris_hatasi"] == 1 and o["hiz_siniri"] == 1
+    assert [e["event"] for e in d["son_olaylar"]][0] == "auth_rate_limited"   # en yeni önce
+    assert {r["ad"]: r["toplam"] for r in d["clientlar"]} == {"d1": 2, "d2": 1}
+    assert d["red_nedenleri"] == [{"arac": "run_check", "neden": "Fonksiyon izinli değil: x", "adet": 1}]
+    assert sum(p["ok"] + p["rejected"] + p["error"] + p["auth"] for p in d["zaman_serisi"]) == 5
+
+    assert get("range=24h")["ozet"]["cagri"] == 2                         # 3 günlük kayıt dışarıda
+    assert get("range=all&client=d1")["ozet"]["cagri"] == 2
+    assert get("range=all&tool=profile_column")["ozet"]["cagri"] == 1
+    d = get("range=all&status=rejected")
+    assert d["ozet"]["cagri"] == 1 and d["ozet"]["giris_hatasi"] == 0
+    d = get("range=all&status=auth")
+    assert d["ozet"]["cagri"] == 0 and d["ozet"]["giris_hatasi"] == 1
+    since = (now - timedelta(hours=6)).isoformat()
+    until = (now - timedelta(hours=1)).isoformat()
+    d = _request(app, "GET", "/api/summary", _basic(ADMIN))  # varsayılan 24h
+    assert d.status_code == 200
+    import urllib.parse
+    d = get("range=all&" + urllib.parse.urlencode({"since": since, "until": until}))
+    assert d["ozet"]["cagri"] == 1 and d["ozet"]["giris_hatasi"] == 1
