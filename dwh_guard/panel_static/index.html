@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>dwh-guard · izleme paneli</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>dwh-guard izleme paneli</h1>
+    <p class="sub">Kaynak: denetim kaydı (salt okunur). SQL literal'leri <code>?</code> ile, kişisel veri desenleri <code>[MASKED:*]</code> ile gizlenir; sorgu sonuçları gösterilmez.</p>
+  </div>
+  <div class="meta" id="meta"></div>
+</header>
+
+<form class="filters" id="filters" autocomplete="off">
+  <label>Zaman
+    <select name="range">
+      <option value="1h">Son 1 saat</option>
+      <option value="24h" selected>Son 24 saat</option>
+      <option value="7d">Son 7 gün</option>
+      <option value="30d">Son 30 gün</option>
+      <option value="all">Tümü</option>
+      <option value="custom">Özel aralık…</option>
+    </select>
+  </label>
+  <label class="custom">Başlangıç <input type="datetime-local" name="since"></label>
+  <label class="custom">Bitiş <input type="datetime-local" name="until"></label>
+  <label>Danışman <select name="client"><option value="">Tümü</option></select></label>
+  <label>Araç <select name="tool"><option value="">Tümü</option></select></label>
+  <label>Durum
+    <select name="status">
+      <option value="">Tümü</option>
+      <option value="ok">ok</option>
+      <option value="rejected">reddedildi</option>
+      <option value="error">hata</option>
+      <option value="auth">yalnızca giriş olayları</option>
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" name="auto" checked> 30 sn'de bir yenile</label>
+  <button type="submit">Uygula</button>
+</form>
+
+<p class="errmsg" id="error" hidden></p>
+
+<section class="tiles" id="tiles" aria-label="Özet"></section>
+
+<section class="card">
+  <h2>Zaman içinde çağrılar</h2>
+  <div class="legend" id="ts-legend"></div>
+  <div class="chart" id="ts-chart"></div>
+  <details><summary>Tablo görünümü</summary><div id="ts-table"></div></details>
+</section>
+
+<div class="grid2">
+  <section class="card"><h2>Araç bazında</h2><div id="by-tool"></div></section>
+  <section class="card"><h2>Danışman (client) bazında</h2><div id="by-client"></div></section>
+</div>
+
+<div class="grid2">
+  <section class="card"><h2>Reddedilen sorgular — nedenler</h2><div id="reasons"></div></section>
+  <section class="card"><h2>Hatalar — nedenler</h2><div id="errors"></div></section>
+</div>
+
+<section class="card"><h2>Başarısız giriş / hız sınırı</h2><div id="auth"></div></section>
+
+<section class="card">
+  <h2>Son olaylar</h2>
+  <div id="recent"></div>
+</section>
+
+<div class="tooltip" id="tooltip" role="status" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

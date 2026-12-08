@@ -26,6 +26,10 @@ dev = ["pytest>=8", "httpx2"]
 
 [project.scripts]
 dwh-guard = "dwh_guard.server:main"
+dwh-guard-panel = "dwh_guard.panel:main"
 
 [tool.setuptools.packages.find]
 include = ["dwh_guard*"]
+
+[tool.setuptools.package-data]
+dwh_guard = ["panel_static/*"]

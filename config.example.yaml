@@ -71,3 +71,16 @@ http:
   auth_rate_window_s: 60
   # DNS rebinding koruması için sunucunun erişildiği host adları (boşsa uyarı verir ve kapanır)
   allowed_hosts: ["dwh-guard.musteri.local:8765"]
+
+panel:
+  # İzleme paneli (python -m dwh_guard.panel): yalnızca denetim kaydını okur, DB'ye bağlanmaz.
+  # Danışman token'larından FARKLI bir admin token'ı verin (en az 16 karakter).
+  tokens:
+    - label: musteri-bt
+      token: ${DWH_GUARD_PANEL_TOKEN}
+  auth_rate_limit: 5                  # IP başına pencere içi en fazla başarısız deneme
+  auth_rate_window_s: 300
+  recent_limit: 200                   # "son olaylar" listesinde en fazla kayıt
+  # audit_path: logs/panel_audit.jsonl  # panel girişleri/başarısız denemeler (varsayılan: audit klasörü)
+  # Panel 127.0.0.1 dışında dinleyecekse (TLS ile) erişilen host adları:
+  allowed_hosts: []
