@@ -340,6 +340,17 @@ class SqlGuard:
                     raise GuardViolation(
                         f"{where}: {agg.sql_name()} toplama fonksiyonu sonuç olarak döndürülemez "
                         "(değer listesi/örnek değer sızdırabilir).")
+        # FROM/JOIN varsa projeksiyonda en az bir toplama fonksiyonu olmalı: yoksa (SELECT 1 FROM t,
+        # SELECT (SELECT COUNT(*) FROM x) FROM t) tablo kadar satır döner ve sorgu çalışma anında
+        # max_rows hatasına düşer. Bunu guard aşamasında açıklayıcı biçimde reddet.
+        if sel.args.get("from_") is not None or sel.args.get("joins"):
+            has_agg = any(agg.find_ancestor(exp.Select) is sel
+                          for proj in sel.expressions for agg in proj.find_all(*ALLOWED_OUTER_AGGS))
+            if not has_agg:
+                raise GuardViolation(
+                    f"{where} FROM içeriyor ama projeksiyonda toplama fonksiyonu yok (tablo kadar satır döner). "
+                    "Sonucu COUNT/SUM/AVG/MIN/MAX/STDDEV/VARIANCE/APPROX_DISTINCT ile özetleyin, "
+                    "ör. SELECT COUNT(*) FROM ...")
 
     @staticmethod
     def _under_allowed_agg(col: exp.Column, stop: exp.Expression) -> bool:
