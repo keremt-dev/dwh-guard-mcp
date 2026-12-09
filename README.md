@@ -261,6 +261,7 @@ kapatın.
 
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt` / `pyproject.toml`).
 - **PII tespiti kolon adına dayanır.** Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir.
+- **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler yakalanmaz; yerel NER katmanı #15'te izleniyor.
 - **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir.
   Bu kontrol **en iyi çaba** düzeyindedir: yalnızca en dış sorgunun satır sayısına bakar. Büyük bir tabloyla `CROSS JOIN`, CTE ya da skaler alt sorgu içindeki agregatlarla atlatılabilir. Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir.
 - **Hook'lar, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Hook'a gelen `tool_response` iki biçimde geliyor: metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor.
@@ -277,7 +278,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                260 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
+tests/                274 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
