@@ -21,15 +21,15 @@ ALLOWED = [
     "SELECT MIN(siparis_tarihi) AS ilk, MAX(siparis_tarihi) AS son, AVG(tutar) AS ort FROM siparis",
     "SELECT CASE WHEN COUNT(*) > 0 THEN 'HATA' ELSE 'OK' END AS durum FROM siparis WHERE tutar < 0",
     "SELECT MAX(LENGTH(tckn)) AS max_uzunluk FROM musteri",
+    # FROM'suz sabit/skaler alt sorgu ifadeleri ve agregatla birlikte sabit kolon tek satır döner
+    "SELECT 1 AS bir",
+    "SELECT COUNT(*) AS n, 'OK' AS durum FROM musteri",
     "SELECT COUNT(*) FROM musteri a JOIN musteri b ON a.tckn = b.tckn AND a.musteri_id <> b.musteri_id",
     "WITH r AS (SELECT tckn, ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY kayit_tarihi) AS rn FROM musteri) "
     "SELECT COUNT(*) FROM r WHERE rn > 1",
     "WITH x AS (SELECT COUNT(DISTINCT tckn) AS dist, COUNT(*) AS toplam FROM musteri) "
     "SELECT MAX(toplam - dist) FROM x",
     "SELECT COUNT(*) FROM v_aktif_musteri",
-    # FROM'suz sabit/skaler alt sorgu ifadeleri ve agregatla birlikte sabit kolon tek satır döner
-    "SELECT 1 AS bir",
-    "SELECT COUNT(*) AS n, 'OK' AS durum FROM musteri",
 ]
 
 REJECTED = [
@@ -56,6 +56,11 @@ REJECTED = [
     ("DROP TABLE musteri", "Yasak|SELECT"),
     ("SELECT COUNT(*) INTO yedek FROM musteri", "Yasak"),
     ("SELECT COUNT(*) FROM baska_sema.musteri", "Şema"),
+    # Issue #13.3: FROM içeren ama agregatsız sabitsel SELECT (çok satır döner)
+    ("SELECT 1 FROM musteri", "toplama"),
+    ("SELECT 'OK' AS durum FROM musteri WHERE sehir = 'Ankara'", "toplama"),
+    ("SELECT (SELECT COUNT(*) FROM siparis) AS n FROM musteri", "toplama"),
+    ("SELECT (SELECT 1 FROM siparis) AS n", "toplama"),
     # Üyelik testi ("bu TCKN tabloda var mı?") girişimleri
     ("WITH v(x) AS (VALUES ('10000000146')) SELECT COUNT(*) FROM musteri m JOIN v ON m.tckn = v.x",
      "VALUES"),
@@ -90,11 +95,6 @@ REJECTED = [
     # Issue #2: Karakter kodlama fonksiyonları ile suppress_free_text atlatma
     ("SELECT MAX(ASCII(SUBSTR(sehir, 1, 1))) FROM musteri", "Fonksiyon"),
     ("SELECT MAX(HEX(sehir)) FROM musteri", "Fonksiyon"),
-    # Issue #13.3: FROM içeren ama agregatsız sabitsel SELECT (çok satır döner)
-    ("SELECT 1 FROM musteri", "toplama"),
-    ("SELECT 'OK' AS durum FROM musteri WHERE sehir = 'Ankara'", "toplama"),
-    ("SELECT (SELECT COUNT(*) FROM siparis) AS n FROM musteri", "toplama"),
-    ("SELECT (SELECT 1 FROM siparis) AS n", "toplama"),
 ]
 
 
