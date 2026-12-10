@@ -50,6 +50,7 @@ pii:
 limits:
   k_anonymity: 5                      # value_distribution: < k satırlı gruplar gizlenir
   run_check_min_rows: 0               # >0 (ör. 5) ise SUM/AVG/MIN/MAX için en az bu kadar satır gerekir
+                                      # (her agregat ayrı sayılır; içinde CASE/IF ile seçim reddedilir)
   max_distinct_for_distribution: 200
   max_top_n: 50
 
