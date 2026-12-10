@@ -233,3 +233,67 @@ def test_db_query_runs_session_init_sql(demo_path):
     db = Database(f"sqlite:///{demo_path.as_posix()}", ["PRAGMA query_only = ON"])
     _, rows = db.query("PRAGMA query_only", {}, 1)
     assert rows == [(1,)]
+
+
+# ---------- Issue #13 ----------
+def test_bearer_auth_failures_dict_does_not_grow_unbounded():
+    """#13.1: Süresi dolan IP kayıtları silinmeli ve izlenen IP sayısı üst sınırı aşmamalı."""
+    from dwh_guard.server import BearerAuth
+    auth = BearerAuth(app=None, tokens={"t": "x"}, audit=None, rate_limit=3, rate_window_s=60)
+    for i in range(500):
+        auth._record_failure(f"10.0.{i // 250}.{i % 250}", now=0.0)
+    assert len(auth._failures) == 500
+    # Pencere doldu: yeni bir başarısızlık eski (boş kalacak) kayıtları temizler
+    auth._record_failure("10.9.9.9", now=61.0)
+    assert set(auth._failures) == {"10.9.9.9"}
+    # Kontrol sırasında boşalan kayıt da silinir
+    assert auth._check_rate_limited("10.9.9.9", now=200.0) is False
+    assert "10.9.9.9" not in auth._failures
+
+    capped = BearerAuth(app=None, tokens={"t": "x"}, audit=None, rate_limit=3, rate_window_s=60,
+                        max_tracked_ips=100)
+    for i in range(1000):
+        capped._record_failure(f"ip-{i}", now=float(i) / 1000)
+    assert len(capped._failures) <= 100
+    assert "ip-999" in capped._failures            # en yeni kalır, en eski düşer
+    # Sınır kilitlemeyi bozmaz: aynı IP'nin tekrarlı denemeleri hâlâ sayılır
+    for _ in range(3):
+        capped._record_failure("saldirgan", now=2.0)
+    assert capped._check_rate_limited("saldirgan", now=2.5) is True
+
+
+def test_list_columns_schema_filter_case_insensitive(cfg, tmp_path):
+    """#13.2: information_schema yolunda şema filtresi büyük/küçük harf duyarsız olmalı
+    (Snowflake/MSSQL/tırnaklı PostgreSQL şemaları büyük harfli saklanabilir)."""
+    import sqlite3
+    from dwh_guard.db import Database
+    info = tmp_path / "info.db"
+    con = sqlite3.connect(info)
+    con.execute("CREATE TABLE columns (table_catalog TEXT, table_schema TEXT, table_name TEXT, "
+                "column_name TEXT, data_type TEXT, ordinal_position INT)")
+    con.executemany("INSERT INTO columns VALUES (?, ?, ?, ?, ?, ?)", [
+        ("db", "DWH", "MUSTERI", "TCKN", "varchar", 1), ("db", "DWH", "MUSTERI", "SEHIR", "varchar", 2),
+        ("db", "BASKA", "GIZLI", "X", "varchar", 1)])
+    con.commit()
+    con.close()
+
+    class InfoSchemaDb(Database):
+        """SQLite'a information_schema adıyla ikinci bir veritabanı bağlar (havuzdaki bağlantıda bir kez)."""
+        def _run_session_init(self, conn):
+            names = [r[1] for r in conn.exec_driver_sql("PRAGMA database_list").fetchall()]
+            if "information_schema" not in names:
+                conn.exec_driver_sql(f"ATTACH DATABASE '{info.as_posix()}' AS information_schema")
+
+    cfg.dialect = "postgres"          # information_schema yolunu kullan
+    cfg.allowed_schemas = ["dwh"]
+    cfg.default_schema = "dwh"
+    server = build_server(cfg, db=InfoSchemaDb(cfg.db_url, []), audit=AuditLog(cfg.audit_log))
+
+    async def go():
+        async with Client(server) as c:
+            r = await c.call_tool("list_columns", {"schema": "dwh"})
+            return r.structured_content if r.structured_content is not None else json.loads(r.content[0].text)
+
+    r = anyio.run(go)
+    assert {(k["tablo"], k["kolon"]) for k in r["kolonlar"]} == {("MUSTERI", "TCKN"), ("MUSTERI", "SEHIR")}, r
+    assert next(k for k in r["kolonlar"] if k["kolon"] == "TCKN")["pii"]

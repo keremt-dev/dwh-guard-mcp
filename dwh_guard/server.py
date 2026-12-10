@@ -10,7 +10,7 @@ yalnızca metadata, profil istatistikleri ve tek satırlık toplu kontrol sonuç
 from __future__ import annotations
 
 import argparse
-from collections import deque
+from collections import OrderedDict, deque
 import hmac
 import json
 import re
@@ -217,8 +217,10 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 rows = _via_inspector()
             else:
                 try:
-                    params: dict[str, Any] = {"s": s}
-                    where = "table_schema = :s"
+                    # Büyük/küçük harf duyarsız: allowed_schemas ve RBAC zaten küçük harfle karşılaştırır;
+                    # Snowflake/MSSQL/tırnaklı PostgreSQL şemaları büyük harfli saklanabilir.
+                    params: dict[str, Any] = {"s": s.lower() if s else s}
+                    where = "lower(table_schema) = :s"
                     if len(cfg.allowed_catalogs) == 1 and cfg.dialect == "trino":
                         where += " AND lower(table_catalog) = :c"
                         params["c"] = cfg.allowed_catalogs[0]
@@ -427,35 +429,54 @@ class BearerAuth:
 
     def __init__(self, app, tokens: dict[str, str], audit: AuditLog,
                  token_schemas: dict[str, list[str]] | None = None,
-                 rate_limit: int = 10, rate_window_s: int = 60):
+                 rate_limit: int = 10, rate_window_s: int = 60, max_tracked_ips: int = 10000):
         self.app, self.tokens, self.audit = app, tokens, audit
         self.token_schemas = token_schemas or {}
         self.rate_limit = max(0, int(rate_limit))
         self.rate_window_s = max(1, int(rate_window_s))
-        self._failures: dict[str, deque[float]] = {}
+        # Uzun süre çalışan sunucuda farklı IP'lerden gelen taramalar belleği büyütmesin:
+        # boşalan kayıtlar silinir, pencere başına bir kez tam temizlik yapılır ve izlenen IP
+        # sayısı sınırlanır (en eski başarısızlığı olan IP düşer).
+        self.max_tracked_ips = max(1, int(max_tracked_ips))
+        self._failures: OrderedDict[str, deque[float]] = OrderedDict()
+        self._next_sweep = 0.0
         self._lock = threading.Lock()
+
+    def _prune(self, ip: str, cutoff: float) -> deque[float] | None:
+        """Kilit altında çağrılır: IP'nin süresi dolan kayıtlarını atar, boşaldıysa anahtarı siler."""
+        q = self._failures.get(ip)
+        if q is None:
+            return None
+        while q and q[0] < cutoff:
+            q.popleft()
+        if not q:
+            del self._failures[ip]
+            return None
+        return q
 
     def _check_rate_limited(self, ip: str, now: float) -> bool:
         if self.rate_limit <= 0:
             return False
-        cutoff = now - self.rate_window_s
         with self._lock:
-            q = self._failures.get(ip)
-            if not q:
-                return False
-            while q and q[0] < cutoff:
-                q.popleft()
-            return len(q) >= self.rate_limit
+            q = self._prune(ip, now - self.rate_window_s)
+            return q is not None and len(q) >= self.rate_limit
 
     def _record_failure(self, ip: str, now: float) -> None:
         if self.rate_limit <= 0:
             return
         cutoff = now - self.rate_window_s
         with self._lock:
-            q = self._failures.setdefault(ip, deque())
-            while q and q[0] < cutoff:
-                q.popleft()
+            if now >= self._next_sweep:
+                for key in list(self._failures):
+                    self._prune(key, cutoff)
+                self._next_sweep = now + self.rate_window_s
+            q = self._prune(ip, cutoff)
+            if q is None:
+                q = self._failures[ip] = deque()
             q.append(now)
+            self._failures.move_to_end(ip)
+            while len(self._failures) > self.max_tracked_ips:
+                self._failures.popitem(last=False)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
