@@ -45,6 +45,12 @@ def test_trino_allowed(g, sql):
     # Karakter / bayt kodlama atlatma fonksiyonları
     ("SELECT MAX(CODEPOINT(CAST(SUBSTR(sehir, 1, 1) AS VARCHAR(1)))) FROM dwh.musteri", "Fonksiyon"),
     ("SELECT MAX(TO_HEX(TO_UTF8(sehir))) FROM dwh.musteri", "Fonksiyon"),
+    # Issue #11: Karakter pozisyonu / arama fonksiyonları ve PII sıralama karşılaştırması
+    ("SELECT MAX(strpos('ABCÇDEFGĞHIİJ', substr(sehir, 1, 1))) FROM dwh.musteri", "Fonksiyon"),
+    ("SELECT MAX(position(substr(sehir, 1, 1) IN 'ABC')) FROM dwh.musteri", "Fonksiyon"),
+    ("SELECT MAX(regexp_position(sehir, 'a')) FROM dwh.musteri", "Fonksiyon"),
+    ("SELECT COUNT(*) FROM dwh.musteri a JOIN dwh.musteri b ON a.dogum_tarihi < b.dogum_tarihi "
+     "WHERE a.musteri_id = 42", "PII"),
 ])
 def test_trino_rejected(g, sql, why):
     import re

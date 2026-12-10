@@ -27,6 +27,8 @@ ALLOWED = [
     "WITH x AS (SELECT COUNT(DISTINCT tckn) AS dist, COUNT(*) AS toplam FROM musteri) "
     "SELECT MAX(toplam - dist) FROM x",
     "SELECT COUNT(*) FROM v_aktif_musteri",
+    # PII-PII eşitsizlik join'i (sıralama değil) izinli kalır
+    "SELECT COUNT(*) FROM musteri a JOIN musteri b ON a.musteri_id = b.musteri_id AND a.tckn <> b.tckn",
 ]
 
 REJECTED = [
@@ -87,6 +89,19 @@ REJECTED = [
     # Issue #2: Karakter kodlama fonksiyonları ile suppress_free_text atlatma
     ("SELECT MAX(ASCII(SUBSTR(sehir, 1, 1))) FROM musteri", "Fonksiyon"),
     ("SELECT MAX(HEX(sehir)) FROM musteri", "Fonksiyon"),
+    # Issue #11.1: PII-PII sıralama karşılaştırması (self-join ile sıra/rank çıkarımı)
+    ("SELECT COUNT(*) AS n FROM musteri a JOIN musteri b ON a.dogum_tarihi < b.dogum_tarihi "
+     "WHERE a.musteri_id = 42", "PII"),
+    ("SELECT COUNT(*) FROM musteri a JOIN musteri b ON a.tckn > b.tckn WHERE a.musteri_id = 42", "PII"),
+    ("SELECT COUNT(*) FROM musteri a JOIN musteri b ON a.ad <= b.ad WHERE a.musteri_id = 42", "PII"),
+    ("SELECT COUNT(*) FROM musteri a, musteri b WHERE a.tckn >= b.tckn AND a.musteri_id = 42", "PII"),
+    # Issue #11.3: Metni karakter indeksine çeviren arama fonksiyonları
+    ("SELECT MAX(INSTR('ABCÇDEFGĞHIİJKLMNOÖPRSŞTUÜVYZ', SUBSTR(sehir, 1, 1))) FROM musteri", "Fonksiyon"),
+    ("SELECT MAX(STRPOS('ABC', SUBSTR(sehir, 1, 1))) FROM musteri", "Fonksiyon"),
+    ("SELECT MAX(POSITION(SUBSTR(sehir, 1, 1) IN 'ABC')) FROM musteri", "Fonksiyon"),
+    ("SELECT MAX(LOCATE(SUBSTR(sehir, 1, 1), 'ABC')) FROM musteri", "Fonksiyon"),
+    ("SELECT MAX(CHARINDEX(SUBSTR(sehir, 1, 1), 'ABC')) FROM musteri", "Fonksiyon"),
+    ("SELECT MAX(FIND_IN_SET(sehir, 'Ankara,Bursa')) FROM musteri", "Fonksiyon"),
 ]
 
 

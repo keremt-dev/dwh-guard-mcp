@@ -38,7 +38,7 @@ Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi A
   * En dış SELECT'te GROUP BY, *, OVER(), UNION yok; her kolon COUNT/SUM/AVG/MIN/MAX/STDDEV içinde olmalı.
   * Gruplu mantığı CTE içinde yapın, dışarıda özetleyin. Ör. tekrar kontrolü:
     WITH d AS (SELECT tckn FROM s.t GROUP BY tckn HAVING COUNT(*) > 1) SELECT COUNT(*) AS tekrar FROM d
-  * PII kolonları yalnızca COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon join, GROUP BY,
+  * PII kolonları yalnızca COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon (eşitlik) join, GROUP BY,
     PARTITION BY, LENGTH() içinde kullanılabilir; literal ile karşılaştırma/LIKE/IN/MIN/MAX yasak.
   * PII desenine uyan alias adları (ör. tckn_sayisi) kullanmayın; PII sanılıp reddedilir.
   * Sonuçta DB'den gelen serbest metin gizlenir; SQL'de sizin yazdığınız literal'ler ('OK'/'HATA') döner.
@@ -334,29 +334,29 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             if CLIENT_SCHEMAS.get() is not None and g.tree is not None:
                 guard.check_tables(g.tree, set(effective_allowed_schemas() or []))
             exec_sql = g.sql
-            enforce_k = (cfg.run_check_min_rows > 0 and g.has_value_aggs
-                         and g.has_from and g.tree is not None)
-            if enforce_k:
+            hidden: list[str] = []
+            if cfg.run_check_min_rows > 0 and g.has_value_aggs and g.tree is not None:
+                # Her değer agregatının KENDİ katkı veren satır sayısı ölçülür (yalnızca en dış
+                # COUNT(*) değil): FILTER, CASE ile seçim, skaler alt sorgu ve NULL dolgusu atlatmaları.
+                guard.check_conditional_value_aggs(g.tree)
                 checked = g.tree.copy()
-                checked.append("expressions", exp.Count(this=exp.Star()).as_("__dwh_guard_cnt"))
+                counts = guard.value_agg_row_counts(checked)
+                for i, cnt in enumerate(counts):
+                    hidden.append(f"__dwh_guard_cnt{i}")
+                    checked.append("expressions", cnt.as_(hidden[-1]))
                 exec_sql = checked.sql(dialect=cfg.dialect)
             cols, rows = db.execute(exec_sql, 1)
             row = rows[0] if rows else tuple(None for _ in cols)
             pairs = list(zip(cols, row))
-            if enforce_k:
-                cnt_val = None
-                filtered = []
-                for k_col, v_val in pairs:
-                    if k_col == "__dwh_guard_cnt":
-                        cnt_val = int(v_val or 0)
-                    else:
-                        filtered.append((k_col, v_val))
-                if cnt_val is not None and cnt_val < cfg.run_check_min_rows:
+            if hidden:
+                hidden_set = set(hidden)
+                cnt_vals = [int(v or 0) for k, v in pairs if k in hidden_set]
+                if len(cnt_vals) != len(hidden) or min(cnt_vals) < cfg.run_check_min_rows:
                     raise GuardViolation(
-                        f"Sorgu {cfg.run_check_min_rows} satırdan az kayıttan hesaplandı "
+                        f"Bir değer agregatı {cfg.run_check_min_rows} satırdan az kayıttan hesaplandı "
                         "(k-anonimlik); değer agregatları gizlendi."
                     )
-                pairs = filtered
+                pairs = [(k, v) for k, v in pairs if k not in hidden_set]
             out = {k: suppress_free_text(to_jsonable(v), g.string_literals) for k, v in pairs}
             return {"durum": "OK", "sonuc": out, "calistirilan_sql": g.sql}
         return call("run_check", {"sql": sql, "purpose": purpose}, fn, sql_for_errors=sql)

@@ -9,7 +9,7 @@ Kurallar (özet):
   3. Projeksiyondaki skaler alt sorgular da aynı kurallarla doğrulanır.
   4. PII kolonları (ad deseni veya açık liste) yalnızca şu bağlamlarda kullanılabilir:
      COUNT(...) / COUNT(DISTINCT ...) / APPROX_DISTINCT argümanı, IS [NOT] NULL,
-     kolon = kolon (join), GROUP BY, PARTITION BY / ORDER BY, LENGTH(...),
+     kolon = kolon / kolon <> kolon (join; <, > gibi sıralama karşılaştırması yok), GROUP BY, PARTITION BY / ORDER BY, LENGTH(...),
      iç sorgu projeksiyonu (alias'ı da PII sayılır). Literal ile karşılaştırma,
      LIKE/IN/BETWEEN, MIN/MAX, fonksiyon içine sarma YASAK.
   5. Yalnızca izinli şemalardaki tablolar; tehlikeli fonksiyonlar yasak.
@@ -54,12 +54,21 @@ FORBIDDEN_EXPLAIN_NODES = _cls(
 )
 DML_NODES = _cls("Insert", "Update", "Delete", "Merge")
 LITERAL_COMPARE = _cls("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "NullSafeEQ", "NullSafeNEQ")
+# PII kolonu = PII kolonu karşılaştırmasında yalnızca eşitlik/eşitsizlik: <, >, <=, >= ile self-join
+# bir kişinin sırasını (rank) ve dolayısıyla değerini daraltmaya yarar.
+PII_JOIN_COMPARE = _cls("EQ", "NEQ", "NullSafeEQ", "NullSafeNEQ")
+# Değer agregatı içinde "koşullu seçim" yapan düğümler (run_check_min_rows için)
+CONDITIONAL_NODES = _cls("Case", "If", "Nullif", "Predicate", "Connector", "Not")
 DANGEROUS_FUNC = re.compile(
     r"^(?:pg_|lo_|dblink|xp_|sp_|openrowset|opendatasource|openquery|load_file|"
     r"sys_exec|sys_eval|benchmark|sleep|waitfor|utl_|dbms_|current_setting|set_config|"
     r"query_to_xml|table_to_xml|http_)|"
     r"^(?:ascii|unicode|codepoint|ord|to_utf8|from_utf8|to_hex|hex|to_base64|"
-    r"from_base64|to_base64url|encode|rawtohex)$",
+    r"from_base64|to_base64url|encode|rawtohex|"
+    # Metni karakter indeksine (sayıya) çeviren arama fonksiyonları: sayısal sonuç metin
+    # gizlemesinden geçer, sabit bir alfabe içinde arama ile karakter karakter metin çıkarılabilir.
+    r"str_position|instr|strpos|position|locate|charindex|patindex|find_in_set|"
+    r"regexp_instr|regexp_position)$",
     re.IGNORECASE,
 )
 
@@ -287,7 +296,9 @@ class SqlGuard:
         if isinstance(p, LITERAL_COMPARE):
             # Yalnızca PII kolonu = PII kolonu (ör. a.tckn = b.tckn). Karşı taraf PII olmayan
             # bir kolon olursa, ajanın ürettiği bir değerle üyelik testi yapılabilir.
-            return (isinstance(p.this, exp.Column) and isinstance(p.expression, exp.Column)
+            # Sıralama operatörleri (<, >, <=, >=) self-join ile sıra/rank sızdırır.
+            return (isinstance(p, PII_JOIN_COMPARE)
+                    and isinstance(p.this, exp.Column) and isinstance(p.expression, exp.Column)
                     and p.this.name.lower() in pii
                     and p.expression.name.lower() in pii)
         if isinstance(p, exp.Group):
@@ -340,6 +351,70 @@ class SqlGuard:
                     raise GuardViolation(
                         f"{where}: {agg.sql_name()} toplama fonksiyonu sonuç olarak döndürülemez "
                         "(değer listesi/örnek değer sızdırabilir).")
+
+    # ---------- run_check_min_rows (değer agregatları için en az satır) ----------
+    @staticmethod
+    def _projection_value_aggs(root: exp.Select) -> list[exp.AggFunc]:
+        """En dış projeksiyondaki (içindeki skaler alt sorgular dahil) değer agregatları."""
+        return [a for proj in root.expressions for a in proj.find_all(*VALUE_OUTER_AGGS)]
+
+    @staticmethod
+    def _in_condition_position(col: exp.Column, stop: exp.Expression) -> bool:
+        """Kolon değeri sonuca taşımıyor, yalnızca bir koşulun parçası mı (WHEN/IF koşulu, karşılaştırma)?"""
+        node = col
+        while node is not stop and node.parent is not None:
+            parent = node.parent
+            if isinstance(parent, _cls("Predicate", "Connector", "Not")):
+                return True
+            if isinstance(parent, exp.If) and node.arg_key == "this":
+                return True
+            if isinstance(parent, _cls("Nullif")) and node.arg_key == "expression":
+                return True
+            node = parent
+        return False
+
+    def check_conditional_value_aggs(self, root: exp.Select) -> None:
+        """run_check_min_rows etkinken değer agregatının argümanında koşullu seçim yasak.
+
+        `SUM(CASE WHEN id = 42 THEN tutar ELSE 0 END)` ya da `SUM(tutar * (id = 42))` tüm tablo
+        üzerinde çalışır, satır sayısı eşiği geçer ama değer tek satırdan gelir. Yalnızca sabit
+        dönen sayım kalıbı (`SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END)`) izinli kalır; koşullu
+        değer için `FILTER (WHERE ...)` ya da WHERE kullanılmalı (onların satır sayısı ölçülür)."""
+        for agg in self._projection_value_aggs(root):
+            arg = agg.this
+            if not isinstance(arg, exp.Expression) or not arg.find(*CONDITIONAL_NODES):
+                continue
+            if any(not self._in_condition_position(c, arg) for c in arg.find_all(exp.Column)):
+                raise GuardViolation(
+                    f"run_check_min_rows etkin: değer agregatı '{agg.sql(dialect=self.dialect)}' içinde koşullu "
+                    "seçim (CASE/IF/NULLIF/karşılaştırma) kullanılamaz; değer tek bir satırdan gelebilir. "
+                    "Koşulu WHERE ya da FILTER (WHERE ...) ile yazın.")
+
+    @staticmethod
+    def value_agg_row_counts(root: exp.Select) -> list[exp.Expression]:
+        """Her değer agregatı için, değere katkı veren satır sayısını ölçen gizli ifade.
+
+        AGG(x) -> COUNT(x) (NULL'lar katkı vermez); AGG(x) FILTER (WHERE c) -> COUNT(x) FILTER (WHERE c).
+        Agregat skaler bir alt sorgudaysa sayım aynı alt sorgunun kopyasıyla yapılır; FROM'suz
+        SELECT'teki agregatlar (tek sabit satır) atlanır, içlerindeki alt sorgular ayrıca sayılır."""
+        out: list[exp.Expression] = []
+        for agg in SqlGuard._projection_value_aggs(root):
+            sel = agg.find_ancestor(exp.Select)
+            arg = agg.this
+            if sel is None or not isinstance(arg, exp.Expression):
+                continue
+            if sel.args.get("from_") is None and not sel.args.get("joins"):
+                continue
+            cnt: exp.Expression = exp.Count(this=arg.copy())
+            if isinstance(agg.parent, exp.Filter):
+                cnt = exp.Filter(this=cnt, expression=agg.parent.expression.copy())
+            if sel is root:
+                out.append(cnt)
+            else:
+                q = sel.copy()
+                q.set("expressions", [cnt])
+                out.append(exp.Subquery(this=q))
+        return out
 
     @staticmethod
     def _under_allowed_agg(col: exp.Column, stop: exp.Expression) -> bool:
