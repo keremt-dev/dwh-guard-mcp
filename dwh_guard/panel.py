@@ -34,7 +34,7 @@ from typing import Any
 import yaml
 
 from .audit import AuditLog
-from .config import _expand
+from .config import _DIALECTS, _expand
 from .masking import mask_text
 from .server import BearerAuth
 
@@ -54,6 +54,7 @@ class PanelConfig:
     auth_rate_limit: int = 5
     auth_rate_window_s: int = 300
     recent_limit: int = 200
+    dialect: str | None = None                  # SQL'i gizlerken kullanılan sqlglot lehçesi
 
     @staticmethod
     def load(path: str | Path) -> "PanelConfig":
@@ -90,6 +91,13 @@ class PanelConfig:
         if any(hmac.compare_digest(a.encode(), b.encode()) for a in tokens for b in mcp_tokens):
             raise SystemExit("panel.tokens ile http.tokens aynı token'ı içeriyor; panel için ayrı token verin.")
         default_panel_audit = str(Path(audit_path).with_name("panel_audit.jsonl"))
+        # Lehçe: database.sqlglot_dialect ya da URL şeması. URL genişletilmez (ortam değişkeni /
+        # keyring gerekmez); `${...}` ile başlayan URL'de şema bilinemez, lehçe boş kalır.
+        db = raw.get("database") or {}
+        dialect = db.get("sqlglot_dialect")
+        url = str(db.get("url") or "")
+        if not dialect and url and not url.startswith("${"):
+            dialect = _DIALECTS.get(url.split(":", 1)[0].split("+", 1)[0].lower())
         return PanelConfig(
             audit_path=audit_path,
             tokens=tokens,
@@ -98,6 +106,7 @@ class PanelConfig:
             auth_rate_limit=int(pnl.get("auth_rate_limit", 5)),
             auth_rate_window_s=int(pnl.get("auth_rate_window_s", 300)),
             recent_limit=max(1, min(int(pnl.get("recent_limit", 200)), 2000)),
+            dialect=str(dialect) if dialect else None,
         )
 
 
@@ -115,30 +124,74 @@ _FALLBACK_STRING = re.compile(r"[NnXxBbEeUu]?'(?:[^']|'')*(?:'|$)", re.DOTALL)
 _DIGITS = re.compile(r"(?<![A-Za-z_])\d+(?:\.\d+)?")
 
 
-def redact_sql(sql: str) -> tuple[str, int]:
-    """SQL'deki tüm literal'leri `?`, yorumları `/*…*/` yapar. Biçim (boşluklar, tanımlayıcılar)
-    korunur. sqlglot ayrıştıramazsa (ör. kapanmamış tırnak) düzenli ifadeyle aynı işi yapar.
-    Ardından masking.py son savunma olarak uygulanır. (metin, maskelenen öğe sayısı) döner."""
-    if not sql:
-        return "", 0
+_FALLBACK_QUOTED_ID = re.compile(r'"(?:[^"]|"")*(?:"|$)|`[^`]*(?:`|$)|\[[^\]]*(?:\]|$)', re.DOTALL)
+_PLAIN_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,127}$")
+
+
+def _tokenizer(dialect: str | None):
+    if dialect:
+        from sqlglot.dialects import Dialect
+        try:
+            return Dialect.get_or_raise(dialect).tokenizer()
+        except Exception:
+            pass
+    from sqlglot.tokens import Tokenizer
+    return Tokenizer()
+
+
+def _scan_sql(sql: str, dialect: str | None = None) -> tuple[str, set[str]]:
+    """Literal'leri `?`, yorumları `/*…*/` yapar ve gizlenen değerleri döndürür. Tırnaklı bir
+    tanımlayıcı düz tanımlayıcı biçiminde değilse (boşluk vb. içeriyorsa) değer sayılıp gizlenir:
+    ör. Trino'da yanlışlıkla `ad = "Ahmet Yilmaz"` yazılması. MySQL/BigQuery gibi lehçelerde çift
+    tırnak zaten metin değeridir; bu yüzden ayrıştırma yapılandırmadaki lehçeyle yapılır."""
+    values: set[str] = set()
     try:
-        from sqlglot.tokens import Tokenizer
-        tokens = Tokenizer().tokenize(sql)
+        from sqlglot.tokens import TokenType
+        tokens = _tokenizer(dialect).tokenize(sql)
         out: list[str] = []
         pos = 0
         for t in tokens:
             gap = sql[pos:t.start]
             out.append(gap if not gap.strip() else " /*…*/ ")
-            out.append("?" if t.token_type in _LITERALS else sql[t.start:t.end + 1])
+            if t.token_type in _LITERALS:
+                out.append("?")
+                values.add(t.text)
+            elif t.token_type == TokenType.IDENTIFIER and not _PLAIN_IDENT.match(t.text):
+                out.append("?")
+                values.add(t.text)
+            else:
+                out.append(sql[t.start:t.end + 1])
             pos = t.end + 1
         tail = sql[pos:]
         out.append(tail if not tail.strip() else " /*…*/")
-        text = "".join(out)
+        return "".join(out), values
     except Exception:
         text = _FALLBACK_COMMENT.sub(" /*…*/ ", sql)
+        for rx in (_FALLBACK_STRING, _FALLBACK_QUOTED_ID):
+            for m in rx.finditer(text):
+                values.add(m.group(0).strip("'\"`[]"))
         text = _FALLBACK_STRING.sub("?", text)
+        text = _FALLBACK_QUOTED_ID.sub(
+            lambda m: m.group(0) if _PLAIN_IDENT.match(m.group(0)[1:-1] or "-") else "?", text)
         text = _DIGITS.sub("?", text)
+        return text, values
+
+
+def redact_sql(sql: str, dialect: str | None = None) -> tuple[str, int]:
+    """SQL'deki tüm literal'leri `?`, yorumları `/*…*/` yapar. Biçim (boşluklar, tanımlayıcılar)
+    korunur. sqlglot ayrıştıramazsa (ör. kapanmamış tırnak) düzenli ifadeyle aynı işi yapar.
+    Ardından masking.py son savunma olarak uygulanır. (metin, maskelenen öğe sayısı) döner."""
+    if not sql:
+        return "", 0
+    text, _ = _scan_sql(sql, dialect)
     return mask_text(text)
+
+
+def sql_literals(sql: str, dialect: str | None = None) -> set[str]:
+    """SQL'deki metin değerleri (red/hata nedeninde ve purpose'ta da gizlenmek üzere)."""
+    if not sql:
+        return set()
+    return {v for v in _scan_sql(sql, dialect)[1] if len(v.strip()) >= 2}
 
 
 _SQUOTED = re.compile(r"'[^'\n]*'")
@@ -147,13 +200,21 @@ _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_.$]{0,127}$")
 _LONG_DIGITS = re.compile(r"\d{4,}")
 
 
-def redact_text(text: Any) -> tuple[str, int]:
-    """Serbest metin (red/hata nedeni, purpose): önce masking.py, sonra tırnak içinde düz
-    tanımlayıcı OLMAYAN her şey ve 4+ haneli sayılar gizlenir. Guard mesajları kolon/alias
-    adlarını tırnakla verir; bunlar okunur kalır."""
+def redact_text(text: Any, literals: set[str] | frozenset[str] = frozenset()) -> tuple[str, int]:
+    """Serbest metin (red/hata nedeni, purpose): masking.py, aynı kaydın SQL'indeki değerler
+    (`literals`), tırnak içinde düz tanımlayıcı OLMAYAN her şey ve 4+ haneli sayılar gizlenir. Guard mesajları kolon/alias adlarını tırnakla verir; bunlar okunur kalır. DB hata
+    mesajları ve bazı guard mesajları SQL'deki değeri geri yazar (ör. `Cannot cast 'Ayse'`);
+    `literals` bu yolu kapatır."""
     if text is None:
         return "", 0
     masked, n = mask_text(str(text))
+    # Değerler maskeden SONRA aranır (maskelenmiş hâlleriyle birlikte): böylece maskeleme etiketi
+    # ([MASKED:TCKN] vb.) korunur, kısmen maskelenen bir değerin kalan kısmı da gizlenir.
+    variants = {v for lit in literals for v in (lit, mask_text(lit)[0]) if len(v.strip()) >= 2}
+    for v in sorted(variants, key=len, reverse=True):
+        if v.startswith("[MASKED:") and v.endswith("]"):
+            continue                       # yalnızca maske etiketinden ibaret: zaten gizli
+        masked = re.sub(r"(?<!\w)" + re.escape(v) + r"(?!\w)", "?", masked, flags=re.IGNORECASE)
 
     def keep_ident(m: re.Match) -> str:
         q = m.group(0)
@@ -173,9 +234,9 @@ def _num(v: Any, kind=float) -> Any:
         return None
 
 
-def sanitize_event(rec: dict) -> dict | None:
+def sanitize_event(rec: dict, dialect: str | None = None) -> dict | None:
     """Ham denetim kaydını panelde gösterilebilir biçime çevirir. `result` ve bilinmeyen
-    alanlar ATILIR (beyaz liste)."""
+    alanlar ATILIR (beyaz liste). SQL'deki değerler nedende ve diğer argümanlarda da gizlenir."""
     if not isinstance(rec, dict):
         return None
     ts = _parse_ts(rec.get("ts"))
@@ -191,20 +252,24 @@ def sanitize_event(rec: dict) -> dict | None:
         out["status"] = status
         out["masked_items"] = _num(rec.get("masked_items"), int) or 0
         out["duration_ms"] = _num(rec.get("duration_ms"))
-        reason, _ = redact_text(rec.get("reason")) if rec.get("reason") else ("", 0)
-        out["reason"] = reason
         args_in = rec.get("args") if isinstance(rec.get("args"), dict) else {}
+        literals: set[str] = set()
+        for k, v in list(args_in.items())[:20]:
+            if str(k) == "sql" and v is not None:
+                literals |= sql_literals(str(v)[:20000], dialect)
+        reason, _ = redact_text(rec.get("reason"), literals) if rec.get("reason") else ("", 0)
+        out["reason"] = reason
         args: dict[str, Any] = {}
         for k, v in list(args_in.items())[:20]:
             key, _ = mask_text(str(k)[:64])
             if v is None:
                 continue
             if key == "sql":
-                args[key], _ = redact_sql(str(v)[:20000])
+                args[key], _ = redact_sql(str(v)[:20000], dialect)
             elif isinstance(v, bool) or isinstance(v, (int, float)):
                 args[key] = v if isinstance(v, bool) or abs(v) < 10_000 else "?"
             else:
-                args[key], _ = redact_text(str(v)[:2000])
+                args[key], _ = redact_text(str(v)[:2000], literals)
         out["args"] = args
     elif event in AUTH_EVENTS:
         remote = str(rec.get("remote") or "?")[:64]
@@ -247,8 +312,9 @@ class AuditReader:
     """Dosya bazlı önbellek: (yol, boyut, mtime) değişmedikçe dosya yeniden ayrıştırılmaz.
     Önbellekte yalnızca TEMİZLENMİŞ olaylar tutulur."""
 
-    def __init__(self, *paths: str | Path):
+    def __init__(self, *paths: str | Path, dialect: str | None = None):
         self.paths = [Path(p) for p in paths if p]
+        self.dialect = dialect
         self._cache: dict[str, tuple[tuple[int, int], list[dict], int]] = {}
         self._lock = threading.Lock()
 
@@ -273,7 +339,7 @@ class AuditReader:
                     if not line:
                         continue
                     try:
-                        ev = sanitize_event(json.loads(line.decode("utf-8", "replace")))
+                        ev = sanitize_event(json.loads(line.decode("utf-8", "replace")), self.dialect)
                     except (ValueError, RecursionError):
                         ev = None
                     if ev is None:
@@ -307,6 +373,7 @@ class AuditReader:
 # ---------------------------------------------------------------- özet
 _RANGES = {"1h": timedelta(hours=1), "24h": timedelta(hours=24), "7d": timedelta(days=7),
            "30d": timedelta(days=30)}
+_MAX_BUCKETS = 500
 
 
 def _bucket_seconds(span_s: float) -> int:
@@ -355,10 +422,16 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
         start = t_from.timestamp() if t_from else min(e["_t"] for e in calls + auths)
         end = t_to.timestamp() if t_to else now.timestamp()
         end = max(end, max(e["_t"] for e in calls + auths))
+        # Çok ileri `until`: seri en geç şimdiye (ya da son olaya) kadar çizilir.
+        end = min(end, max(now.timestamp(), max(e["_t"] for e in calls + auths)))
     else:
         start = t_from.timestamp() if t_from else now.timestamp() - 86400
         end = now.timestamp()
+    # 1970 öncesi zaman damgası Windows'ta fromtimestamp'i bozar; kova sayısı da sınırlanır.
+    start = max(start, 0.0, now.timestamp() - 3650 * 86400)
+    end = max(end, start)
     b = _bucket_seconds(max(end - start, 60))
+    b = max(b, int(-(-(end - start) // (_MAX_BUCKETS - 2))))
     first = int(start // b) * b
     nb = int((end - first) // b) + 1
     series = [{"t": datetime.fromtimestamp(first + i * b, timezone.utc).isoformat(timespec="seconds"),
@@ -512,14 +585,30 @@ class PanelAuth(BearerAuth):
         await self.app(scope, receive, send)
 
 
+class _PanelAuditLog(AuditLog):
+    """Panel kaydı yazılamazsa (ör. denetim klasörü container'a salt-okunur bağlı) panel çalışmaya
+    devam eder; giriş/başarısız deneme kaydedilemediği bir kez stderr'e yazılır."""
+
+    _warned = False
+
+    def write(self, event: str, **fields: Any) -> None:
+        try:
+            super().write(event, **fields)
+        except OSError as e:
+            if not self._warned:
+                self._warned = True
+                print(f"UYARI: panel denetim kaydı yazılamıyor ({self.path}): {e}. "
+                      "panel.audit_path'i yazılabilir bir yola verin.", file=sys.stderr)
+
+
 def build_panel_app(cfg: PanelConfig):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    reader = AuditReader(cfg.audit_path, cfg.panel_audit_path)
-    panel_audit = AuditLog(cfg.panel_audit_path, include_results=False)
+    reader = AuditReader(cfg.audit_path, cfg.panel_audit_path, dialect=cfg.dialect)
+    panel_audit = _PanelAuditLog(cfg.panel_audit_path, include_results=False)
     static = {name: (STATIC_DIR / name).read_bytes() for name in ("index.html", "app.js", "app.css")}
     ctypes = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
               "app.css": "text/css; charset=utf-8"}

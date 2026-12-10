@@ -242,20 +242,24 @@ Paneli başka bir makineden açmak gerekiyorsa `--host 0.0.0.0 --ssl-certfile �
 `panel.allowed_hosts` listesini doldurun. Panel portunu firewall'da yalnızca yönetim segmentine açın,
 **danışman VPN segmentine açmayın**. Container ile çalıştırmak için aynı imajı
 `--entrypoint python … -m dwh_guard.panel --config /etc/dwh-guard/config.yaml --host 0.0.0.0` ile başlatın ve
-denetim kaydı klasörünü iki container'a da bağlayın (panele salt-okunur).
+denetim kaydı klasörünü iki container'a da bağlayın (panele salt-okunur). Bu durumda panelin kendi kaydı için
+`panel.audit_path`'i yazılabilir ayrı bir volume'a verin; verilmezse panel çalışır ama girişleri ve başarısız
+denemeleri kaydedemez (stderr'e bir kez uyarı yazar).
 
 **Güvenlik sınırları**
 
 | Konu | Davranış |
 |---|---|
-| Veri kaynağı | Yalnızca `audit.path` ve döndürülmüş kopyaları okunur. Panel veritabanına bağlanmaz ve `database` bölümünü yüklemez; DB parolası ya da keyring gerekmez. |
+| Veri kaynağı | Yalnızca `audit.path` ve döndürülmüş kopyaları okunur. Panel veritabanına bağlanmaz; `database` bölümünden yalnızca SQL lehçesini okur (`sqlglot_dialect` ya da URL şeması, URL genişletilmeden). DB parolası ya da keyring gerekmez. |
 | Yetki | `/health` dışındaki her yol (sayfa, JS/CSS ve API) admin token'ı ister. Token Basic (parola) ya da Bearer başlığıyla gönderilebilir. `http.tokens` içindeki danışman token'ları reddedilir; iki listede aynı token varsa panel başlamaz. |
 | Kaba kuvvet | IP başına başarısız deneme sınırı uygulanır (`panel.auth_rate_limit`, varsayılan 5 / 300 sn). Başarısız denemeler ve panelin her açılışı (`panel_view`) ayrı bir kayıt dosyasına, `panel_audit.jsonl`'ye yazılır. |
-| Gösterilen içerik | Kayıttaki `result` alanı **hiç gösterilmez**. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). |
+| Gösterilen içerik | Kayıttaki `result` alanı **hiç gösterilmez**. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Aynı kaydın SQL'indeki değerler, red/hata nedeninde ve `purpose`'ta geçse de `?` olur (DB hata mesajları ve bazı guard mesajları değeri geri yazar, ör. `Cannot cast 'Ayse'`). SQL, config'teki lehçeyle ayrıştırılır (MySQL/BigQuery'de çift tırnak metin değeridir); boşluk gibi tanımlayıcıda olmayan karakter içeren tırnaklı adlar da gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). |
 | Tarayıcı | Sayfa tüm metni `textContent` ile yazar (kayıttaki HTML çalışmaz). Harici kaynak ya da CDN kullanılmaz. Sıkı CSP, `X-Frame-Options: DENY` ve `Cache-Control: no-store` başlıkları gönderilir. |
 
-Sınırlar: tırnak içindeki düz bir kelime (ör. bir red nedeninde geçen `'Ahmet'`) tanımlayıcıdan ayırt edilemez
-ve görünür kalabilir. Ancak guard mesajları değer değil, yalnızca kolon/alias adı içerir. Panelde oturum ya da
+Sınırlar: SQL'de geçmeyen, tırnak içindeki düz bir kelime (ör. bir DB hata mesajındaki `'Ahmet'`) tanımlayıcıdan
+ayırt edilemez ve görünür kalabilir; `sanitize_error` SQL'de olmayan tırnaklı değerleri zaten gizler. Lehçe
+belirlenemezse (URL `${...}` ve `sqlglot_dialect` yoksa) çift tırnaklı tek kelime tanımlayıcı sayılır; panel için
+`database.sqlglot_dialect` vermeniz önerilir. Panelde oturum ya da
 çıkış yoktur: tarayıcı Basic kimlik bilgisini kapatılana kadar hatırlar. Paylaşılan bir makinede tarayıcıyı
 kapatın.
 
@@ -281,7 +285,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                341 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
+tests/                347 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
