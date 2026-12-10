@@ -18,11 +18,11 @@ TCKN_BAD = "12345678901"               # checksum'ı geçersiz (masking.py yakal
 EMAIL = "ali.veli@ornek.com"
 
 
-def _write_panel_cfg(tmp_path, audit_path, **panel_extra):
+def _write_panel_cfg(tmp_path, audit_path, database=None, **panel_extra):
     p = tmp_path / "panel.yaml"
     p.write_text(json.dumps({
         # Panel DB'ye bağlanmaz: tanımsız ortam değişkeni yüklemeyi bozmamalı
-        "database": {"url": "${PANEL_TEST_TANIMSIZ_DB_URL}"},
+        "database": database or {"url": "${PANEL_TEST_TANIMSIZ_DB_URL}"},
         "audit": {"path": str(audit_path)},
         "http": {"tokens": [{"label": "test-danisman", "token": CONSULTANT}]},
         "panel": {"tokens": [{"label": "denetci", "token": ADMIN}], **panel_extra},
@@ -252,3 +252,69 @@ def test_rotated_files_and_filters(tmp_path):
     import urllib.parse
     d = get("range=all&" + urllib.parse.urlencode({"since": since, "until": until}))
     assert d["ozet"]["cagri"] == 1 and d["ozet"]["giris_hatasi"] == 1
+
+
+# ---------------------------------------------------------------- inceleme bulguları
+def _summary_body(tmp_path, records, database=None):
+    audit = tmp_path / "olay" / "audit.jsonl"
+    audit.parent.mkdir(exist_ok=True)
+    audit.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records) + "\n", encoding="utf-8")
+    app = build_panel_app(PanelConfig.load(_write_panel_cfg(tmp_path, audit, database=database)))
+    r = _request(app, "GET", "/api/summary?range=all", _basic(ADMIN))
+    assert r.status_code == 200
+    return r.text, r.json()
+
+
+def test_reasons_do_not_echo_sql_literals(tmp_path):
+    """SQL'de `?` olan değer, red/hata nedeninde ya da purpose'ta geri görünmemeli."""
+    now = datetime.now(timezone.utc).isoformat()
+    sql1 = "SELECT SUM(CASE WHEN ad = 'Ahmet Yilmaz' THEN tutar ELSE 0 END) AS t FROM s.siparis"
+    sql2 = "SELECT COUNT(*) AS n FROM s.musteri WHERE CAST(ad AS INTEGER) = 5 OR soyad = 'Ayse'"
+    body, d = _summary_body(tmp_path, [
+        {"ts": now, "event": "tool_call", "client": "d", "tool": "run_check", "status": "rejected",
+         "args": {"sql": sql1},
+         "reason": "run_check_min_rows etkin: değer agregatı 'SUM(CASE WHEN ad = 'Ahmet Yilmaz' THEN tutar "
+                   "ELSE 0 END)' içinde koşullu seçim kullanılamaz."},
+        {"ts": now, "event": "tool_call", "client": "d", "tool": "run_check", "status": "error",
+         "args": {"sql": sql2, "purpose": "Ayse kaydını kontrol et"},
+         "reason": "INVALID_CAST_ARGUMENT: Cannot cast 'Ayse' to integer"},
+    ])
+    for secret in ("Ahmet", "Yilmaz", "Ayse"):
+        assert secret not in body, secret
+    assert any("Cannot cast" in x["neden"] for x in d["hata_nedenleri"])   # neden okunur kalır
+
+
+def test_double_quoted_values_hidden(tmp_path):
+    now = datetime.now(timezone.utc).isoformat()
+    rec = lambda sql: {"ts": now, "event": "tool_call", "client": "d", "tool": "run_check",  # noqa: E731
+                       "status": "error", "args": {"sql": sql}}
+    # Lehçe bilinmiyor/trino: boşluklu çift tırnak içeriği tanımlayıcı olamaz -> gizlenir
+    body, d = _summary_body(tmp_path, [
+        rec('SELECT COUNT(*) AS n FROM s.musteri WHERE ad = "Ahmet Yilmaz" AND "musteri_adi" IS NULL')])
+    assert "Ahmet" not in body
+    assert '"musteri_adi"' in d["son_olaylar"][0]["args"]["sql"]          # gerçek tanımlayıcı okunur
+    # MySQL/BigQuery: çift tırnak metin değeridir -> her zaman gizlenir
+    body, _ = _summary_body(tmp_path, [rec('SELECT COUNT(*) AS n FROM musteri WHERE ad = "Mehmet"')],
+                            database={"url": "${PANEL_TEST_TANIMSIZ_DB_URL}", "sqlglot_dialect": "mysql"})
+    assert "Mehmet" not in body
+
+
+def test_panel_audit_write_failure_does_not_break_panel(panel, monkeypatch):
+    """Denetim klasörü panele salt-okunur bağlanırsa panel kaydı yazılamaz; panel yine çalışmalı."""
+    _, app = panel
+
+    def ro(self, *a, **k):
+        raise PermissionError(13, "Read-only file system")
+
+    monkeypatch.setattr(AuditLog, "write", ro)
+    assert _request(app, "GET", "/", _basic(ADMIN)).status_code == 200
+    assert _request(app, "GET", "/api/summary", _basic("yanlis-token-yanlis")).status_code == 401
+
+
+@pytest.mark.parametrize("q", ["since=1960-01-01", "since=0001-01-01&until=9999-12-31",
+                               "range=all&until=9999-12-31T00:00:00Z"])
+def test_extreme_time_range(panel, q):
+    _, app = panel
+    r = _request(app, "GET", "/api/summary?" + q, _basic(ADMIN))
+    assert r.status_code == 200
+    assert len(r.json()["zaman_serisi"]) <= 500
