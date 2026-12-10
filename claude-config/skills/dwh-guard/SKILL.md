@@ -34,9 +34,9 @@ yazmadan önce oradaki en yakın kalıbı uyarlamak, reddedilip yeniden denemekt
 |---|---|
 | En dış SELECT `GROUP BY` / `HAVING` içeremez | Gruplamayı CTE'ye taşı, dışarıda `COUNT/SUM` ile özetle |
 | `*` kullanılamaz | Kolonları açıkça yaz (`COUNT(*)` serbest) |
-| PII kolonu bu bağlamda kullanılamaz | PII'yi yalnızca `COUNT`, `COUNT(DISTINCT)`, `IS NULL`, `LENGTH`, `GROUP BY`, `PARTITION BY`, PII = PII join içinde kullan |
+| PII kolonu bu bağlamda kullanılamaz | PII'yi yalnızca `COUNT`, `COUNT(DISTINCT)`, `IS NULL`, `LENGTH`, `GROUP BY`, `PARTITION BY`, PII = PII (ya da `<>`) join içinde kullan; PII'ler arasında `<`/`>` yok |
 | Alt sorguda PII adına benzeyen alias (CTE'de `COUNT(*) AS tckn_sayisi`) | Alias'ı değiştir: `kayit_sayisi`. Alias PII desenine uyarsa hesaplanmış değer PII sanılır |
-| Fonksiyon izinli değil (`codepoint`, `to_hex` …) | Metni karakter karakter çözmeye çalışma; içerik kuralı gerekiyorsa danışmana SQL ver |
+| Fonksiyon izinli değil (`codepoint`, `to_hex`, `strpos`, `instr` …) | Metni karakter karakter çözmeye çalışma; içerik kuralı gerekiyorsa danışmana SQL ver |
 
 Ret bir **sınırdır, bulmaca değil**. Belirli bir kişiyi, değeri ya da kaydı bulmaya yönelik bir sorgu
 reddedildiyse onu dolaylı yollarla geçirmeye çalışma: her deneme denetim kaydına yazılır ve atlatma

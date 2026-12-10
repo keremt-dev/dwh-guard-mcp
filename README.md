@@ -46,18 +46,19 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
 
 ### `run_check` kuralları
 
-- Tek ifade, yalnızca `SELECT`. DML, DDL, `SELECT INTO`, `VALUES`, `WITH RECURSIVE`, Iceberg metadata tabloları (`$files`, `$manifests` …) ve tehlikeli / karakter-kodlama fonksiyonları (`pg_read_file`, `xp_*`, `dblink`, `ascii`, `codepoint`, `to_hex` …) yasak.
+- Tek ifade, yalnızca `SELECT`. DML, DDL, `SELECT INTO`, `VALUES`, `WITH RECURSIVE`, Iceberg metadata tabloları (`$files`, `$manifests` …) ve tehlikeli / karakter-kodlama fonksiyonları (`pg_read_file`, `xp_*`, `dblink`, `ascii`, `codepoint`, `to_hex` …) yasak. Metni karakter indeksine çeviren arama fonksiyonları (`instr`, `strpos`, `position`, `locate`, `charindex`, `patindex`, `find_in_set`, `regexp_instr`, `regexp_position`) da yasaktır; PII olmayan kolonda biçim kontrolü için `LIKE` kullanın.
 - En dış SELECT'te `GROUP BY`, `HAVING`, `*`, `OVER()` ve `UNION` kullanılamaz. İç SELECT/CTE projeksiyonlarında da `*` yasaktır (PII takibini korur). Her kolon `COUNT/SUM/AVG/MIN/MAX/STDDEV/VARIANCE` içinde olmalı. Böylece sonuç hep tek satırdır. Gruplu mantık CTE içinde kurulur.
 - `FROM` içeren bir SELECT'te (skaler alt sorgular dahil) projeksiyonda en az bir toplama fonksiyonu bulunmalı; `SELECT 1 FROM t` guard aşamasında reddedilir.
 - **PII kolonları** yalnızca şu biçimlerde kullanılabilir:
   - `COUNT(...)`, `COUNT(DISTINCT ...)`
   - `IS [NOT] NULL`
-  - `pii_kolon = pii_kolon` join'i
+  - `pii_kolon = pii_kolon` ya da `pii_kolon <> pii_kolon` join'i
   - `GROUP BY`, `PARTITION BY`, `LENGTH()`
   - iç sorgu projeksiyonu
 
   Bunlar yasaktır:
   - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`, `ORDER BY`
+  - iki PII kolonu arasında sıralama karşılaştırması (`<`, `<=`, `>`, `>=`): self-join ile bir kişinin sırası çıkarılabilir
   - PII olmayan kolonla join
   - PII adlı alias'a hesaplanmış değer verme
   - PII içeren sorguda `UNION`
@@ -262,8 +263,10 @@ kapatın.
 
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt` / `pyproject.toml`).
 - **PII tespiti kolon adına dayanır.** Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir.
+- **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler yakalanmaz; yerel NER katmanı #15'te izleniyor.
 - **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir.
-  Bu kontrol **en iyi çaba** düzeyindedir: yalnızca en dış sorgunun satır sayısına bakar. Büyük bir tabloyla `CROSS JOIN`, CTE ya da skaler alt sorgu içindeki agregatlarla atlatılabilir. Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir.
+  Açıkken her değer agregatının **kendi** katkı veren satır sayısı ölçülür: `AGG(x)` için `COUNT(x)`, `AGG(x) FILTER (WHERE c)` için `COUNT(x) FILTER (WHERE c)`, en dış projeksiyondaki skaler alt sorgular için aynı alt sorgunun sayımı. Değer agregatının içinde koşullu seçim (`SUM(CASE WHEN id = 42 THEN tutar ELSE 0 END)`, `SUM(tutar * (id = 42))`, `IIF`, `NULLIF`) reddedilir; koşulu `WHERE` ya da `FILTER (WHERE ...)` ile yazın. Sabit dönen sayım kalıbı (`SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END)`) izinli kalır.
+  Bu kontrol yine de **en iyi çaba** düzeyindedir ve şu yollarla atlatılabilir: hedef satırı çoğaltan bir `CROSS JOIN`, seçici bayrağın bir CTE kolonuna taşınması (`WITH t AS (SELECT tutar, CASE ... END AS f ...) SELECT SUM(tutar * f) FROM t`), yalnızca aritmetikle kurulan seçiciler ve `COUNT(*) WHERE id = 42 AND tutar > …` ile ikili arama (sayımlar k kontrolüne tabi değildir). Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir; çok-turlu çıkarım için bkz. #16.
 - **Hook'lar, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Hook'a gelen `tool_response` iki biçimde geliyor: metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor.
   İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi; hook hataları Claude Code'da engelleyici değil. Bu yüzden `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) hook'ları kapalı başarısızlık (fail-closed) ile çalışır. Yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görebilir.
 - **HTTP hız sınırlaması IP bazlıdır.** Reverse proxy arkasında tüm istemciler aynı IP'den gelir; hatalı token kullanan bir istemci herkesi geçici olarak kilitleyebilir. Bu durumda `auth_rate_limit: 0` ile kapatıp sınırlamayı proxy'de yapın. Bellek sınırlıdır: süresi dolan IP kayıtları silinir ve en fazla 10.000 IP izlenir (en eski başarısızlığı olan düşer).
@@ -278,7 +281,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                281 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
+tests/                341 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme

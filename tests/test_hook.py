@@ -115,3 +115,15 @@ def test_user_prompt_hook_blocks_pii_and_allows_clean(tmp_path):
     bad = subprocess.run([sys.executable, str(tmp_path / "check_user_prompt.py")],
                          input=b"{bozuk", capture_output=True)
     assert bad.returncode == 2
+
+
+def test_user_prompt_hook_blocks_extended_secrets_and_labeled_ids(tmp_path):
+    """Issue #12: JWT / webhook / etiketli plaka içeren istem de engellenmeli."""
+    shutil.copy(ROOT / "claude-config" / "hooks" / "check_user_prompt.py", tmp_path)
+    shutil.copy(ROOT / "dwh_guard" / "masking.py", tmp_path)
+    jwt = "ey" + "JhbGciOiJIUzI1NiJ9" + "." + "ey" + "JzdWIiOiIxMjM0In0" + "." + "abcDEF123_-xyzXYZ456"
+    hook = "https://hooks." + "slack.com/services/" + "T0000AAAA/B0000BBBB/" + "x" * 24
+    for prompt in (f"su token ile dene: {jwt}", f"bildirim icin {hook} kullan", "musteri plaka: 06 ABC 1234"):
+        r = subprocess.run([sys.executable, str(tmp_path / "check_user_prompt.py")],
+                           input=json.dumps({"prompt": prompt}).encode("utf-8"), capture_output=True)
+        assert r.returncode == 2, prompt

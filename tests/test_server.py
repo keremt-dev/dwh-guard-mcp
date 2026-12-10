@@ -156,6 +156,41 @@ def test_run_check_min_rows_k_anonymity(cfg):
     assert r_cnt["durum"] == "OK" and r_cnt["sonuc"]["n"] == 1
 
 
+@pytest.mark.parametrize("sql", [
+    # Issue #11.2: tüm tablo üzerinde koşullu agregasyon -> değer tek satırdan hesaplanır
+    "SELECT SUM(CASE WHEN siparis_id = 1 THEN tutar ELSE 0 END) AS t FROM siparis",
+    "SELECT SUM(CASE WHEN siparis_id = 1 THEN tutar ELSE 1 END) AS t FROM siparis",
+    "SELECT AVG(tutar) FILTER (WHERE siparis_id = 1) AS t FROM siparis",
+    "SELECT MAX(CASE WHEN siparis_id = 1 THEN tutar END) AS t FROM siparis",
+    "SELECT SUM(tutar * (siparis_id = 1)) AS t FROM siparis",
+    "SELECT SUM(CASE WHEN siparis_id = 1 THEN 1 ELSE 0 END * tutar) AS t FROM siparis",
+    "SELECT MAX(IIF(siparis_id = 1, tutar, NULL)) AS t FROM siparis",
+    # Dış SELECT'te FROM yok; değer agregatı skaler alt sorguda
+    "SELECT (SELECT AVG(tutar) FROM siparis WHERE siparis_id = 1) AS t",
+    "SELECT (SELECT MAX(tutar) FROM siparis WHERE siparis_id = 1) - 0 AS t, COUNT(*) AS n FROM musteri",
+])
+def test_run_check_min_rows_conditional_aggregates_blocked(cfg, sql):
+    cfg.run_check_min_rows = 5
+    r = _call(cfg, "run_check", {"sql": sql})
+    assert r["durum"] == "REDDEDILDI", r
+    assert "sonuc" not in r
+
+
+def test_run_check_min_rows_keeps_legit_dq_checks(cfg):
+    cfg.run_check_min_rows = 5
+    ok = [
+        "SELECT SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END) AS eksik FROM musteri",
+        "SELECT AVG(tutar) FILTER (WHERE durum = 'IADE') AS ort_iade FROM siparis",
+        "SELECT MAX(LENGTH(tckn)) AS m FROM musteri",
+        "SELECT (SELECT SUM(tutar) FROM siparis) - (SELECT SUM(tutar) FROM siparis WHERE durum = 'IPTAL') AS f",
+        "SELECT AVG(tutar) AS ort, COUNT(*) AS n FROM siparis WHERE durum = 'TESLIM'",
+    ]
+    for sql in ok:
+        r = _call(cfg, "run_check", {"sql": sql})
+        assert r["durum"] == "OK", (sql, r)
+        assert not any(k.startswith("__dwh_guard_cnt") for k in r["sonuc"]), r
+
+
 def test_audit_log_rotation(tmp_path):
     from pathlib import Path
     log_path = tmp_path / "rot.jsonl"

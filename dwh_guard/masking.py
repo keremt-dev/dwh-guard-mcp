@@ -71,8 +71,21 @@ _SECRET_TOKEN = re.compile(
     r"AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9\-._~+/]{20,}=*)\b"
 )
 _SECRET_KV = re.compile(
-    r"(?i)\b(?:password|passwd|pwd|api_key|apikey|secret_key|access_token)\s*[:=]\s*['\"]?[^\s'\",;}{]{6,}['\"]?"
+    r"(?i)\b(?:password|passwd|pwd|api_key|apikey|secret_key|access_token|client_secret|"
+    r"account_?key|shared_?access_?key|shared_?access_?signature|sig)\s*[:=]\s*['\"]?[^\s'\",;}{]{6,}['\"]?"
 )
+# JWT (header.payload.signature; ilk iki parça '{"' ile başlayan base64url -> "eyJ")
+_SECRET_JWT = re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")
+# PEM özel anahtar bloğu; END satırı yoksa (kesik yapıştırma) metnin sonuna kadar
+_SECRET_PEM = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----|.*)", re.DOTALL)
+_SECRET_GOOGLE = re.compile(r"\bAIza[0-9A-Za-z_\-]{35}(?![0-9A-Za-z_\-])")
+_SECRET_SLACK_TOKEN = re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{10,}")
+# Gelen webhook URL'leri: URL'nin kendisi yazma yetkisi taşır
+_SECRET_WEBHOOK = re.compile(
+    r"https://(?:hooks\.slack\.com/(?:services|workflows|triggers)/|"
+    r"[A-Za-z0-9.\-]+\.webhook\.office\.com/|[A-Za-z0-9.\-]+\.logic\.azure\.com[:/])[^\s\"'<>]+",
+    re.IGNORECASE)
 _EMAIL = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 # Büyük/küçük harf duyarsız (DB'de "tr33..." biçiminde de saklanabilir); mod-97 yanlış pozitifi süzer.
 _IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:\s?[0-9A-Z]{4}){3,7}(?:\s?[0-9A-Z]{1,4})?\b", re.IGNORECASE)
@@ -84,7 +97,29 @@ _PHONE_PREFIXED = re.compile(
 # 5 ile başlayan 10 haneli bir ID'nin maskelenmesi bilinçli bir yanlış pozitiftir: bu katman son
 # savunmadır ve PII sayılmayan bir kolondan dönen sayısal metin serbest-metin gizlemesinden geçer.
 _PHONE_FMT_GSM = re.compile(r"(?<!\d)\(?5\d{2}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{2}(?!\d)")
-_VKN_LABELED = re.compile(r"(?i)(\b(?:vkn|vergi[_\s]?(?:kimlik[_\s]?)?no)\s*[:=#]?\s*)(\d{10})(?!\d)")
+# Etiketli VKN. Etiketsiz 10 haneli sayılar bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele
+# 10 haneli sayıların ~%10'unda tutar (Unix zaman damgaları, sipariş/müşteri ID'leri). Etiket JSON
+# anahtarı da olabilir: {"vkn": "..."} (MCP çıktıları ve hook'a gelen tool_response JSON metnidir).
+_VKN_LABEL = r"vkn|vergi[_\s]?(?:kimlik[_\s]?)?(?:no|numaras[ıi])|tax[_\s]?id"
+_VKN_LABELED = re.compile(
+    rf"(?i)(\b(?:{_VKN_LABEL})[\"']?\s*[:=#]?\s*[\"']?)(\d{{10}})(?!\d)")
+# Türk araç plakası (il kodu 01-81) ve pasaport: yalnızca ETİKETLİ. Etiketsiz plaka deseni teknik
+# metinde ("16 GB 2048", "34 AB 123 numaralı oda") çok yanlış pozitif üretir.
+_PLATE = r"(?:0[1-9]|[1-7]\d|8[01])\s?[A-Za-z]{1,3}\s?\d{2,4}"
+_PASSPORT = r"[A-Za-z]\d{8}"
+_PLATE_LABEL = r"plaka(?:[_\s]?no)?"
+_PASSPORT_LABEL = r"pasaport(?:[_\s]?(?:no|numaras[ıi]))?|passport(?:[_\s]?(?:no|number))?"
+_PLATE_LABELED = re.compile(
+    rf"(?i)(\b(?:{_PLATE_LABEL})[\"']?\s*[:=#]?\s*[\"']?)({_PLATE})(?![\dA-Za-z])")
+_PASSPORT_LABELED = re.compile(
+    rf"(?i)(\b(?:{_PASSPORT_LABEL})[\"']?\s*[:=#]?\s*[\"']?)({_PASSPORT})(?![\dA-Za-z])")
+# mask_value: dict anahtarı tam olarak bir etiketse değer bağlamsız da maskelenir
+_KEY_RULES = [
+    (re.compile(rf"(?i)^(?:{_VKN_LABEL})$"), "VKN", lambda s: _vkn_valid(s)),
+    (re.compile(rf"(?i)^(?:{_PLATE_LABEL})$"), "PLAKA", lambda s: re.fullmatch(_PLATE, s.strip()) is not None),
+    (re.compile(rf"(?i)^(?:{_PASSPORT_LABEL})$"), "PASAPORT",
+     lambda s: re.fullmatch(_PASSPORT, s.strip()) is not None),
+]
 _CARD = re.compile(r"(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)")
 _TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
 
@@ -105,24 +140,47 @@ def mask_text(text: str) -> tuple[str, int]:
 
         text = pattern.sub(repl, text)
 
-    def sub_vkn(m: re.Match) -> str:
-        nonlocal count
-        if not _vkn_valid(m.group(2)):
-            return m.group(0)
-        count += 1
-        return f"{m.group(1)}[MASKED:VKN]"
+    def sub_labeled(pattern: re.Pattern, label: str, check=None):
+        nonlocal text
 
+        def repl(m: re.Match) -> str:
+            nonlocal count
+            if check is not None and not check(m.group(2)):
+                return m.group(0)
+            count += 1
+            return f"{m.group(1)}[MASKED:{label}]"
+
+        text = pattern.sub(repl, text)
+
+    sub(_SECRET_PEM, "SECRET")
     sub(_SECRET_CONN, "SECRET")
+    sub(_SECRET_WEBHOOK, "SECRET")
+    sub(_SECRET_JWT, "SECRET")
+    sub(_SECRET_GOOGLE, "SECRET")
+    sub(_SECRET_SLACK_TOKEN, "SECRET")
     sub(_SECRET_TOKEN, "SECRET")
     sub(_SECRET_KV, "SECRET")
     sub(_EMAIL, "EMAIL")
     sub(_IBAN, "IBAN", _iban_valid)
     sub(_CARD, "KART", _luhn_valid)
     sub(_TCKN, "TCKN", _tckn_valid)
-    text = _VKN_LABELED.sub(sub_vkn, text)
+    sub_labeled(_VKN_LABELED, "VKN", _vkn_valid)
+    sub_labeled(_PLATE_LABELED, "PLAKA")
+    sub_labeled(_PASSPORT_LABELED, "PASAPORT")
     sub(_PHONE_PREFIXED, "TELEFON")
     sub(_PHONE_FMT_GSM, "TELEFON")
     return text, count
+
+
+def _mask_by_key(key: Any, value: Any) -> str | None:
+    """Anahtarı bir etiket olan (vkn, plaka, pasaport_no ...) dict değeri geçerliyse maske döner."""
+    if not isinstance(key, str) or isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    s = str(value)
+    for key_re, label, check in _KEY_RULES:
+        if key_re.match(key) and check(s):
+            return f"[MASKED:{label}]"
+    return None
 
 
 def mask_value(value: Any) -> tuple[Any, int]:
@@ -137,7 +195,8 @@ def mask_value(value: Any) -> tuple[Any, int]:
                 mk, nk = mask_text(k)
             else:
                 mk, nk = k, 0
-            mv, nv = mask_value(v)
+            keyed = _mask_by_key(k, v)
+            mv, nv = (keyed, 1) if keyed is not None else mask_value(v)
             out[mk] = mv
             total += nk + nv
         return out, total
