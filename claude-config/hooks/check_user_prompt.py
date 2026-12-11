@@ -13,6 +13,9 @@ dwh_guard/ner_tr.py dosyasını da aynı klasöre kopyalayın (yalnızca standar
 DWH_GUARD_NER=gliner yerel GLiNER modelini kullanır (pip install "dwh-guard-mcp[ner]").
 NER istenip yüklenemezse istem engellenir (fail-closed). Değişken yoksa davranış değişmez.
 DWH_GUARD_NER_BUDGET_MS (varsayılan 300) aşılırsa stderr'e gecikme uyarısı yazılır.
+
+DWH_GUARD_REDACT_HINT=1 ise engelleme mesajına tersine çevrilebilir anonimleştirme komutu
+(`dwh-guard-redact`, issue #17) eklenir. Hook metni kendisi değiştirip göndermez; engelleme aynen kalır.
 """
 import json
 import os
@@ -52,6 +55,13 @@ def _ner_backend():
                f"({type(e).__name__}); istem güvenlik gereği gönderilmedi.")
 
 
+def _redact_hint() -> str:
+    if os.environ.get("DWH_GUARD_REDACT_HINT", "").strip().lower() not in ("1", "true", "on", "yes"):
+        return ""
+    return (" Metni yerelde anonimleştirmek için kopyalayıp `dwh-guard-redact encode --pano` çalıştırın; "
+            "Claude'un yanıtını `dwh-guard-redact decode --pano` ile yalnızca kendi ekranınızda geri açın.")
+
+
 def main() -> None:
     ner = _ner_backend()
     raw = sys.stdin.buffer.read().decode("utf-8", errors="replace").lstrip("\ufeff")
@@ -70,7 +80,7 @@ def main() -> None:
         _block(
             f"dwh-guard DLP engeli: istemde {count} adet kişisel veri veya gizli anahtar "
             "(TCKN/IBAN/e-posta/telefon/kart/VKN/bağlantı dizesi) tespit edildi. "
-            "Lütfen hassas verileri çıkarıp tekrar deneyin."
+            "Lütfen hassas verileri çıkarıp tekrar deneyin." + _redact_hint()
         )
     if ner is None:
         return
@@ -85,6 +95,7 @@ def main() -> None:
         _block(
             f"dwh-guard DLP engeli: istemde kişisel veri olabilecek ifadeler tespit edildi: "
             f"{mod.summarize(ents)}. Gerçek kişi adı/adresi yerine kolon adı ya da sentetik örnek kullanın."
+            + _redact_hint()
         )
     budget = float(os.environ.get("DWH_GUARD_NER_BUDGET_MS", "300") or 300)
     if ms > budget:

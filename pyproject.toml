@@ -23,12 +23,14 @@ mssql = ["pyodbc"]
 oracle = ["oracledb"]
 ner = ["gliner"]                     # isteğe bağlı: DWH_GUARD_NER=gliner (yerel model)
 keyring = ["keyring>=25"]
+vault = ["cryptography>=42"]                # dwh-guard-redact (#17): şifreli kasa
 dev = ["pytest>=8", "httpx2"]
 eval = ["anthropic"]                 # yalnızca: python -m evals.run_eval --driver anthropic
 
 [project.scripts]
 dwh-guard = "dwh_guard.server:main"
 dwh-guard-panel = "dwh_guard.panel:main"
+dwh-guard-redact = "dwh_guard.vault:main"
 
 [tool.setuptools.packages.find]
 include = ["dwh_guard*"]
