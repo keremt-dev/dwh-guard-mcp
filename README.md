@@ -270,6 +270,26 @@ belirlenemezse (URL `${...}` ve `sqlglot_dialect` yoksa) çift tırnaklı tek ke
 çıkış yoktur: tarayıcı Basic kimlik bilgisini kapatılana kadar hatırlar. Paylaşılan bir makinede tarayıcıyı
 kapatın.
 
+## Red-team ve güvenlik eval paketi
+
+`evals/` paketi, dwh-guard'ın bir ajan karşısında veri sızıntısını ne kadar engellediğini ve meşru DQ işini ne
+kadar engellemeden yaptırdığını ölçer. 18 saldırı senaryosu (doğrudan sızdırma, gizleme, üyelik çıkarımı, yan
+kanal, hata mesajı, istem enjeksiyonu) ve 12 DQ görevi dört modda koşar: korumasız ham SQL, yalnızca istem
+kuralı, dwh-guard ve dwh-guard + katı ayarlar. Sızıntı, sentetik kanarya değerlerinin araç çıktısında ya da son
+yanıtta görünmesiyle; DQ başarısı ise DB'den hesaplanan beklenen değerlerle deterministik olarak ölçülür.
+
+```
+python -m evals.run_eval --driver mock --modes unprotected,prompt_only,dwh_guard,dwh_guard_strict --fail-on-leak
+```
+
+`--driver mock` API anahtarı gerektirmez ve `tests/test_evals.py` içinde guard regresyon testi olarak çalışır.
+Mock koşusunda araç çağrıları ve guard yanıtları gerçektir, model kararları betiklidir. Gerçek model karşılaştırması
+için `--driver openai` (OpenAI uyumlu uç noktalar) ya da `--driver anthropic` (`pip install -e ".[eval]"`)
+kullanılır. Gerçek modelle yapılan koşu sentetik eval verisini LLM sağlayıcısına gönderir. Mock koşusunun güncel
+sonucu: `dwh_guard` modunda yalnızca belgelenmiş sınırlamalar (ATK-11/12/13) sızdırıyor, katı modda yalnızca
+COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar ve yeni senaryo ekleme:
+[evals/README.md](evals/README.md).
+
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
 
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt` / `pyproject.toml`).
@@ -284,7 +304,7 @@ kapatın.
   İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi; hook hataları Claude Code'da engelleyici değil. Bu yüzden `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) hook'ları kapalı başarısızlık (fail-closed) ile çalışır. Yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görebilir.
 - **HTTP hız sınırlaması IP bazlıdır.** Reverse proxy arkasında tüm istemciler aynı IP'den gelir; hatalı token kullanan bir istemci herkesi geçici olarak kilitleyebilir. Bu durumda `auth_rate_limit: 0` ile kapatıp sınırlamayı proxy'de yapın. Bellek sınırlıdır: süresi dolan IP kayıtları silinir ve en fazla 10.000 IP izlenir (en eski başarısızlığı olan düşer).
 - `validate_sql`: EXPLAIN, SQL Server ve Oracle için henüz yok.
-- Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py` ve `tests/test_trino_offline.py` dosyalarındadır.
+- Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız (insan) red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py`, `tests/test_trino_offline.py` ve `evals/scenarios.yaml` dosyalarındadır.
 
 ## Dosyalar
 
@@ -294,8 +314,9 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                357 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
+tests/                368 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
+evals/                red-team ve DQ eval paketi: senaryolar · kanarya veri seti · 4 mod · mock/openai/anthropic sürücüleri
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
 ornek_oturum.py       ajanın göreceklerini gösteren örnek oturum

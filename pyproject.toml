@@ -23,6 +23,7 @@ mssql = ["pyodbc"]
 oracle = ["oracledb"]
 keyring = ["keyring>=25"]
 dev = ["pytest>=8", "httpx2"]
+eval = ["anthropic"]                 # yalnızca: python -m evals.run_eval --driver anthropic
 
 [project.scripts]
 dwh-guard = "dwh_guard.server:main"
