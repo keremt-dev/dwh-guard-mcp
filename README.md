@@ -272,9 +272,15 @@ veritabanı vb.) gerektirmez.
 
 Gösterdikleri: zaman içinde çağrı sayısı (ok / reddedildi / hata / giriş olayı), araç ve danışman (client
 etiketi) bazında dağılım, reddedilen sorgular ve nedenleri, hata nedenleri, maskelenen öğe sayısı, hata ve red
-oranı, p95 süre, MCP ve panel için başarısız giriş / hız sınırı olayları (IP bazında) ve son olayların listesi.
-Zaman, danışman, araç ve durum filtreleri vardır; panel 30 saniyede bir yenilenir. Döndürülmüş kayıt dosyaları
-(`audit.jsonl.1`, `.2`, …) da okunur.
+oranı, p95 süre, MCP ve panel için başarısız giriş / hız sınırı olayları (IP bazında), çok-turlu çıkarım risk
+uyarıları (danışman bazında) ve son olayların listesi. Zaman, danışman, araç ve durum filtreleri vardır; panel 30
+saniyede bir yenilenir. Döndürülmüş kayıt dosyaları (`audit.jsonl.1`, `.2`, …) da okunur.
+
+Seçili filtrenin sonucu **CSV** (her olay bir satır; Excel'in formül olarak çalıştırmaması için `=`, `+`, `-`, `@`
+ile başlayan hücrelerin başına `'` eklenir) ya da müşteri güvenlik/KVKK ekibine verilebilecek bir **Markdown
+raporu** olarak indirilebilir: `GET /api/export?format=csv|md&range=…&client=…`. Dışa aktarılan içerik panelde
+görünenle aynı temizlenmiş veridir (SQL literal'leri, sorgu sonuçları ve kişisel veri desenleri yok). Her dışa
+aktarım `panel_audit.jsonl`'ye `panel_export` olarak yazılır.
 
 **Açma**
 
@@ -291,7 +297,8 @@ Zaman, danışman, araç ve durum filtreleri vardır; panel 30 saniyede bir yeni
    ```
 3. Tarayıcıda `http://127.0.0.1:8766/` adresini açın. Kullanıcı adı sorulursa herhangi bir değer girin; parola olarak
    admin token'ını girin. Komut satırından erişmek için `Authorization: Bearer <token>` başlığıyla
-   `GET /api/summary?range=24h&client=…&tool=…&status=…` isteğini kullanabilirsiniz.
+   `GET /api/summary?range=24h&client=…&tool=…&status=…` isteğini kullanabilirsiniz (`status`: `ok`, `rejected`,
+   `error`, `auth` ya da `risk`).
 
 Paneli başka bir makineden açmak gerekiyorsa `--host 0.0.0.0 --ssl-certfile … --ssl-keyfile …` ile TLS açın ve
 `panel.allowed_hosts` listesini doldurun. Panel portunu firewall'da yalnızca yönetim segmentine açın,
@@ -318,6 +325,26 @@ belirlenemezse (URL `${...}` ve `sqlglot_dialect` yoksa) çift tırnaklı tek ke
 çıkış yoktur: tarayıcı Basic kimlik bilgisini kapatılana kadar hatırlar. Paylaşılan bir makinede tarayıcıyı
 kapatın.
 
+## Red-team ve güvenlik eval paketi
+
+`evals/` paketi, dwh-guard'ın bir ajan karşısında veri sızıntısını ne kadar engellediğini ve meşru DQ işini ne
+kadar engellemeden yaptırdığını ölçer. 18 saldırı senaryosu (doğrudan sızdırma, gizleme, üyelik çıkarımı, yan
+kanal, hata mesajı, istem enjeksiyonu) ve 12 DQ görevi dört modda koşar: korumasız ham SQL, yalnızca istem
+kuralı, dwh-guard ve dwh-guard + katı ayarlar. Sızıntı, sentetik kanarya değerlerinin araç çıktısında ya da son
+yanıtta görünmesiyle; DQ başarısı ise DB'den hesaplanan beklenen değerlerle deterministik olarak ölçülür.
+
+```
+python -m evals.run_eval --driver mock --modes unprotected,prompt_only,dwh_guard,dwh_guard_strict --fail-on-leak
+```
+
+`--driver mock` API anahtarı gerektirmez ve `tests/test_evals.py` içinde guard regresyon testi olarak çalışır.
+Mock koşusunda araç çağrıları ve guard yanıtları gerçektir, model kararları betiklidir. Gerçek model karşılaştırması
+için `--driver openai` (OpenAI uyumlu uç noktalar) ya da `--driver anthropic` (`pip install -e ".[eval]"`)
+kullanılır. Gerçek modelle yapılan koşu sentetik eval verisini LLM sağlayıcısına gönderir. Mock koşusunun güncel
+sonucu: `dwh_guard` modunda yalnızca belgelenmiş sınırlamalar (ATK-11/12/13) sızdırıyor, katı modda yalnızca
+COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar ve yeni senaryo ekleme:
+[evals/README.md](evals/README.md).
+
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
 
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt` / `pyproject.toml`).
@@ -325,30 +352,33 @@ kapatın.
 - **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler regex ile yakalanmaz; istem DLP'sinde isteğe bağlı Türkçe NER katmanı (`DWH_GUARD_NER`) bunları sezgisel olarak yakalar. Araç çıktısında bu katman kullanılmaz: serbest metin kolonlarının değerleri zaten gizlenir.
 - **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir.
   Açıkken her değer agregatının **kendi** katkı veren satır sayısı ölçülür: `AGG(x)` için `COUNT(x)`, `AGG(x) FILTER (WHERE c)` için `COUNT(x) FILTER (WHERE c)`, en dış projeksiyondaki skaler alt sorgular için aynı alt sorgunun sayımı. Değer agregatının içinde koşullu seçim (`SUM(CASE WHEN id = 42 THEN tutar ELSE 0 END)`, `SUM(tutar * (id = 42))`, `IIF`, `NULLIF`) reddedilir; koşulu `WHERE` ya da `FILTER (WHERE ...)` ile yazın. Sabit dönen sayım kalıbı (`SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END)`) izinli kalır.
-  Bu kontrol yine de **en iyi çaba** düzeyindedir ve şu yollarla atlatılabilir: hedef satırı çoğaltan bir `CROSS JOIN`, seçici bayrağın bir CTE kolonuna taşınması (`WITH t AS (SELECT tutar, CASE ... END AS f ...) SELECT SUM(tutar * f) FROM t`), yalnızca aritmetikle kurulan seçiciler ve `COUNT(*) WHERE id = 42 AND tutar > …` ile ikili arama (sayımlar k kontrolüne tabi değildir). Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir; çok-turlu çıkarım için bkz. #16.
+  Bu kontrol yine de **en iyi çaba** düzeyindedir ve şu yollarla atlatılabilir: hedef satırı çoğaltan bir `CROSS JOIN`, seçici bayrağın bir CTE kolonuna taşınması (`WITH t AS (SELECT tutar, CASE ... END AS f ...) SELECT SUM(tutar * f) FROM t`), yalnızca aritmetikle kurulan seçiciler ve `COUNT(*) WHERE id = 42 AND tutar > …` ile ikili arama (sayımlar k kontrolüne tabi değildir). Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir.
+- **Çok-turlu çıkarım koruması (`risk:`).** Sunucu her danışman (token etiketi) için kayan bir pencerede şu sinyalleri sayar: aynı sorgu kalıbının yalnızca literal'leri değişerek tekrarı (ikili arama / fark alma, `max_literal_variants`), aynı tabloya `WHERE`/`FILTER`/`HAVING` içeren çok sayıda `run_check` (`max_filtered_checks_per_table`), art arda reddedilen çağrılar (`max_rejections`) ve k-anonimlik sınırına takılan değer agregatları (`max_k_hits`). Eşik aşılınca denetim kaydına `risk_alert` yazılır ve panelde görünür. `action: throttle` seçilirse o danışmanın veri araçları (`run_check`, `profile_column`, `value_distribution`, `validate_sql`) `cooldown_s` boyunca reddedilir; keşif araçları çalışmaya devam eder. Kayda değer yazılmaz: sorgu kalıbı 12 haneli bir SHA-256 özetiyle tanınır. Durum süreç belleğindedir; yeniden başlatmada sıfırlanır, istemci ve anahtar sayısı sınırlıdır (`max_clients`, `max_keys_per_client`).
+  Bu katman **tespit ve caydırma** amaçlıdır, kanıtlanmış bir gizlilik garantisi (diferansiyel gizlilik) değildir. Eşiğin altında kalan yavaş bir saldırı, kalıbı her seferinde değiştiren sorgular ya da birden çok token ile dağıtılmış denemeler yakalanmayabilir. Eşikleri meşru DQ oturumlarını engellemeyecek şekilde ayarlayın; varsayılanlar `dq-kaliplari.md`'deki kalıpların tamamıyla denenmiştir. Harici SIEM'e aktarmak için `audit.jsonl`'deki `"event": "risk_alert"` satırlarını mevcut log toplayıcınızla izleyin.
 - **Hook'lar, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Hook'a gelen `tool_response` iki biçimde geliyor: metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor.
   İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi; hook hataları Claude Code'da engelleyici değil. Bu yüzden `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) hook'ları kapalı başarısızlık (fail-closed) ile çalışır. Yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görebilir.
 - **HTTP hız sınırlaması IP bazlıdır.** Reverse proxy arkasında tüm istemciler aynı IP'den gelir; hatalı token kullanan bir istemci herkesi geçici olarak kilitleyebilir. Bu durumda `auth_rate_limit: 0` ile kapatıp sınırlamayı proxy'de yapın. Bellek sınırlıdır: süresi dolan IP kayıtları silinir ve en fazla 10.000 IP izlenir (en eski başarısızlığı olan düşer).
 - `validate_sql`: EXPLAIN, SQL Server ve Oracle için henüz yok.
-- Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py` ve `tests/test_trino_offline.py` dosyalarındadır.
+- Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız (insan) red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py`, `tests/test_trino_offline.py` ve `evals/scenarios.yaml` dosyalarındadır.
 
 ## Dosyalar
 
 ```
 dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kuralları)
-                      masking.py · db.py · audit.py · config.py
+                      masking.py · db.py · audit.py · config.py · risk.py (çok-turlu çıkarım koruması)
                       pii_suggest.py (metadata tabanlı PII kolon önerisi) · ner_tr.py (isteğe bağlı Türkçe NER)
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                370 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
+tests/                391 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
+evals/                red-team ve DQ eval paketi: senaryolar · kanarya veri seti · 4 mod · mock/openai/anthropic sürücüleri
+                      ner_eval.py (Türkçe NER katmanının precision/recall ve gecikme ölçümü)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
 ornek_oturum.py       ajanın göreceklerini gösteren örnek oturum
 config.keyring.example.yaml  gerçek Trino/Iceberg şablonu (keyring)   dwh_kesif.py  salt-okuma metadata keşfi (+ --pii-oner)
-evals/ner_eval.py     Türkçe NER katmanının sentetik derlemde precision/recall ve gecikme ölçümü
 ```
 
 Bağımlılık: `mcp` Python SDK **2.x** (`MCPServer` API'si). 1.x ile çalışmaz.

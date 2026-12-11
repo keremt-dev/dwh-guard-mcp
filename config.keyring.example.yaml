@@ -49,6 +49,16 @@ limits:
   max_distinct_for_distribution: 200
   max_top_n: 50
 
+risk:                                 # çok-turlu çıkarım koruması (danışman başına kayan pencere)
+  enabled: true
+  action: warn                        # warn: yalnızca risk_alert yaz | throttle: + veri araçlarını geçici durdur
+  window_s: 600
+  max_rejections: 10                  # pencerede reddedilen çağrı
+  max_literal_variants: 15            # aynı sorgu kalıbı, farklı literal'ler (ikili arama)
+  max_filtered_checks_per_table: 40   # aynı tabloya WHERE/FILTER içeren run_check
+  max_k_hits: 3                       # run_check_min_rows (k-anonimlik) reddi
+  cooldown_s: 300                     # throttle süresi
+
 audit:
   path: logs/audit-dwh.jsonl
   include_results: true

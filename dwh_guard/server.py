@@ -28,6 +28,7 @@ from .config import Config
 from .db import Database, sanitize_error, to_jsonable, type_family
 from .guard import GuardViolation, SqlGuard
 from .masking import mask_value
+from .risk import THROTTLE_REASON, RiskMonitor
 
 INSTRUCTIONS = """\
 Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi ASLA dönmez.
@@ -43,6 +44,9 @@ Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi A
   * PII desenine uyan alias adları (ör. tckn_sayisi) kullanmayın; PII sanılıp reddedilir.
   * Sonuçta DB'den gelen serbest metin gizlenir; SQL'de sizin yazdığınız literal'ler ('OK'/'HATA') döner.
 - validate_sql: ETL/DML SQL'ini ÇALIŞTIRMADAN derler (EXPLAIN) ve run_check uyumluluğunu söyler.
+- Aynı sorguyu yalnızca değerleri değiştirerek tekrarlamak (ikili arama), art arda reddedilen sorgular ve
+  k-anonimlik sınırını yoklamak risk uyarısı olarak denetim kaydına yazılır; veri araçları geçici olarak
+  kapatılabilir.
 Reddedilen sorgularda 'neden' alanını okuyup sorguyu yeniden yazın.
 """
 
@@ -75,7 +79,8 @@ def suppress_free_text(v: Any, literals: set[str]) -> Any:
     return v
 
 
-def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None) -> MCPServer:
+def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
+                 risk: RiskMonitor | None = None) -> MCPServer:
     db = db or Database(
         cfg.db_url, cfg.session_init_sql, cfg.connect_args,
         pool_size=cfg.pool_size, max_overflow=cfg.max_overflow, pool_timeout=cfg.pool_timeout,
@@ -84,6 +89,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         cfg.audit_log, cfg.audit_include_results,
         max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count,
     )
+    risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
     guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
                      cfg.allowed_catalogs)
     server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
@@ -102,6 +108,17 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
 
     # ---------- ortak yardımcılar ----------
     def call(tool: str, args: dict, fn: Callable[[], dict], sql_for_errors: str = "") -> dict:
+        left = risk.throttle_remaining(tool)
+        if left:
+            # Çok-turlu çıkarım şüphesi (risk.action: throttle): veri araçları geçici olarak kapalı.
+            # Durdurulan çağrı çalıştırılmaz ve yeni risk sayımı üretmez.
+            result = {"durum": "REDDEDILDI",
+                      "neden": f"{THROTTLE_REASON}: art arda daraltıcı / yoklayıcı sorgular tespit edildi; "
+                               f"veri araçları {left} sn sonra yeniden açılacak. Tekil kayıt aramak yerine "
+                               "toplu kontrollerle devam edin."}
+            audit.write("tool_call", tool=tool, args=args, status="rejected", reason=result["neden"],
+                        masked_items=0, duration_ms=0.0, throttled=True, result=result)
+            return result
         with Timer() as t:
             try:
                 result = fn()
@@ -120,6 +137,10 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         result, masked = mask_value(result)
         audit.write("tool_call", tool=tool, args=args, status=status, reason=reason,
                     masked_items=masked, duration_ms=t.ms, result=result)
+        try:
+            risk.observe(tool, status, reason, args.get("sql") if tool == "run_check" else None)
+        except Exception as e:  # tespit katmanındaki bir hata aracı bozmasın; kayda düşsün
+            audit.write("risk_error", tool=tool, error=type(e).__name__)
         return result
 
     def resolve_schema(schema: str | None) -> str | None:
