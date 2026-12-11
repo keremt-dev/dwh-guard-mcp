@@ -171,7 +171,8 @@ Doldurulmuş `config.<musteri>.yaml` dosyaları `.gitignore` ile depoya girmez.
    $env:PYTHONWARNINGS="ignore"; .\.venv\Scripts\python.exe dwh_kesif.py --config config.musteri.yaml
    ```
    `--tablo <ad>` tek tablonun kolonlarını, `--profil <ad> [--kolon <k>]` profil sorgusunu
-   (COUNT/uzunluk) **açıkça istendiğinde** çalıştırır.
+   (COUNT/uzunluk) **açıkça istendiğinde** çalıştırır. `--pii-oner` regex'in kaçırdığı şüpheli
+   kolonlar için gerekçeli bir `pii.columns` taslağı üretir (bkz. [PII kolon önerisi](#pii-kolon-önerisi-ve-türkçe-ner-isteğe-bağlı)).
 
 `verify: false` yalnızca kümede kendinden imzalı sertifika varsa kullanılmalı; mümkünse kurum CA
 dosyasını `verify: C:\path\ca.pem` olarak verin.
@@ -184,7 +185,61 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 - Genel desenlerin kaçırdığı tanımlayıcılar: `sicil`, `pnr`, `mifare_kodu`, `kart_uid`, `plaka`.
   KVKK md.6 özel nitelikli veriler (`engellilik`, `sendika`, `kan_grubu` …) ayrı desende.
 - Kurumsal e-posta/adres kolonları da işaretlenir; bu bilinçli olarak tutucu bir seçimdir. Adından
-  anlaşılmayan kolonlar (ör. kişi adı tutan `yaratan_kullanici`) `pii.columns` listesine elle eklenir.
+  anlaşılmayan kolonlar (ör. kişi adı tutan `yaratan_kullanici`) `pii.columns` listesine elle eklenir;
+  `dwh_kesif.py --pii-oner` bu liste için gerekçeli bir taslak çıkarır.
+
+## PII kolon önerisi ve Türkçe NER (isteğe bağlı)
+
+**Şema keşfi: `dwh_kesif.py --pii-oner`.** Regex desenlerinin kaçırdığı kısaltmalı ya da belirsiz
+kolon adlarını (`k_nm`, `kimlik`, `m_irtibat`, `usr_desc`, `dgm_trh`, `kan_grubu` …) skorlar ve
+`config.yaml`'a yapıştırılabilir bir taslak üretir:
+
+```powershell
+.\.venv\Scripts\python.exe dwh_kesif.py --config config.musteri.yaml --pii-oner --pii-oner-profil
+```
+```yaml
+pii:
+  columns:
+    - main.mst_kayit.kimlik     # yuksek · kimlik · 'kimlik' kökü ...; sabit 11 karakter uzunluk (TCKN biçimine uygun), %100 tekil değer
+    - main.mst_kayit.m_irtibat  # yuksek · iletisim · 'irtibat' kökü iletişim bilgisi çağrıştırıyor; kişi bağlamı: mst
+    - main.mst_kayit.k_nm       # orta · ad_soyad · 'nm' kısaltması kişi adı olabilir; kişi bağlamı: mst
+    - main.mst_kayit.usr_desc   # orta · serbest_metin · 'desc' adı serbest metin (PII içerebilir) çağrıştırıyor
+```
+
+- Girdi yalnızca metadata'dır: şema/tablo/kolon adı, tip ve regex sonucu. `--pii-oner-profil` ile metin
+  kolonları için `profile_column` toplu uzunluk/tekillik sayımları da kullanılır (kolon başına bir COUNT
+  sorgusu, ham satır ya da örnek değer yok).
+- Sezgisel sınıflandırıcı (`dwh_guard/pii_suggest.py`) bağımlılıksızdır: Türkçe/İngilizce kökler ve
+  kısaltmalar, tablo bağlamı (müşteri/personel/hasta …), kişi dışı bağlam (`urun_ad`, `sube_adi` önerilmez),
+  tip ve uzunluk profili. `--pii-oner-esik dusuk|orta|yuksek` (varsayılan `orta`).
+- `--pii-oner-llm` ile OpenAI uyumlu **yerel/kurumsal** bir model (Ollama, vLLM, LM Studio …) ek skor verir:
+  `DWH_GUARD_LLM_BASE_URL`, `DWH_GUARD_LLM_MODEL`, isteğe bağlı `DWH_GUARD_LLM_API_KEY`. Modele yalnızca kolon
+  adı, tip ve uzunluk oranları gider; uydurulmuş kolon adları yok sayılır. Model erişilemezse sezgisel sonuç
+  yine üretilir ve hata çıktıda yazılır. Kolon ve tablo adları da müşteri bilgisidir: bulut uç noktası kullanmayın.
+- Öneridir, karar değildir: danışman gözden geçirip `pii.columns` listesine ekler.
+
+**İstem DLP'si: Türkçe NER katmanı.** `check_user_prompt.py` varsayılan olarak yalnızca biçimli PII'yi
+(regex) engeller. `DWH_GUARD_NER=tr` ortam değişkeni ve hook klasörüne kopyalanan `dwh_guard/ner_tr.py` ile
+serbest metindeki ad-soyad, açık adres ve kişiyle birlikte geçen KVKK md.6 ifadeleri de engellenir:
+
+- `tr`: bağımlılıksız sezgisel tanıyıcı (ad sözlüğü, büyük harf, "Sayın/Hanım/Bey", "adı:", `-oğlu`, adres
+  bileşenleri). Hata mesajında değer yer almaz, yalnızca tür ve sayı (`ad-soyad (PERSON) ×1`).
+- `gliner`: `pip install "dwh-guard-mcp[ner]"` ile yerel GLiNER modeli; sezgisel sonuçlarla birleştirilir.
+  Model yerelde önceden indirilmiş olmalıdır (`DWH_GUARD_NER_MODEL`; varsayılan çevrimdışı yükleme).
+- NER istenip yüklenemezse istem engellenir (fail-closed). Değişken tanımlı değilse davranış değişmez.
+  `DWH_GUARD_NER_BUDGET_MS` (varsayılan 300) aşılırsa gecikme uyarısı yazılır.
+
+Sentetik derlemde ölçüm (`python -m evals.ner_eval`; adlar uydurma, derlem bu repoda yazıldığı için
+sonuçlar iyimser bir üst sınırdır):
+
+| Katman | Engelleme precision | Engelleme recall | p95 gecikme |
+|---|---|---|---|
+| regex DLP (`masking.py`) | 1.00 | 0.00 | <0,1 ms |
+| Türkçe NER (`tr`) | 1.00 | 0.94 | <0,5 ms |
+
+Ad sözlükte olan kişilerde recall 1.00, sözlük dışı adlarda 0.78: ipucu olmayan sözlük dışı adlar
+("Doruk Ertuğrul dün başvurdu") kaçırılır. GLiNER bu boşluğu kapatmak için vardır; ölçümü model
+kurulu ortamda `ner_eval` ile tekrarlanmalıdır.
 
 ## Müşteri ortamına kurulum (kontrol listesi)
 
@@ -201,7 +256,7 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 2. Müşteri işine ayrılmış makinede ya da VM'de `claude-config/managed-settings.example.json` dosyasını `C:\Program Files\ClaudeCode\managed-settings.json` olarak dağıtın (Intune/GPO).
    - `allowManagedMcpServersOnly` makinedeki **diğer tüm MCP sunucularını** kapatır. Bu yüzden bu ayar, müşteri işine ayrılmış bir makine ya da VM için uygundur.
    - Alternatif: Team planında Owner rolü, aynı ayarları claude.ai'den "server-managed settings" olarak verebilir. Ancak bir LLM gateway (`ANTHROPIC_BASE_URL`) kullanılıyorsa bu ayarlar uygulanmaz; o durumda dosya yöntemini kullanın.
-3. Hook'ları kurun: `claude-config/hooks/redact_mcp_output.py`, `claude-config/hooks/check_user_prompt.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`). Üretim ortamında `DWH_HOOK_DEBUG` ortam değişkenini **kapalı** tutun.
+3. Hook'ları kurun: `claude-config/hooks/redact_mcp_output.py`, `claude-config/hooks/check_user_prompt.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`). Türkçe NER katmanı için `dwh_guard/ner_tr.py` dosyasını da kopyalayıp `DWH_GUARD_NER=tr` tanımlayın. Üretim ortamında `DWH_HOOK_DEBUG` ortam değişkenini **kapalı** tutun.
    Ajan için iş akışı rehberini (skill) de kurun: `claude-config/skills/dwh-guard` klasörünü
    `%USERPROFILE%\.claude\skills\dwh-guard` (tüm projeler) ya da müşteri projesinin `.claude\skills\dwh-guard`
    klasörüne kopyalayın. Skill veri kalitesi SQL kalıplarını ve danışmana SQL verirken uyulacak kuralları
@@ -293,8 +348,8 @@ COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar 
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
 
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme, PostgreSQL ve SQL Server henüz test edilmedi (sürücüler: `requirements.txt` / `pyproject.toml`).
-- **PII tespiti kolon adına dayanır.** Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir.
-- **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler yakalanmaz; yerel NER katmanı #15'te izleniyor.
+- **PII tespiti kolon adına dayanır.** Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir. `dwh_kesif.py --pii-oner` listeyi hazırlamaya yardım eder; yine de ada ve tipe bakan bir tahmindir, kolonun içeriğini görmez.
+- **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler regex ile yakalanmaz; istem DLP'sinde isteğe bağlı Türkçe NER katmanı (`DWH_GUARD_NER`) bunları sezgisel olarak yakalar. Araç çıktısında bu katman kullanılmaz: serbest metin kolonlarının değerleri zaten gizlenir.
 - **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir.
   Açıkken her değer agregatının **kendi** katkı veren satır sayısı ölçülür: `AGG(x)` için `COUNT(x)`, `AGG(x) FILTER (WHERE c)` için `COUNT(x) FILTER (WHERE c)`, en dış projeksiyondaki skaler alt sorgular için aynı alt sorgunun sayımı. Değer agregatının içinde koşullu seçim (`SUM(CASE WHEN id = 42 THEN tutar ELSE 0 END)`, `SUM(tutar * (id = 42))`, `IIF`, `NULLIF`) reddedilir; koşulu `WHERE` ya da `FILTER (WHERE ...)` ile yazın. Sabit dönen sayım kalıbı (`SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END)`) izinli kalır.
   Bu kontrol yine de **en iyi çaba** düzeyindedir ve şu yollarla atlatılabilir: hedef satırı çoğaltan bir `CROSS JOIN`, seçici bayrağın bir CTE kolonuna taşınması (`WITH t AS (SELECT tutar, CASE ... END AS f ...) SELECT SUM(tutar * f) FROM t`), yalnızca aritmetikle kurulan seçiciler ve `COUNT(*) WHERE id = 42 AND tutar > …` ile ikili arama (sayımlar k kontrolüne tabi değildir). Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir.
@@ -311,16 +366,19 @@ COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar 
 ```
 dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kuralları)
                       masking.py · db.py · audit.py · config.py · risk.py (çok-turlu çıkarım koruması)
+                      pii_suggest.py (metadata tabanlı PII kolon önerisi) · ner_tr.py (isteğe bağlı Türkçe NER)
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                368 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
+tests/                391 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
+                      PII önerisi, NER,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
 evals/                red-team ve DQ eval paketi: senaryolar · kanarya veri seti · 4 mod · mock/openai/anthropic sürücüleri
+                      ner_eval.py (Türkçe NER katmanının precision/recall ve gecikme ölçümü)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
 ornek_oturum.py       ajanın göreceklerini gösteren örnek oturum
-config.keyring.example.yaml  gerçek Trino/Iceberg şablonu (keyring)   dwh_kesif.py  salt-okuma metadata keşfi
+config.keyring.example.yaml  gerçek Trino/Iceberg şablonu (keyring)   dwh_kesif.py  salt-okuma metadata keşfi (+ --pii-oner)
 ```
 
 Bağımlılık: `mcp` Python SDK **2.x** (`MCPServer` API'si). 1.x ile çalışmaz.
