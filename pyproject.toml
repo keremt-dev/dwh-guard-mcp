@@ -21,8 +21,8 @@ postgres = ["psycopg[binary]>=3"]
 trino = ["trino[sqlalchemy]"]
 mssql = ["pyodbc"]
 oracle = ["oracledb"]
-vault = ["cryptography>=42"]                # dwh-guard-redact (#17): şifreli kasa
 keyring = ["keyring>=25"]
+vault = ["cryptography>=42"]                # dwh-guard-redact (#17): şifreli kasa
 dev = ["pytest>=8", "httpx2"]
 
 [project.scripts]
