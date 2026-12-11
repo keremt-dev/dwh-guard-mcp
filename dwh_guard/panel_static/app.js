@@ -15,6 +15,13 @@ const EVENT_LABEL = {
   panel_auth_failed: "Panel: başarısız giriş",
   panel_auth_rate_limited: "Panel: hız sınırı",
 };
+const SIGNAL_LABEL = {
+  rejections: "art arda red",
+  literal_variants: "aynı kalıp, farklı değerler",
+  filtered_checks: "tabloya çok filtreli kontrol",
+  k_anonymity_hits: "k-anonimlik sınırı",
+};
+const ACTION_LABEL = { warn: "uyarı", throttle: "durdurma" };
 const SVGNS = "http://www.w3.org/2000/svg";
 const nf = new Intl.NumberFormat("tr-TR");
 const pf = new Intl.NumberFormat("tr-TR", { style: "percent", maximumFractionDigits: 1 });
@@ -103,6 +110,7 @@ function renderTiles(o) {
     t("Başarısız giriş", nf.format(o.giris_hatasi), "MCP + panel"),
     t("Hız sınırı", nf.format(o.hiz_siniri), "429 yanıtı"),
     t("Süre p95", o.sure_p95_ms == null ? "—" : nf.format(Math.round(o.sure_p95_ms)) + " ms", "araç çağrısı"),
+    t("Risk uyarısı", nf.format(o.risk_uyarisi), nf.format(o.durdurulan) + " çağrı durduruldu"),
   );
 }
 
@@ -199,6 +207,21 @@ function renderReasons(target, rows, emptyText) {
     : empty(emptyText));
 }
 
+function renderRisk(summary, alerts) {
+  $("risk-summary").replaceChildren(summary.length
+    ? table(["Danışman", "Uyarı", ...Object.values(SIGNAL_LABEL), "Durdurulan"],
+      summary.map((r) => [r.client, nf.format(r.toplam), ...Object.keys(SIGNAL_LABEL).map((k) => nf.format(r[k] || 0)),
+        nf.format(r.durdurulan)]),
+      [false, true, true, true, true, true, true])
+    : empty("Bu aralıkta risk uyarısı yok."));
+  $("risk-alerts").replaceChildren(alerts.length
+    ? table(["Zaman", "Danışman", "Sinyal", "Adet / eşik", "Aksiyon", "Tablolar"],
+      alerts.slice(0, 50).map((a) => [fmtTime(a.ts), a.client, SIGNAL_LABEL[a.signal] || a.signal,
+        `${a.count ?? "?"} / ${a.threshold ?? "?"}`, ACTION_LABEL[a.action] || a.action, (a.tables || []).join(" ")]),
+      [false, false, false, true, false, false])
+    : empty("Bu aralıkta risk uyarısı yok."));
+}
+
 function renderAuth(rows) {
   $("auth").replaceChildren(rows.length
     ? table(["Olay", "IP", "Adet"], rows.map((r) => [EVENT_LABEL[r.olay] || r.olay, r.ip, nf.format(r.adet)]), [false, false, true])
@@ -208,6 +231,12 @@ function renderAuth(rows) {
 function renderRecent(rows) {
   if (!rows.length) return $("recent").replaceChildren(empty());
   const body = rows.map((e) => {
+    if (e.event === "risk_alert") {
+      return [fmtTime(e.ts), e.client, el("span", { class: "badge" }, el("span", { class: "sw risk" }), "risk"),
+        el("div", {}, el("strong", { text: SIGNAL_LABEL[e.signal] || e.signal }),
+          el("div", { class: "args", text: `${e.count ?? "?"} / ${e.threshold ?? "?"} · ${ACTION_LABEL[e.action] || e.action}`
+            + ((e.tables || []).length ? " · " + e.tables.join(" ") : "") })), "", ""];
+    }
     if (e.event !== "tool_call") {
       return [fmtTime(e.ts), EVENT_LABEL[e.event] || e.event, el("span", { class: "badge" }, el("span", { class: "sw auth" }), "giriş"),
         `${e.remote || "?"} → ${e.path || ""}`, "", ""];
@@ -215,6 +244,7 @@ function renderRecent(rows) {
     const detail = el("div");
     const args = Object.entries(e.args || {}).filter(([k, v]) => k !== "sql" && v !== "");
     if (args.length) detail.append(el("div", { class: "args", text: args.map(([k, v]) => `${k}=${v}`).join("  ") }));
+    if (e.throttled) detail.append(el("div", { class: "args", text: "risk koruması nedeniyle çalıştırılmadı" }));
     if (e.reason) detail.append(el("div", { class: "reason", text: e.reason }));
     if (e.args && e.args.sql) {
       const d = el("details", {}, el("summary", { text: "SQL (literal'ler gizli)" }), el("pre", { class: "sql", text: e.args.sql }));
@@ -247,7 +277,12 @@ async function load() {
     renderBreakdown("by-client", d.clientlar, "Danışman");
     renderReasons("reasons", d.red_nedenleri, "Bu filtrede reddedilen sorgu yok.");
     renderReasons("errors", d.hata_nedenleri, "Bu filtrede hata yok.");
+    renderRisk(d.risk_ozet, d.risk_uyarilari);
     renderAuth(d.giris_olaylari);
+    const qs = params().toString();
+    // location.origin: adres çubuğunda kullanıcı:parola olsa da bağlantıya kopyalanmasın
+    $("export-csv").href = location.origin + "/api/export?format=csv&" + qs;
+    $("export-md").href = location.origin + "/api/export?format=md&" + qs;
     renderRecent(d.son_olaylar);
     const files = d.kaynak.dosyalar.map((f) => `${f.dosya} (${nf.format(f.olay)})`).join(", ") || "kayıt dosyası yok";
     const meta = [

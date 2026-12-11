@@ -38,10 +38,15 @@
       <option value="rejected">reddedildi</option>
       <option value="error">hata</option>
       <option value="auth">yalnızca giriş olayları</option>
+      <option value="risk">yalnızca risk uyarıları</option>
     </select>
   </label>
   <label class="check"><input type="checkbox" name="auto" checked> 30 sn'de bir yenile</label>
   <button type="submit">Uygula</button>
+  <span class="exports">Dışa aktar (bu filtre):
+    <a id="export-csv" href="/api/export?format=csv" download>CSV</a>
+    <a id="export-md" href="/api/export?format=md" download>Markdown raporu</a>
+  </span>
 </form>
 
 <p class="errmsg" id="error" hidden></p>
@@ -64,6 +69,15 @@
   <section class="card"><h2>Reddedilen sorgular — nedenler</h2><div id="reasons"></div></section>
   <section class="card"><h2>Hatalar — nedenler</h2><div id="errors"></div></section>
 </div>
+
+<section class="card">
+  <h2>Risk uyarıları — çok-turlu çıkarım</h2>
+  <p class="note">Aynı sorgu kalıbının yalnızca değerleri değişerek tekrarı (ikili arama), bir tabloya çok sayıda filtreli kontrol, art arda red ve k-anonimlik sınırının yoklanması. Kayıtta değer yok; kalıp yalnızca özetle gösterilir.</p>
+  <h3>Danışman bazında</h3>
+  <div class="scroll" id="risk-summary"></div>
+  <h3 class="gap">Son uyarılar</h3>
+  <div class="scroll" id="risk-alerts"></div>
+</section>
 
 <section class="card"><h2>Başarısız giriş / hız sınırı</h2><div id="auth"></div></section>
 

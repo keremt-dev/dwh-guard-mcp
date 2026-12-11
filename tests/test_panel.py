@@ -318,3 +318,71 @@ def test_extreme_time_range(panel, q):
     r = _request(app, "GET", "/api/summary?" + q, _basic(ADMIN))
     assert r.status_code == 200
     assert len(r.json()["zaman_serisi"]) <= 500
+
+
+# ---------------------------------------------------------------- Issue #16: risk görünümü ve dışa aktarım
+def _risk_panel(cfg, tmp_path):
+    """Sunucu gerçek bir risk_alert üretir (ikili arama kalıbı); yanına kötü niyetli kayıtlar eklenir."""
+    from dwh_guard.risk import RiskConfig
+    cfg.risk = RiskConfig(max_literal_variants=3)
+    _run_tools(cfg, [("run_check", {"sql": f"SELECT COUNT(*) AS n FROM musteri WHERE musteri_id = 7 "
+                                           f"AND kayit_tarihi > '2020-0{m}-01'",
+                                    "purpose": "=HYPERLINK(\"http://kotu.example\")"}) for m in (1, 2, 3, 4)])
+    now = datetime.now(timezone.utc)
+    with open(cfg.audit_log, "a", encoding="utf-8") as f:
+        f.write(_rec(now, event="risk_alert", client="danisman-x", signal="<script>", count="9e9",
+                     threshold=3, window_s=600, action="sil", key=f"{TCKN}' OR 1=1",
+                     tables=[EMAIL, "main.musteri", 5], sql=f"WHERE tckn = '{TCKN}'") + "\n")
+        f.write(_rec(now, event="tool_call", client="danisman-x", tool="run_check", status="rejected",
+                     reason="Risk koruması: veri araçları 120 sn sonra yeniden açılacak.", throttled=True,
+                     args={"sql": "SELECT COUNT(*) FROM musteri"}, masked_items=0, duration_ms=0.0) + "\n")
+    pcfg = PanelConfig.load(_write_panel_cfg(tmp_path, cfg.audit_log))
+    return pcfg, build_panel_app(pcfg)
+
+
+def test_risk_alerts_listed_and_sanitized(cfg, tmp_path):
+    _, app = _risk_panel(cfg, tmp_path)
+    r = _request(app, "GET", "/api/summary?range=all", _basic(ADMIN))
+    d = r.json()
+    assert TCKN not in r.text and EMAIL not in r.text and "<script>" not in r.text
+    alerts = d["risk_uyarilari"]
+    assert d["ozet"]["risk_uyarisi"] == len(alerts) == 2
+    real = next(a for a in alerts if a["client"] == "yerel")
+    assert real["signal"] == "literal_variants" and real["action"] == "warn" and real["count"] == 3
+    assert real["tables"] == ["main.musteri"] and len(real["key"]) == 12
+    bad = next(a for a in alerts if a["client"] == "danisman-x")
+    assert bad["signal"] == "?" and bad["action"] == "?" and bad["key"] == "" and bad["count"] is None
+    assert bad["tables"] == ["main.musteri"] and "sql" not in bad
+    by = {x["client"]: x for x in d["risk_ozet"]}
+    assert by["yerel"]["literal_variants"] == 1 and by["danisman-x"]["durdurulan"] == 1
+    # risk filtresi: yalnızca risk olayları
+    only = _request(app, "GET", "/api/summary?range=all&status=risk", _basic(ADMIN)).json()
+    assert only["son_olaylar"] and all(e["event"] == "risk_alert" for e in only["son_olaylar"])
+
+
+def test_export_csv_and_markdown(cfg, tmp_path):
+    pcfg, app = _risk_panel(cfg, tmp_path)
+    assert _request(app, "GET", "/api/export?format=csv").status_code == 401
+    assert _request(app, "GET", "/api/export?format=xls", headers=_basic(ADMIN)).status_code == 400
+
+    r = _request(app, "GET", "/api/export?format=csv&range=all", _basic(ADMIN))
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    assert "attachment" in r.headers["content-disposition"] and ".csv" in r.headers["content-disposition"]
+    import csv
+    import io
+    assert r.text.startswith("\ufeff")                  # Excel Türkçe karakterleri doğru açsın
+    rows = list(csv.DictReader(io.StringIO(r.text.lstrip("\ufeff"))))
+    assert {"zaman", "olay", "danisman", "arac", "durum", "sinyal", "neden", "sql"} <= set(rows[0])
+    assert any(x["olay"] == "risk_alert" and x["sinyal"] == "literal_variants" for x in rows)
+    assert TCKN not in r.text and EMAIL not in r.text and "2020-01-01" not in r.text
+    purposes = [x["amac"] for x in rows if x["amac"]]
+    assert purposes and all(p.startswith("'=") for p in purposes)    # CSV formül enjeksiyonu engellenir
+
+    md = _request(app, "GET", "/api/export?format=md&range=all", _basic(ADMIN))
+    assert md.status_code == 200 and md.headers["content-type"].startswith("text/markdown")
+    text = md.text
+    assert text.startswith("# dwh-guard denetim raporu") and "## Risk uyarıları" in text
+    assert "literal_variants" in text and TCKN not in text and EMAIL not in text
+    assert "<script>" not in text
+    panel_log = [json.loads(x) for x in open(pcfg.panel_audit_path, encoding="utf-8")]
+    assert [x["format"] for x in panel_log if x["event"] == "panel_export"] == ["csv", "md"]

@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import csv
+import io
 import hmac
 import ipaddress
 import json
@@ -36,6 +38,7 @@ import yaml
 from .audit import AuditLog
 from .config import _DIALECTS, _expand
 from .masking import mask_text
+from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
 from .server import BearerAuth
 
 STATIC_DIR = Path(__file__).resolve().parent / "panel_static"
@@ -198,6 +201,8 @@ _SQUOTED = re.compile(r"'[^'\n]*'")
 _DQUOTED = re.compile(r'"[^"\n]*"|`[^`\n]*`')
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_.$]{0,127}$")
 _LONG_DIGITS = re.compile(r"\d{4,}")
+_RISK_KEY = re.compile(r"[0-9a-f]{12}")
+_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_$]{0,63}){0,2}")
 
 
 def redact_text(text: Any, literals: set[str] | frozenset[str] = frozenset()) -> tuple[str, int]:
@@ -251,6 +256,7 @@ def sanitize_event(rec: dict, dialect: str | None = None) -> dict | None:
         out["tool"] = re.sub(r"[^A-Za-z0-9_]", "", str(rec.get("tool") or "?"))[:64] or "?"
         out["status"] = status
         out["masked_items"] = _num(rec.get("masked_items"), int) or 0
+        out["throttled"] = rec.get("throttled") is True
         out["duration_ms"] = _num(rec.get("duration_ms"))
         args_in = rec.get("args") if isinstance(rec.get("args"), dict) else {}
         literals: set[str] = set()
@@ -271,6 +277,20 @@ def sanitize_event(rec: dict, dialect: str | None = None) -> dict | None:
             else:
                 args[key], _ = redact_text(str(v)[:2000], literals)
         out["args"] = args
+    elif event == "risk_alert":
+        # Beyaz liste: yalnızca bilinen sinyal/aksiyon, sınırlı tamsayılar, 12 haneli özet ve
+        # düz tanımlayıcı biçimli tablo adları. Başka her alan (ör. sql) atılır.
+        out["tool"] = re.sub(r"[^A-Za-z0-9_]", "", str(rec.get("tool") or ""))[:64]
+        out["signal"] = rec.get("signal") if rec.get("signal") in RISK_SIGNALS else "?"
+        out["action"] = rec.get("action") if rec.get("action") in RISK_ACTIONS else "?"
+        for k in ("count", "threshold", "window_s", "cooldown_s"):
+            v = rec.get(k)
+            out[k] = v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None
+        key = rec.get("key")
+        out["key"] = key if isinstance(key, str) and _RISK_KEY.fullmatch(key) else ""
+        tables = rec.get("tables") if isinstance(rec.get("tables"), list) else []
+        out["tables"] = [t for t in tables[:10]
+                         if isinstance(t, str) and _TABLE_NAME.fullmatch(t) and mask_text(t)[1] == 0]
     elif event in AUTH_EVENTS:
         remote = str(rec.get("remote") or "?")[:64]
         try:
@@ -383,9 +403,12 @@ def _bucket_seconds(span_s: float) -> int:
     return 7 * 86400
 
 
-def summarize(events: list[dict], *, range_: str = "24h", since: str | None = None,
-              until: str | None = None, client: str | None = None, tool: str | None = None,
-              status: str | None = None, limit: int = 200, now: datetime | None = None) -> dict:
+def select_events(events: list[dict], *, range_: str = "24h", since: str | None = None,
+                  until: str | None = None, client: str | None = None, tool: str | None = None,
+                  status: str | None = None, now: datetime | None = None
+                  ) -> tuple[datetime | None, datetime | None, list[dict], list[dict]]:
+    """Zaman aralığı ve filtreler: (başlangıç, bitiş, aralıktaki olaylar, filtreye uyanlar).
+    `status`: ok / rejected / error, `auth` (yalnızca giriş olayları) ya da `risk` (yalnızca risk uyarıları)."""
     now = now or datetime.now(timezone.utc)
     t_from = _parse_ts(since) if since else None
     t_to = _parse_ts(until) if until else None
@@ -393,24 +416,38 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
         t_from = now - _RANGES[range_]
     lo = t_from.timestamp() if t_from else float("-inf")
     hi = t_to.timestamp() if t_to else float("inf")
-
     in_range = [e for e in events if lo <= e["_t"] <= hi]
-    clients = sorted({e["client"] for e in in_range if e["event"] == "tool_call"})
-    tools = sorted({e["tool"] for e in in_range if e["event"] == "tool_call"})
 
     def match(e: dict) -> bool:
         if client and e.get("client") != client:
             return False
         if e["event"] == "tool_call":
             return (not tool or e["tool"] == tool) and (not status or e["status"] == status)
+        if e["event"] == "risk_alert":
+            return (not tool or e.get("tool") == tool) and status in (None, "", "risk")
         if e["event"] in AUTH_EVENTS:
             # kimlik olaylarında araç yok; araç ya da durum filtresi seçiliyse dışarıda kalır
             return not tool and status in (None, "", "auth")
         return False
 
-    sel = [e for e in in_range if match(e)]
+    return t_from, t_to, in_range, [e for e in in_range if match(e)]
+
+
+def _public(e: dict) -> dict:
+    return {k: v for k, v in e.items() if not k.startswith("_")}
+
+
+def summarize(events: list[dict], *, range_: str = "24h", since: str | None = None,
+              until: str | None = None, client: str | None = None, tool: str | None = None,
+              status: str | None = None, limit: int = 200, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    t_from, t_to, in_range, sel = select_events(events, range_=range_, since=since, until=until,
+                                                client=client, tool=tool, status=status, now=now)
+    clients = sorted({e["client"] for e in in_range if e["event"] in ("tool_call", "risk_alert")})
+    tools = sorted({e["tool"] for e in in_range if e["event"] == "tool_call"})
     calls = [e for e in sel if e["event"] == "tool_call"]
     auths = [e for e in sel if e["event"] in AUTH_EVENTS]
+    risks = [e for e in sel if e["event"] == "risk_alert"]
 
     st = Counter(e["status"] for e in calls)
     n = len(calls)
@@ -455,10 +492,21 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
     errors = Counter((e["tool"], e["reason"]) for e in calls if e["status"] == "error")
     by_remote: dict[tuple[str, str], int] = Counter((e["event"], e["remote"]) for e in auths)
 
-    recent = []
-    for e in reversed(sel[-max(1, limit):]):
-        r = {k: v for k, v in e.items() if not k.startswith("_")}
-        recent.append(r)
+    recent = [_public(e) for e in reversed(sel[-max(1, limit):])]
+
+    # Risk: danışman bazında sinyal sayıları ve durdurulan (throttle) çağrılar
+    risk_acc: dict[str, Counter] = defaultdict(Counter)
+    risk_last: dict[str, str] = {}
+    for e in risks:
+        risk_acc[e["client"]][e["signal"]] += 1
+        risk_last[e["client"]] = e["ts"]
+    for e in calls:
+        if e.get("throttled"):
+            risk_acc[e["client"]]["durdurulan"] += 1
+    risk_rows = [{"client": c, "toplam": sum(v for k, v in cnt.items() if k != "durdurulan"),
+                  "durdurulan": cnt["durdurulan"], "son": risk_last.get(c),
+                  **{sig: cnt[sig] for sig in RISK_SIGNALS}} for c, cnt in risk_acc.items()]
+    risk_rows.sort(key=lambda r: (-r["toplam"], -r["durdurulan"], r["client"]))
 
     return {
         "aralik": {"baslangic": t_from.isoformat() if t_from else None,
@@ -474,6 +522,8 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
             "hiz_siniri": sum(1 for e in auths if e["event"].endswith("rate_limited")),
             "sure_p95_ms": p95,
             "danisman": len({e["client"] for e in calls}),
+            "risk_uyarisi": len(risks),
+            "durdurulan": sum(1 for e in calls if e.get("throttled")),
         },
         "zaman_serisi": series,
         "araclar": breakdown("tool"),
@@ -482,8 +532,97 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
         "hata_nedenleri": [{"arac": t, "neden": r, "adet": c} for (t, r), c in errors.most_common(25)],
         "giris_olaylari": [{"olay": ev, "ip": ip, "adet": c}
                            for (ev, ip), c in sorted(by_remote.items(), key=lambda x: -x[1])[:50]],
+        "risk_uyarilari": [_public(e) for e in reversed(risks[-100:])],
+        "risk_ozet": risk_rows,
         "son_olaylar": recent,
     }
+
+
+# ---------------------------------------------------------------- dışa aktarım
+_EXPORT_MAX_ROWS = 100_000
+_CSV_COLUMNS = ("zaman", "olay", "danisman", "arac", "durum", "durduruldu", "sinyal", "adet", "esik", "aksiyon",
+                "tablolar", "neden", "amac", "sql", "maskelenen", "sure_ms", "ip", "yol")
+
+
+def _csv_cell(v: Any) -> Any:
+    """Metin hücresi =, +, -, @ ile başlıyorsa Excel/LibreOffice formül olarak çalıştırmasın."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
+
+
+def export_csv(sel: list[dict]) -> str:
+    """Filtreye uyan TEMİZLENMİŞ olaylar; panelde görünenden fazlası yok (result/literal yok)."""
+    buf = io.StringIO()
+    w = csv.DictWriter(buf, fieldnames=_CSV_COLUMNS, extrasaction="ignore", lineterminator="\r\n")
+    w.writeheader()
+    for e in sel[-_EXPORT_MAX_ROWS:]:
+        args = e.get("args") or {}
+        row = {"zaman": e["ts"], "olay": e["event"], "danisman": e.get("client"), "arac": e.get("tool"),
+               "durum": e.get("status"), "durduruldu": "evet" if e.get("throttled") else "",
+               "sinyal": e.get("signal"), "adet": e.get("count"), "esik": e.get("threshold"),
+               "aksiyon": e.get("action"), "tablolar": " ".join(e.get("tables") or []),
+               "neden": e.get("reason"), "amac": args.get("purpose"), "sql": args.get("sql"),
+               "maskelenen": e.get("masked_items"), "sure_ms": e.get("duration_ms"),
+               "ip": e.get("remote"), "yol": e.get("path")}
+        w.writerow({k: _csv_cell(v) for k, v in row.items()})
+    return "﻿" + buf.getvalue()
+
+
+def _md(v: Any) -> str:
+    """Markdown tablo hücresi: satır sonu, |, ` ve HTML açılı parantezleri etkisizleştirilir."""
+    if v is None or v == "":
+        return "—"
+    t = str(v).replace("\r", " ").replace("\n", " ").replace("|", "\\|").replace("`", "'")
+    return t.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _md_table(head: list[str], rows: list[list[Any]]) -> list[str]:
+    if not rows:
+        return ["_Kayıt yok._", ""]
+    out = ["| " + " | ".join(head) + " |", "|" + "|".join("---" for _ in head) + "|"]
+    out += ["| " + " | ".join(_md(c) for c in r) + " |" for r in rows]
+    return out + [""]
+
+
+def export_markdown(d: dict, *, viewer: str | None, filters: dict, now: datetime | None = None) -> str:
+    """Müşteri güvenlik/KVKK ekibine verilebilecek özet rapor (summarize çıktısından; ham kayıt yok)."""
+    now = now or datetime.now(timezone.utc)
+    o, a = d["ozet"], d["aralik"]
+    lines = ["# dwh-guard denetim raporu", "",
+             f"- Oluşturulma: {_md(now.isoformat(timespec='seconds'))}",
+             f"- Aralık: {_md(a['baslangic'] or 'başlangıç yok')} → {_md(a['bitis'] or 'şimdi')}",
+             f"- Filtreler: {_md(', '.join(f'{k}={v}' for k, v in filters.items() if v) or 'yok')}",
+             f"- Hazırlayan (panel kullanıcısı): {_md(viewer)}",
+             "- Kapsam: denetim kaydının temizlenmiş özeti. SQL literal'leri, sorgu sonuçları ve kişisel "
+             "veri desenleri rapora alınmaz.", "",
+             "## Özet", ""]
+    lines += _md_table(["Gösterge", "Değer"], [
+        ["Araç çağrısı", o["cagri"]], ["Reddedilen", f"{o['reddedilen']} ({o['red_orani']:.1%})"],
+        ["Hata", f"{o['hata']} ({o['hata_orani']:.1%})"], ["Maskelenen öğe", o["maskelenen_oge"]],
+        ["Risk uyarısı", o["risk_uyarisi"]], ["Risk nedeniyle durdurulan çağrı", o["durdurulan"]],
+        ["Başarısız giriş", o["giris_hatasi"]], ["Hız sınırı (429)", o["hiz_siniri"]],
+        ["Danışman sayısı", o["danisman"]]])
+    lines += ["## Risk uyarıları", ""]
+    lines += _md_table(["Zaman", "Danışman", "Sinyal", "Adet / eşik", "Pencere (sn)", "Aksiyon", "Tablolar"],
+                       [[r["ts"], r["client"], r["signal"], f"{r.get('count')} / {r.get('threshold')}",
+                         r.get("window_s"), r["action"], " ".join(r.get("tables") or [])]
+                        for r in d["risk_uyarilari"]])
+    lines += ["## Danışman bazında risk", ""]
+    lines += _md_table(["Danışman", "Uyarı", *RISK_SIGNALS, "Durdurulan", "Son uyarı"],
+                       [[r["client"], r["toplam"], *[r[s] for s in RISK_SIGNALS], r["durdurulan"], r["son"]]
+                        for r in d["risk_ozet"]])
+    for title, key in (("Araç bazında", "araclar"), ("Danışman bazında", "clientlar")):
+        lines += [f"## {title}", ""]
+        lines += _md_table(["Ad", "Toplam", "ok", "Red", "Hata", "Maskelenen"],
+                           [[r["ad"], r["toplam"], r["ok"], r["rejected"], r["error"], r["maskelenen"]]
+                            for r in d[key]])
+    for title, key in (("Red nedenleri", "red_nedenleri"), ("Hata nedenleri", "hata_nedenleri")):
+        lines += [f"## {title}", ""]
+        lines += _md_table(["Araç", "Neden", "Adet"], [[r["arac"], r["neden"], r["adet"]] for r in d[key]])
+    lines += ["## Başarısız giriş / hız sınırı", ""]
+    lines += _md_table(["Olay", "IP", "Adet"], [[r["olay"], r["ip"], r["adet"]] for r in d["giris_olaylari"]])
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- HTTP
@@ -636,8 +775,33 @@ def build_panel_app(cfg: PanelConfig):
         data["izleyen"] = request.scope["state"].get("panel_user")
         return JSONResponse(data)
 
+    async def api_export(request: Request) -> Response:
+        q = request.query_params
+        fmt = q.get("format", "csv")
+        if fmt not in ("csv", "md"):
+            return JSONResponse({"error": "format csv ya da md olmalı"}, status_code=400)
+        filters = {k: q.get(k) or None for k in ("range", "since", "until", "client", "tool", "status")}
+        events, _ = reader.read()
+        now = datetime.now(timezone.utc)
+        viewer = request.scope["state"].get("panel_user")
+        panel_audit.write("panel_export", viewer=viewer, format=fmt,
+                          remote=request.client.host if request.client else "?",
+                          filters={k: v for k, v in filters.items() if v})
+        kw = dict(range_=filters["range"] or "24h", since=filters["since"], until=filters["until"],
+                  client=filters["client"], tool=filters["tool"], status=filters["status"], now=now)
+        stamp = now.strftime("%Y%m%d-%H%M")
+        if fmt == "csv":
+            body = export_csv(select_events(events, **kw)[3])
+            ctype, name = "text/csv; charset=utf-8", f"dwh-guard-denetim-{stamp}.csv"
+        else:
+            body = export_markdown(summarize(events, limit=1, **kw), viewer=viewer, filters=filters, now=now)
+            ctype, name = "text/markdown; charset=utf-8", f"dwh-guard-denetim-{stamp}.md"
+        return Response(body.encode("utf-8"), media_type=ctype.split(";")[0],
+                        headers={"content-type": ctype, "content-disposition": f'attachment; filename="{name}"'})
+
     routes = [Route("/", page("index.html")), Route("/app.js", page("app.js")),
-              Route("/app.css", page("app.css")), Route("/api/summary", api_summary)]
+              Route("/app.css", page("app.css")), Route("/api/summary", api_summary),
+              Route("/api/export", api_export)]
     app = Starlette(routes=routes)
     return SecurityHeaders(
         PanelAuth(app, cfg.tokens, panel_audit, cfg.auth_rate_limit, cfg.auth_rate_window_s),
