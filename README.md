@@ -186,6 +186,36 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 - Kurumsal e-posta/adres kolonları da işaretlenir; bu bilinçli olarak tutucu bir seçimdir. Adından
   anlaşılmayan kolonlar (ör. kişi adı tutan `yaratan_kullanici`) `pii.columns` listesine elle eklenir.
 
+## Tersine çevrilebilir anonimleştirme: `dwh-guard-redact` (isteğe bağlı)
+
+İstem DLP'si hassas veri içeren istemi engeller. Danışman bir hata kaydını, log satırını ya da örnek SQL'i
+incelettirmek istediğinde metni elle temizlemek yerine yerel bir kasayla anonimleştirebilir:
+
+```powershell
+pip install -e ".[vault]"                 # cryptography
+dwh-guard-redact encode --pano            # panodaki metin: 1000...146 -> [TCKN_1], TR33... -> [IBAN_1]
+# anonim metni Claude'a yapıştırın, yanıtı kopyalayın
+dwh-guard-redact decode --pano            # yanıttaki [TCKN_1] vb. YALNIZCA sizin ekranınızda geri açılır
+dwh-guard-redact close                    # kasayı silin (TTL dolunca kendiliğinden silinir)
+```
+
+- Aynı oturumda aynı değer her yerde aynı yer tutucuyu alır (boşluklu ve boşluksuz IBAN dahil). Metinde
+  zaten `[TCKN_1]` gibi bir dizgi varsa o numara ayrılır, gerçek değerle karışmaz. Kasada olmayan yer
+  tutucular (model uydurduysa) olduğu gibi bırakılır ve uyarı verilir.
+- Algılama `masking.py` ile aynıdır (TCKN, IBAN, kart, e-posta, telefon, etiketli VKN/plaka/pasaport,
+  sırlar). `--ner` ile ad-soyad ve adresler de `[KISI_N]` / `[ADRES_N]` olur (Türkçe NER katmanı, #15).
+- Kasa `<TEMP>\dwh-guard-vault\<oturum>.vault` dosyasında AES-GCM ile şifrelidir. Anahtar Windows'ta DPAPI
+  ile korunur, yani yalnızca aynı Windows kullanıcısı açabilir; diğer sistemlerde `keyring` kullanılır.
+  Koruyucu yoksa kasa oluşturulmaz (düz metin yedeği yok). Başlık (süre sonu dahil) şifreli içeriğe
+  bağlıdır; değiştirilirse kasa açılmaz.
+- TTL varsayılan 8 saattir (`--ttl-saat`). Süresi dolan kasa açılmaya çalışılınca silinir; `purge` tüm süresi
+  dolmuş kasaları siler. Silme, içeriğin üzerine rastgele bayt yazarak yapılır (SSD'de en iyi çaba).
+- Kasa ve CLI denetim kaydına ya da log'a hiçbir şey yazmaz; stderr'de yalnızca tür ve sayı görünür.
+- **Geri açılmış metni Claude'a geri yapıştırmayın.** Kasa, gerçek değerleri tek yerde toplayan bir dosyadır:
+  işi bitince `close` çalıştırın.
+- `DWH_GUARD_REDACT_HINT=1` tanımlanırsa `check_user_prompt.py` engelleme mesajına bu komutu ekler.
+  Hook metni kendisi değiştirip göndermez; varsayılan engelleme aynen kalır.
+
 ## Müşteri ortamına kurulum (kontrol listesi)
 
 **Müşteri tarafı**
@@ -201,7 +231,7 @@ dosyasını `verify: C:\path\ca.pem` olarak verin.
 2. Müşteri işine ayrılmış makinede ya da VM'de `claude-config/managed-settings.example.json` dosyasını `C:\Program Files\ClaudeCode\managed-settings.json` olarak dağıtın (Intune/GPO).
    - `allowManagedMcpServersOnly` makinedeki **diğer tüm MCP sunucularını** kapatır. Bu yüzden bu ayar, müşteri işine ayrılmış bir makine ya da VM için uygundur.
    - Alternatif: Team planında Owner rolü, aynı ayarları claude.ai'den "server-managed settings" olarak verebilir. Ancak bir LLM gateway (`ANTHROPIC_BASE_URL`) kullanılıyorsa bu ayarlar uygulanmaz; o durumda dosya yöntemini kullanın.
-3. Hook'ları kurun: `claude-config/hooks/redact_mcp_output.py`, `claude-config/hooks/check_user_prompt.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`). Üretim ortamında `DWH_HOOK_DEBUG` ortam değişkenini **kapalı** tutun.
+3. Hook'ları kurun: `claude-config/hooks/redact_mcp_output.py`, `claude-config/hooks/check_user_prompt.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`). Üretim ortamında `DWH_HOOK_DEBUG` ortam değişkenini **kapalı** tutun. Anonimleştirme aracını kullanacak danışmanlar için `DWH_GUARD_REDACT_HINT=1` tanımlanabilir.
    Ajan için iş akışı rehberini (skill) de kurun: `claude-config/skills/dwh-guard` klasörünü
    `%USERPROFILE%\.claude\skills\dwh-guard` (tüm projeler) ya da müşteri projesinin `.claude\skills\dwh-guard`
    klasörüne kopyalayın. Skill veri kalitesi SQL kalıplarını ve danışmana SQL verirken uyulacak kuralları
@@ -282,10 +312,12 @@ kapatın.
 ```
 dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kuralları)
                       masking.py · db.py · audit.py · config.py
+                      vault.py (dwh-guard-redact: tersine çevrilebilir anonimleştirme kasası)
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                347 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
+tests/                361 test (+16 Trino entegrasyon): guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel,
+                      anonimleştirme kasası,
                       skill kalıpları (her kalıp run_check'ten geçmeli)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme

@@ -124,9 +124,16 @@ _CARD = re.compile(r"(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)")
 _TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
 
 
-def mask_text(text: str) -> tuple[str, int]:
-    """Metni maskeler; (maskelenmiş metin, maskelenen öğe sayısı) döner."""
+def mask_text(text: str, replace=None) -> tuple[str, int]:
+    """Metni maskeler; (maskelenmiş metin, maskelenen öğe sayısı) döner.
+
+    replace(label, value) -> str verilirse `[MASKED:label]` yerine onun döndürdüğü kullanılır
+    (tersine çevrilebilir kasa, issue #17). Etiketli desenlerde value yalnızca değer kısmıdır.
+    """
     count = 0
+    if replace is None:
+        def replace(label, _value):
+            return f"[MASKED:{label}]"
 
     def sub(pattern: re.Pattern, label: str, check=None):
         nonlocal text, count
@@ -136,7 +143,7 @@ def mask_text(text: str) -> tuple[str, int]:
             if check is not None and not check(m.group(0)):
                 return m.group(0)
             count += 1
-            return f"[MASKED:{label}]"
+            return replace(label, m.group(0))
 
         text = pattern.sub(repl, text)
 
@@ -148,7 +155,7 @@ def mask_text(text: str) -> tuple[str, int]:
             if check is not None and not check(m.group(2)):
                 return m.group(0)
             count += 1
-            return f"{m.group(1)}[MASKED:{label}]"
+            return f"{m.group(1)}{replace(label, m.group(2))}"
 
         text = pattern.sub(repl, text)
 
