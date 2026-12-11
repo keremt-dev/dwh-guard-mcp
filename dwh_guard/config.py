@@ -10,6 +10,8 @@ from urllib.parse import quote
 
 import yaml
 
+from .risk import RiskConfig
+
 _ENV = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 # SQLAlchemy URL şeması -> sqlglot lehçesi
@@ -87,6 +89,7 @@ class Config:
     pool_size: int | None = None
     max_overflow: int | None = None
     pool_timeout: int | None = None
+    risk: RiskConfig = field(default_factory=RiskConfig)   # çok-turlu çıkarım koruması
 
     @staticmethod
     def load(path: str | os.PathLike) -> "Config":
@@ -153,4 +156,5 @@ class Config:
             pool_size=int(pool["size"]) if "size" in pool else None,
             max_overflow=int(pool["max_overflow"]) if "max_overflow" in pool else None,
             pool_timeout=int(pool["timeout"]) if "timeout" in pool else None,
+            risk=RiskConfig.from_dict(raw.get("risk")),
         )
