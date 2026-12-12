@@ -10,6 +10,9 @@ database:
   # sqlglot_dialect: postgres          # URL'den çıkarılamazsa elle verin
   allowed_schemas: [dwh, stg]           # ajan yalnızca bu şemaları görür
   default_schema: dwh
+  # Oracle: run_check'te paket/şema adıyla çağrılan fonksiyonlar (DBMS_*, UTL_*, paket.fonksiyon)
+  # varsayılan olarak reddedilir; gerekenleri tam adıyla ekleyin.
+  # allowed_qualified_functions: [dwh.pkg_dq.temizle]
   # Bağlantı havuzu (isteğe bağlı, SQLite dışında geçerli):
   # pool:
   #   size: 5

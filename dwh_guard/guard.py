@@ -13,6 +13,12 @@ Kurallar (özet):
      iç sorgu projeksiyonu (alias'ı da PII sayılır). Literal ile karşılaştırma,
      LIKE/IN/BETWEEN, MIN/MAX, fonksiyon içine sarma YASAK.
   5. Yalnızca izinli şemalardaki tablolar; tehlikeli fonksiyonlar yasak.
+  6. Oracle'a özgü (ad çözümlemesi guard'ın göremediği nesnelere kayabildiği için varsayılan ret):
+     - paket/şema nitelikli fonksiyon çağrısı (DBMS_*, UTL_*, kullanıcı paketi) yalnızca
+       allowed_qualified_functions listesindeyse; parantezsiz paket üyesi / sıra (x.NEXTVAL) yasak;
+     - tablo@dblink, fonksiyon@dblink yasak;
+     - şema sınırı varken şemasız ad varsayılan şemayla nitelenerek gönderilir (genel eş anlamlıya
+       çözülemez); şemasız sözlük görünümleri (ALL_*, USER_*, DBA_* ...) reddedilir.
 
 Bu katman tek başına güvenlik sınırı DEĞİLDİR: DB kullanıcısının salt-okunur olması,
 PII kolonlarına GRANT verilmemesi/maskeli view kullanılması ve çıkış maskelemesi ile
@@ -25,6 +31,8 @@ from dataclasses import dataclass, field
 
 import sqlglot
 from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.tokens import TokenType
 
 
 class GuardViolation(Exception):
@@ -73,6 +81,42 @@ DANGEROUS_FUNC = re.compile(
 )
 
 
+# ---------- Oracle ----------
+# Paket niteleyicisi: parantezsiz üye (DBMS_RANDOM.RANDOM) kolon başvurusu gibi ayrıştırılır.
+ORACLE_PACKAGE_QUALIFIER = re.compile(r"^(?:dbms_|utl_)", re.IGNORECASE)
+# Şemasız yazıldığında genel eş anlamlı (public synonym) üzerinden SYS'e çözülen sözlük görünümleri.
+# Liste tam DEĞİLDİR ve güvenlik buna dayanmaz: şemasız adlar ayrıca varsayılan şemayla nitelenir
+# (check_tables). Bu desen yalnızca bilinen adlar için açık bir ret nedeni verir.
+ORACLE_DICTIONARY = re.compile(
+    r"^(?:all|user|dba|cdb)_|"
+    r"^(?:dict|dictionary|dict_columns|cat|tab|tabs|cols|obj|ind|syn|seq|clu|"
+    r"session_privs|session_roles|session_context|role_sys_privs|role_tab_privs|role_role_privs|"
+    r"nls_session_parameters|nls_database_parameters|nls_instance_parameters|"
+    r"global_name|database_properties|database_compatible_level|product_component_version|"
+    r"table_privileges|column_privileges|resource_cost|recyclebin|plan_table)$",
+    re.IGNORECASE,
+)
+# Rand -> DBMS_RANDOM.VALUE(...) gibi: üretilen SQL'de fonksiyon adı nitelikli mi?
+_RENDERED_QUALIFIED_CALL = re.compile(r"\s*([A-Za-z_][\w$#]*(?:\s*\.\s*[A-Za-z_][\w$#]*)+)\s*\(")
+
+
+def _dot_chain(node: exp.Expression) -> list[exp.Expression]:
+    """a.b.c(...) -> [a, b, c(...)]"""
+    if isinstance(node, exp.Dot):
+        return _dot_chain(node.this) + _dot_chain(node.expression)
+    return [node]
+
+
+def _part_name(node: exp.Expression) -> str:
+    if isinstance(node, exp.Anonymous):
+        return str(node.this)
+    if isinstance(node, exp.Func):
+        return node.sql_name()
+    if isinstance(node, exp.Column):
+        return ".".join(p.name for p in node.parts)
+    return node.name or "?"
+
+
 @dataclass
 class GuardResult:
     sql: str                       # hedef lehçede normalize edilmiş SQL
@@ -86,8 +130,12 @@ class GuardResult:
 class SqlGuard:
     def __init__(self, dialect: str, pii_patterns: list[str], pii_columns: list[str],
                  allowed_schemas: list[str], default_schema: str | None,
-                 allowed_catalogs: list[str] | None = None):
+                 allowed_catalogs: list[str] | None = None,
+                 allowed_qualified_functions: list[str] | None = None):
         self.dialect = dialect
+        self.oracle = (dialect or "").lower() == "oracle"
+        # Oracle: izinli nitelikli fonksiyonlar, tam adıyla (ör. dwh.pkg_dq.temizle)
+        self.allowed_qualified_functions = {f.lower() for f in (allowed_qualified_functions or [])}
         self.allowed_catalogs = {c.lower() for c in (allowed_catalogs or [])}
         self.pii_res = [re.compile(p) for p in pii_patterns]
         # Açık listedeki kolonlar (schema.tablo.kolon) -> SQL'de yalnızca ada göre eşlenir (temkinli)
@@ -124,7 +172,8 @@ class SqlGuard:
                 "farkları skaler alt sorgularla hesaplayın.")
 
         self._check_recursive_cte(tree)
-        self._check_functions(tree)
+        self._check_dblink(tree)
+        self._check_functions(tree, strict=True)
         tables = self.check_tables(tree)
         if tree.find(exp.Values):
             raise GuardViolation("VALUES ifadesi izinli değil.")
@@ -156,6 +205,7 @@ class SqlGuard:
                     f"Alt sorgu / CTE içinde DML izinli değil: {type(node).__name__}."
                 )
         self._check_recursive_cte(tree)
+        self._check_dblink(tree)
         self._check_functions(tree)
         self.check_tables(tree)
 
@@ -180,15 +230,118 @@ class SqlGuard:
                         "kolonları açıkça yazın."
                     )
 
-    def _check_functions(self, tree: exp.Expression) -> None:
+    def _check_functions(self, tree: exp.Expression, strict: bool = False) -> None:
+        """strict=True: run_check (ifade ÇALIŞIR). strict=False: validate_sql (ifade yalnızca derlenir)."""
         for f in tree.find_all(exp.Func):
             name = f.this if isinstance(f, exp.Anonymous) else f.sql_name()
             if isinstance(name, str) and DANGEROUS_FUNC.match(name):
                 raise GuardViolation(f"Fonksiyon izinli değil: {name}")
+        if self.oracle:
+            self._check_oracle_qualified_names(tree, strict)
+
+    # ---------- Oracle: nitelikli adlar ----------
+    def _check_dblink(self, tree: exp.Expression) -> None:
+        """Oracle veritabanı bağlantıları: tablo@dblink, fonksiyon@dblink, sıra.NEXTVAL@dblink.
+
+        sqlglot bağlantı adını tablo/fonksiyon adının içinde bırakır ('musteri@uzak') ya da boşluklu
+        yazımda alias sayar ('dwh.musteri @uzak'); şema denetimi hiçbirini görmez. Denetim, veritabanına
+        gidecek SQL'in token'ları üzerindedir: metin literal'i ve tırnaklı ad dışındaki her '@' reddedilir."""
+        if not self.oracle:
+            return
+        for tok in Dialect.get_or_raise(self.dialect).tokenize(tree.sql(dialect=self.dialect)):
+            if tok.token_type == TokenType.PARAMETER or (tok.token_type == TokenType.VAR and "@" in tok.text):
+                raise GuardViolation(
+                    f"Veritabanı bağlantısı (@dblink) izinli değil: {tok.text}. Yalnızca bu veritabanındaki "
+                    "izinli şemalar sorgulanabilir.")
+
+    def _check_oracle_qualified_names(self, tree: exp.Expression, strict: bool) -> None:
+        """Oracle'da `a.b(...)` bir paket ya da başka şemanın fonksiyonudur; `a.b` ise kolon da olabilir,
+        parantezsiz çağrılan paket fonksiyonu / sıra (DBMS_RANDOM.RANDOM, s.NEXTVAL) da.
+
+        strict (run_check): varsayılan ret. Nitelikli çağrı yalnızca allowed_qualified_functions
+        listesindeyse; nitelikli kolonun niteleyicisi kapsamdaki bir tablo/alias olmalı.
+        strict değil (validate_sql; ifade çalışmaz): yalnızca yasak listesi (DBMS_*, UTL_* ...) uygulanır,
+        ETL'in kendi paket çağrıları ve sıraları doğrulanabilir kalır."""
+        calls: list[tuple[str, bool]] = []          # (tam ad, yalın `ad.ad.fonksiyon(...)` biçimi mi)
+        for dot in tree.find_all(exp.Dot):
+            if isinstance(dot.parent, exp.Dot):
+                continue
+            chain = _dot_chain(dot)
+            plain = isinstance(chain[-1], exp.Func) and all(isinstance(c, exp.Identifier) for c in chain[:-1])
+            calls.append((".".join(_part_name(c) for c in chain), plain))
+        for f in tree.find_all(exp.Func):
+            # sqlglot'un kendi düğümüne çevirdiği paket fonksiyonları (DBMS_RANDOM.VALUE -> Rand)
+            if isinstance(f, exp.Anonymous) or isinstance(f.parent, exp.Dot):
+                continue
+            m = _RENDERED_QUALIFIED_CALL.match(f.sql(dialect=self.dialect))
+            if m:
+                calls.append((re.sub(r"\s+", "", m.group(1)), True))
+        for name, plain in calls:
+            if plain and name.lower() in self.allowed_qualified_functions:
+                continue
+            if strict:
+                raise GuardViolation(
+                    f"Nitelikli fonksiyon çağrısı izinli değil: {name}. Oracle'da paket ya da şema adıyla "
+                    "çağrılan fonksiyonlar (DBMS_*, UTL_*, paket.fonksiyon) kapalıdır; yerleşik SQL "
+                    "fonksiyonlarını kullanın. (Yönetici: database.allowed_qualified_functions)")
+            if any(DANGEROUS_FUNC.match(part) for part in name.split(".")):
+                raise GuardViolation(f"Fonksiyon izinli değil: {name}")
+        for col in tree.find_all(exp.Column):
+            quals = [p.name for p in col.parts[:-1]]
+            if not quals:
+                continue
+            if any(ORACLE_PACKAGE_QUALIFIER.match(q) for q in quals):
+                raise GuardViolation(f"Paket üyesi izinli değil: {col.sql(dialect=self.dialect)}")
+            if strict and not self._qualifier_in_scope(col):
+                raise GuardViolation(
+                    f"'{col.sql(dialect=self.dialect)}' niteleyicisi bu kapsamdaki bir tablo ya da alias "
+                    "değil. Oracle'da böyle bir ad parantezsiz çağrılan paket fonksiyonuna ya da sıraya "
+                    "(NEXTVAL) çözülebilir; kolonları FROM'daki tablo adı ya da alias'ı ile niteleyin.")
+
+    @staticmethod
+    def _select_sources(sel: exp.Select) -> list[exp.Expression]:
+        frm = sel.args.get("from_")
+        out = [frm.this] if frm is not None else []
+        out += [j.this for j in sel.args.get("joins") or []]
+        out += list(sel.args.get("laterals") or [])
+        return [s for s in out if s is not None]
+
+    def _qualifier_in_scope(self, col: exp.Column) -> bool:
+        """Kolonun niteleyicisi (t.kolon / şema.t.kolon), kolonu GÖREN bir SELECT'in FROM kaynağı mı?
+
+        Dış sorgular yalnızca ilişkili (correlated) konumlardan görünür: WHERE/SELECT içindeki alt sorgu
+        ya da LATERAL. Türetilmiş tablo (FROM (SELECT ...)) ve CTE gövdesi dış alias'ları görmez; aksi
+        halde başka kapsamdaki bir alias ile paket adı gölgelenip denetim atlatılabilirdi."""
+        quals = [p.name.lower() for p in col.parts[:-1]]
+        if len(quals) > 2:
+            return False
+        child: exp.Expression = col
+        node = col.parent
+        while node is not None:
+            if isinstance(node, exp.Select):
+                for src in self._select_sources(node):
+                    if self._source_matches(src, quals):
+                        return True
+            elif isinstance(node, exp.CTE):
+                return False
+            elif isinstance(node, (exp.From, exp.Join)) and isinstance(child, exp.Subquery):
+                return False        # türetilmiş tablo (LATERAL, Lateral düğümüyle sarılıdır ve buraya düşmez)
+            child, node = node, node.parent
+        return False
+
+    def _source_matches(self, src: exp.Expression, quals: list[str]) -> bool:
+        if not isinstance(src, exp.Table):
+            return len(quals) == 1 and src.alias_or_name.lower() == quals[0]
+        alias = src.alias.lower()
+        if len(quals) == 1:
+            if quals[0] == (alias or src.name.lower()):
+                return True
+            return any(pv.alias.lower() == quals[0] for pv in src.args.get("pivots") or [] if pv.alias)
+        # şema.tablo.kolon: yalnızca alias verilmemiş tabloda geçerlidir
+        return not alias and quals == [(src.db or self.default_schema or "").lower(), src.name.lower()]
 
     def check_tables(self, tree: exp.Expression,
                      allowed_schemas_override: set[str] | None = None) -> list[str]:
-        cte_names = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
         # Override verildiyse (token bazlı RBAC) BOŞ küme "hiçbir şema" demektir, "sınırsız" değil.
         restrict = allowed_schemas_override is not None or bool(self.allowed_schemas)
         eff_allowed = self.allowed_schemas if allowed_schemas_override is None else allowed_schemas_override
@@ -196,7 +349,7 @@ class SqlGuard:
         for t in tree.find_all(exp.Table):
             name = t.name.lower()
             schema = (t.db or "").lower()
-            if not schema and name in cte_names:
+            if not schema and self._is_cte_reference(t):
                 continue
             if isinstance(t.this, exp.Func):
                 raise GuardViolation(f"Tablo fonksiyonları izinli değil: {t.sql(dialect=self.dialect)}")
@@ -212,11 +365,52 @@ class SqlGuard:
                     f"Katalog izinli değil: {catalog} — izinli: {sorted(self.allowed_catalogs) or '(yok)'}. "
                     "Kataloğu yazmadan schema.tablo biçimini kullanın.")
             eff = schema or self.default_schema
+            if self.oracle and restrict and not schema:
+                # Oracle şemasız adı önce oturumun geçerli şemasında, bulamazsa GENEL EŞ ANLAMLILARDA
+                # arar (ALL_TABLES -> SYS.ALL_TABLES; müşteri ortamında başka şemadaki tablolar da olabilir).
+                if name == "dual":
+                    out.append("sys.dual")
+                    continue
+                if ORACLE_DICTIONARY.match(name):
+                    raise GuardViolation(
+                        f"Sistem sözlüğü görünümü izinli değil: {t.name}. Oracle'da şemasız ad genel eş "
+                        "anlamlı (public synonym) üzerinden SYS'e çözülür. Tablo keşfi için list_tables / "
+                        "describe_table araçlarını kullanın; bu ad izinli şemadaki bir tabloysa "
+                        "schema.tablo biçiminde yazın.")
             if restrict and eff not in eff_allowed:
                 raise GuardViolation(
                     f"Şema izinli değil: {eff or '(şemasız)'} — izinli: {sorted(eff_allowed)}")
+            if self.oracle and restrict and not schema:
+                # Guard bu adı varsayılan şemada sayıp izin verdi; veritabanı da öyle çözsün.
+                # Tırnaksız: kullanıcının elle yazacağı `dwh.musteri` ile aynı çözümleme (C##DWH dahil).
+                t.set("db", exp.Identifier(this=eff, quoted=False))
             out.append(f"{eff}.{name}")
         return out
+
+    @staticmethod
+    def _is_cte_reference(t: exp.Table) -> bool:
+        """Şemasız tablo adı, bu noktadan GÖRÜNEN bir CTE mi?
+
+        Görünenler: tablonun içinde bulunduğu sorguların WITH listeleri ve (tablo bir CTE gövdesindeyse)
+        aynı WITH'te o CTE'den ÖNCE tanımlananlar. Ağacın başka bir yerinde tanımlı aynı adlı CTE sayılmaz;
+        sayılsaydı `WITH all_tables AS (...)` yazıp kapsam dışında gerçek all_tables okunabilirdi."""
+        name = t.name.lower()
+        child: exp.Expression = t
+        node = t.parent
+        while node is not None:
+            if isinstance(node, exp.With):
+                for cte in node.expressions:
+                    if cte is child:
+                        break
+                    if cte.alias_or_name.lower() == name:
+                        return True
+            else:
+                w = node.args.get("with_")
+                if isinstance(w, exp.With) and child is not w and any(
+                        c.alias_or_name.lower() == name for c in w.expressions):
+                    return True
+            child, node = node, node.parent
+        return False
 
     _check_tables = check_tables
 

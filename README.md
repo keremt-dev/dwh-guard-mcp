@@ -140,6 +140,22 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 - Gereken yetki: `CREATE SESSION` ve nesnelerde `READ`/`SELECT`. `DBMS_SQL` üzerinde `EXECUTE` varsayılan olarak `PUBLIC`'e verilidir; sıkılaştırılmış ortamlarda geri alınmışsa `GRANT EXECUTE ON DBMS_SQL TO ai_readonly` gerekir.
 - İfade 32.000 bayttan uzunsa ayrıştırılmaz (bağlama değişkeni sınırı).
 
+### Oracle'a özgü guard kuralları
+
+Oracle'da bir ad, guard'ın SQL metninde göremediği nesnelere çözülebilir: paket fonksiyonu, veritabanı bağlantısı, genel eş anlamlı (public synonym). Bu yüzden Oracle lehçesinde üç ek kural vardır; üçü de varsayılan ret mantığıyla çalışır ve `tests/test_oracle_guard.py` içinde sınanır.
+
+- **Nitelikli fonksiyon çağrıları kapalıdır.** `DBMS_RANDOM.VALUE(...)`, `UTL_HTTP.REQUEST(...)`, `DBMS_XMLGEN.GETXML('SELECT ...')` (metin olarak verilen sorguyu çalıştırır), `sys.dbms_x.f(...)`, `dwh.pkg.f(...)`, nesne metotları (`XMLTYPE(...).getStringVal()`): `run_check` içinde `ad.fonksiyon(...)` biçimindeki her çağrı reddedilir. İhtiyaç duyulan çağrılar tam adıyla izin listesine eklenir:
+  ```yaml
+  database:
+    allowed_qualified_functions: [dwh.pkg_dq.temizle]
+  ```
+  Oracle parametresiz fonksiyonu parantezsiz de çağırır (`DBMS_RANDOM.RANDOM`, `sira.NEXTVAL`); bunlar kolon başvurusu gibi göründüğü için nitelikli her kolonun niteleyicisi, o kolonu gören bir `FROM` kaynağı (tablo adı ya da alias) olmalıdır.
+  `validate_sql` ifadeyi çalıştırmadığı için orada yalnızca yasak listesi (`DBMS_*`, `UTL_*` …) uygulanır; ETL'in kendi paket çağrıları ve sıraları doğrulanabilir kalır.
+- **Veritabanı bağlantıları (`@dblink`) kapalıdır.** `dwh.musteri@uzak`, boşluklu yazım (`dwh.musteri @uzak`), `fonksiyon@uzak(...)` ve `sira.NEXTVAL@uzak`, `allowed_schemas` boş olsa da reddedilir. Denetim, veritabanına gidecek SQL'in token'ları üzerindedir; metin literal'i (`'a@b'`) ve tırnaklı ad içindeki `@` etkilenmez.
+- **Şemasız adlar varsayılan şemaya sabitlenir.** Oracle şemasız adı önce oturumun geçerli şemasında, bulamazsa genel eş anlamlılarda arar (`all_tables` → `SYS.ALL_TABLES`; müşteri ortamlarında başka şemalardaki tablolara işaret eden genel eş anlamlılar da yaygındır). `allowed_schemas` doluyken guard şemasız adı `default_schema` ile niteleyip gönderir (`FROM musteri` → `FROM dwh.musteri`), böylece guard'ın izin verdiği ad ile veritabanının çözdüğü ad aynı olur. Bilinen sözlük görünümleri (`ALL_*`, `USER_*`, `DBA_*`, `CDB_*`, `DICT`, `CAT`, `SESSION_PRIVS` …) şemasız yazıldığında açık bir nedenle reddedilir; `dual` olduğu gibi kalır. CTE adları kapsamına göre çözülür: başka bir kapsamda tanımlı aynı adlı CTE, gerçek tabloyu gizleyemez.
+
+Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CONTEXT(...)`, genel eş anlamlısı olan tekil fonksiyonlar) bütün lehçelerde olduğu gibi yalnızca yasak listesinden geçer; izinli şemanın **içindeki** bir görünüm ya da özel eş anlamlı başka şemaya bakıyorsa guard bunu göremez (şemaya ne konduğu yöneticinin sorumluluğundadır). JSON nokta gösterimi (`m.belge.alan`) niteleyici kuralına takılır; `JSON_VALUE` kullanın. Bu kurallar birim testleriyle (veritabanı olmadan) doğrulandı; değişiklikten sonra Oracle container testleri yeniden koşulmadı.
+
 ## PostgreSQL, SQL Server ve Oracle container testleri
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
@@ -464,6 +480,7 @@ COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar 
 - **Hook'lar, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Hook'a gelen `tool_response` iki biçimde geliyor: metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor.
   İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi; hook hataları Claude Code'da engelleyici değil. Bu yüzden `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) hook'ları kapalı başarısızlık (fail-closed) ile çalışır. Yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görebilir.
 - **HTTP hız sınırlaması IP bazlıdır.** Reverse proxy arkasında tüm istemciler aynı IP'den gelir; hatalı token kullanan bir istemci herkesi geçici olarak kilitleyebilir. Bu durumda `auth_rate_limit: 0` ile kapatıp sınırlamayı proxy'de yapın. Bellek sınırlıdır: süresi dolan IP kayıtları silinir ve en fazla 10.000 IP izlenir (en eski başarısızlığı olan düşer).
+- **Şemasız sistem nesneleri (Oracle dışındaki lehçeler).** Şemasız ad her lehçede `default_schema` içinde sayılır; oysa PostgreSQL şemasız `pg_class`'ı `pg_catalog`'da, SQL Server `sysobjects`'i `sys`'de, SQLite `sqlite_master`'ı kendi kataloğunda çözer. Oracle'da bu, adın varsayılan şemaya sabitlenmesiyle kapatıldı (bkz. [Oracle'a özgü guard kuralları](#oraclea-özgü-guard-kuralları)); diğer lehçelerde koruma şimdilik DB yetkileridir.
 - `validate_sql`: SQL Server yolu (`SET SHOWPLAN_XML`) gerçek SQL Server 2022'de doğrulandı; `GRANT SHOWPLAN` gerekir. Oracle yolu (`DBMS_SQL.PARSE`) gerçek Oracle Database Free 23.26'da doğrulandı; plan dönmez. BigQuery için derleme yolu yok.
 - Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız (insan) red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py`, `tests/test_trino_offline.py` ve `evals/scenarios.yaml` dosyalarındadır.
 
@@ -477,9 +494,10 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                587 test (+16 Trino, +91 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                687 test (+16 Trino, +91 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları, lehçe kararları,
+                      Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
                       skill kalıpları (her kalıp run_check'ten geçmeli)
 evals/                red-team ve DQ eval paketi: senaryolar · kanarya veri seti · 4 mod · mock/openai/anthropic sürücüleri
                       ner_eval.py (Türkçe NER katmanının precision/recall ve gecikme ölçümü)
