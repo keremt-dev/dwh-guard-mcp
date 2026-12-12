@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 import demo_db  # noqa: E402
-from container_common import URUN_ROWS, load_env, require_local_host, retry_until  # noqa: E402
+from container_common import URUN_ROWS, ipv4_loopback, load_env, require_local_host, retry_until  # noqa: E402
 
 KIT = "mssql-test"
 DATABASE = "dwhtest"
@@ -77,7 +77,7 @@ def odbc_driver() -> str:
 def _connect(host: str, port: int, env: dict, database: str = "master"):
     import pyodbc
     return pyodbc.connect(
-        f"DRIVER={{{odbc_driver()}}};SERVER={host},{port};DATABASE={database};UID=sa;"
+        f"DRIVER={{{odbc_driver()}}};SERVER={ipv4_loopback(host)},{port};DATABASE={database};UID=sa;"
         f"PWD={{{env['MSSQL_SA_PASSWORD']}}};Encrypt=yes;TrustServerCertificate=yes",
         autocommit=True, timeout=5)
 

@@ -1,8 +1,9 @@
 # mssql-test/docker-compose.yml içindeki test SQL Server'ı için dwh-guard yapılandırması.
 # Parola test.env'den gelir (yalnızca yerel test container'ı için üretilmiş değer).
 # TrustServerCertificate=yes yalnızca kendinden imzalı sertifikalı yerel test container'ı içindir.
+# 127.0.0.1: ODBC sürücüsü `localhost`'u ::1'e çözer; container portu yalnızca IPv4 loopback'te açıktır.
 database:
-  url: mssql+pyodbc://ai_readonly:${AI_READONLY_PASSWORD}@localhost:51433/dwhtest?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
+  url: mssql+pyodbc://ai_readonly:${AI_READONLY_PASSWORD}@127.0.0.1:51433/dwhtest?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
   allowed_schemas: [dwh, dwh_karma]   # DWH_Karma: büyük/küçük harfli şema, küçük harfle eşlenir
   default_schema: dwh                 # ai_readonly kullanıcısının DEFAULT_SCHEMA'sı da dwh
   session_init_sql:

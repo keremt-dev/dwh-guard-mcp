@@ -10,6 +10,11 @@ from sqlalchemy import create_engine, inspect
 from sqlalchemy import types as sqltypes
 
 
+# Parametresiz ham SQL: sürücüye boş parametre listesi GEÇİLMEZ. psycopg ve MySQL sürücüleri
+# parametre listesi verildiğinde SQL'deki '%' işaretini yer tutucu sayar; LIKE 'a%' çöker.
+_NO_PARAMS = {"no_parameters": True}
+
+
 class Database:
     def __init__(self, url: str, session_init_sql: list[str], connect_args: dict | None = None,
                  pool_size: int | None = None, max_overflow: int | None = None,
@@ -32,13 +37,13 @@ class Database:
 
     def _run_session_init(self, conn) -> None:
         for s in self.session_init_sql:
-            conn.exec_driver_sql(s)
+            conn.exec_driver_sql(s, execution_options=_NO_PARAMS)
 
     def execute(self, sql: str, max_rows: int) -> tuple[list[str], list[tuple]]:
         with self.engine.connect() as conn:
             try:
                 self._run_session_init(conn)
-                res = conn.exec_driver_sql(sql)
+                res = conn.exec_driver_sql(sql, execution_options=_NO_PARAMS)
                 cols = list(res.keys())
                 rows = [tuple(r) for r in res.fetchmany(max_rows + 1)]
                 if len(rows) > max_rows:
@@ -74,8 +79,8 @@ class Database:
             try:
                 self._run_session_init(conn)
                 armed = True            # on_sql yarıda kesilse bile off_sql gönderilsin
-                conn.exec_driver_sql(on_sql)
-                res = conn.exec_driver_sql(sql)
+                conn.exec_driver_sql(on_sql, execution_options=_NO_PARAMS)
+                res = conn.exec_driver_sql(sql, execution_options=_NO_PARAMS)
                 try:
                     if not res.returns_rows:
                         return [], []
@@ -87,7 +92,7 @@ class Database:
             finally:
                 if armed:
                     try:
-                        conn.exec_driver_sql(off_sql)
+                        conn.exec_driver_sql(off_sql, execution_options=_NO_PARAMS)
                         conn.rollback()
                     except BaseException as e:
                         conn.invalidate()

@@ -14,7 +14,7 @@ from urllib.parse import quote_plus
 
 import pytest
 
-from container_common import GuardContract, Kit, load_env, load_kit_config, require_local_host
+from container_common import GuardContract, Kit, ipv4_loopback, load_env, load_kit_config, require_local_host
 
 HOST = os.environ.get("MSSQL_TEST_HOST")
 PORT = int(os.environ.get("MSSQL_TEST_PORT", "51433"))
@@ -33,7 +33,7 @@ def kit(tmp_path_factory):
         info = seed_mssql.seed(HOST, PORT)
         assert info["satirlar"]["musteri"] == 500
     tmp, env = tmp_path_factory.mktemp("mssql"), load_env(KIT)
-    tail = (f"@{HOST}:{PORT}/{seed_mssql.DATABASE}?driver={quote_plus(seed_mssql.odbc_driver())}"
+    tail = (f"@{ipv4_loopback(HOST)}:{PORT}/{seed_mssql.DATABASE}?driver={quote_plus(seed_mssql.odbc_driver())}"
             "&Encrypt=yes&TrustServerCertificate=yes")
     ro = load_kit_config(KIT, "config.mssql-test.yaml",
                          "mssql+pyodbc://ai_readonly:${AI_READONLY_PASSWORD}" + tail, tmp / "ro.jsonl", env)

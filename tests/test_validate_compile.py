@@ -68,8 +68,9 @@ class FakeConn:
         self.eng.log.append(("close",))
         return False
 
-    def exec_driver_sql(self, sql, params=None):
+    def exec_driver_sql(self, sql, params=None, execution_options=None):
         self.eng.log.append(("exec", sql, params))
+        self.eng.options.append((sql, execution_options))
         r = self.eng.responder(sql, params) if self.eng.responder else None
         if isinstance(r, BaseException):
             raise r
@@ -87,6 +88,7 @@ class FakeEngine:
 
     def __init__(self, responder=None):
         self.log: list[tuple] = []
+        self.options: list[tuple] = []
         self.responder = responder
 
     def connect(self):
@@ -495,6 +497,28 @@ def test_tsql_and_oracle_servers_build_without_drivers(tmp_path):
         r = call(cfg, db, "validate_sql", {"sql": "SELECT FROM"})
         assert r["sozdizimi"] == "HATA" or r.get("durum") == "REDDEDILDI"
         assert eng.log == []
+
+
+# ---------- '%' içeren SQL (LIKE) ----------
+def test_raw_sql_is_sent_without_parameter_list():
+    """Parametresiz SQL sürücüye parametre listesi OLMADAN gider: psycopg/MySQL sürücüleri parametre
+    listesi görünce LIKE 'a%' içindeki '%' işaretini yer tutucu sayıp hata verir (PostgreSQL
+    container testinde bulundu). Bağlama değişkenli Oracle bloğu bu seçenekle gönderilmez."""
+    like = "SELECT COUNT(*) AS n FROM dwh.musteri WHERE sehir LIKE 'a%'"
+    db, eng = fake_db(session_init=["SET x = '%'"])
+    eng.responder = lambda sql, p: eng.result(["n"], [(1,)]) if sql.startswith("SELECT") else None
+    assert db.execute(like, 1)[1] == [(1,)]
+    db.showplan_tsql(like)
+    assert len(eng.options) == 6 and all(o == {"no_parameters": True} for _, o in eng.options), eng.options
+    db2, eng2 = fake_db()
+    db2.parse_only_oracle(like)
+    assert eng2.options == [(ORACLE_PARSE_BLOCK, None)] and eng2.log[1][2] == {"stmt": like}
+
+
+def test_like_with_percent_runs_end_to_end(cfg):
+    from test_server import _call
+    r = _call(cfg, "run_check", {"sql": "SELECT COUNT(*) AS n FROM musteri WHERE sehir LIKE 'Ank%'"})
+    assert r["durum"] == "OK" and r["sonuc"]["n"] > 0, r
 
 
 # ---------- hata mesajı temizleme ----------

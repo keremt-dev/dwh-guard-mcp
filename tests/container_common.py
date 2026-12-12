@@ -42,6 +42,12 @@ def require_local_host(host: str) -> str:
     return host
 
 
+def ipv4_loopback(host: str) -> str:
+    """localhost -> 127.0.0.1. Container portları yalnızca IPv4 loopback'e açılır; SQL Server ODBC
+    sürücüsü `localhost`'u önce ::1'e çözer ve IPv4'e geri dönmez (bağlantı reddedilir)."""
+    return "127.0.0.1" if (host or "").strip().lower() == "localhost" else host
+
+
 def load_env(kit: str) -> dict[str, str]:
     """<kit>/test.env içindeki ANAHTAR=değer satırları (yalnızca yerel test container'ı parolaları)."""
     out: dict[str, str] = {}

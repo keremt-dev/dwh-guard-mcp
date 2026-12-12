@@ -84,7 +84,7 @@ def test_kit_config_loads_without_driver(kit, tmp_path):
     raw = yaml.safe_load((ROOT / kit / cfg_name).read_text(encoding="utf-8"))
     cfg = load_kit_config(kit, cfg_name, raw["database"]["url"], tmp_path / "a.jsonl", load_env(kit))
     assert cfg.dialect == dialect and cfg.default_schema == "dwh" and "dwh" in cfg.allowed_schemas
-    assert "localhost" in cfg.db_url and "${" not in cfg.db_url
+    assert ("@localhost:" in cfg.db_url or "@127.0.0.1:" in cfg.db_url) and "${" not in cfg.db_url
 
 
 @pytest.mark.parametrize("kit", KITS)
