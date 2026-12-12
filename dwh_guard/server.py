@@ -199,7 +199,11 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         raise LookupError(f"Kolon bulunamadı: {schema}.{table}.{column}")
 
     def tbl(schema: str | None, table: str) -> exp.Table:
-        return exp.table_(table, db=schema, quoted=True)
+        # Ad tırnak içinde yazılır; Oracle'da gerçek (büyük harfli) yazımına çevrilir
+        return exp.table_(db.denormalize(table), db=db.denormalize(schema), quoted=True)
+
+    def col(column: str) -> exp.Column:
+        return exp.column(db.denormalize(column), quoted=True)
 
     def run_built(select: exp.Select, max_rows: int) -> tuple[list[str], list[tuple]]:
         return db.execute(select.sql(dialect=cfg.dialect), max_rows)
@@ -318,7 +322,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             info = find_column(s, table, column)
             fam = type_family(info["type"])
             pii = guard.is_pii_column(s, table, column)
-            c = exp.column(column, quoted=True)
+            c = col(column)
             exprs = [
                 exp.Count(this=exp.Star()).as_("satir_sayisi"),
                 exp.Count(this=c.copy()).as_("dolu_sayisi"),
@@ -352,7 +356,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             if guard.is_pii_column(s, table, column):
                 raise GuardViolation(f"'{column}' PII kolonu; değer dağılımı verilemez. profile_column kullanın.")
             n = max(1, min(int(top_n), cfg.max_top_n))
-            c = exp.column(column, quoted=True)
+            c = col(column)
             _, rows = run_built(exp.select(exp.Count(this=exp.Distinct(expressions=[c.copy()])))
                                 .from_(tbl(s, table)), 1)
             distinct = int(rows[0][0] or 0)

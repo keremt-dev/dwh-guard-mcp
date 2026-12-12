@@ -118,7 +118,7 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
 | PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN` | Container'da uçtan uca (PostgreSQL 17, 29 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
 | SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 32 test); birim testleri (sahte bağlantı) her koşuda |
-| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Birim testleri (sahte bağlantı) her koşuda; container kiti ve 30 entegrasyon testi yazıldı, **container'da henüz çalıştırılmadı** |
+| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 30 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
 | BigQuery | `bigquery://` | Yok (`validate_sql` yalnızca sözdizimi ve run_check uyumunu söyler) | Test edilmedi |
 
@@ -144,7 +144,7 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-12, Podman 5.8.11):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 29, SQL Server 2022 (16.0.4335.5) üzerinde 32 entegrasyon testinin tamamı geçti. **Oracle kiti henüz hiçbir container'da çalıştırılmadı**; ilk koşuda test ya da tohum betiği düzeltmesi gerekebilir, özellikle profil araçlarının büyük harfli nesne adlarıyla davranışı doğrulanmadı.
+> **Durum (2026-12-12, Podman 5.8.11):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 29, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 30 entegrasyon testinin tamamı geçti.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -178,7 +178,9 @@ Testlerin kapsamı (`tests/container_common.py` içindeki ortak sözleşme + ver
 - **`LIKE 'a%'` PostgreSQL'de çöküyordu.** SQLAlchemy parametresiz SQL'i sürücüye boş bir parametre listesiyle veriyor; psycopg bu durumda `%` işaretini yer tutucu sayıyor. Ham SQL artık parametre listesi olmadan gönderiliyor (`no_parameters`).
 - **SQL Server ODBC sürücüsü `localhost`'u `::1`'e çözüyor ve IPv4'e dönmüyor.** Container portu yalnızca `127.0.0.1`'de açık olduğu için kit bağlantıları `127.0.0.1` kullanır. Kendi ortamınızda da SQL Server'a `localhost` yerine adresle bağlanmanız gerekebilir.
 - **pyodbc hata mesajları tümüyle gizleniyordu** (`('<gizli>', "<gizli>")`). Artık okunur: `Invalid column name 'olmayan_kolon'`, `Invalid object name 'dwh.olmayan_tablo'`.
-- Salt-okunur kullanıcıyla DML doğrulaması iki veritabanında da yetki hatası verir (`permission denied for table siparis`, `The DELETE permission was denied …`); Trino'daki davranışla aynı.
+- **`profile_column` ve `value_distribution` Oracle'da hiç çalışmıyordu.** Araçlar nesne adlarını tırnaklı ve küçük harfli üretiyordu (`"dwh"."musteri"`); Oracle tırnaksız oluşturulan adları büyük harfle saklar ve tırnaklı küçük harfli adı bulamaz (`ORA-00942`, `ORA-00904`). Adlar artık veritabanının kendi yazımına çevriliyor (`Database.denormalize`); diğer veritabanlarında değişiklik yok.
+- **Oracle'da `SYSTEM`/`SYSAUX` tablespace'indeki tablolar keşif araçlarında görünmez.** SQLAlchemy bunları tablo listesinden bilerek çıkarır. Oracle Free "lite" imajında `USERS` tablespace'i olmadığı için tohum betiği ayrı bir test tablespace'i (`DWH_TEST`) oluşturur. Gerçek ambarlarda tablolar zaten kendi tablespace'lerindedir.
+- Salt-okunur kullanıcıyla DML doğrulaması üç veritabanında da yetki hatası verir (`permission denied for table siparis`, `The DELETE permission was denied …`, `ORA-41900: missing DELETE privilege …`); Trino'daki davranışla aynı.
 
 Veritabanı gerektirmeyen karşılıkları normal test koşusundadır: `tests/test_validate_compile.py` (gönderilen ifadelerin sırası, ayarın geri alınması, DDL'in reddi), `tests/test_dialects_offline.py` (lehçe kararları) ve `tests/test_container_kits_offline.py` (yerel olmayan hedefin reddi, lisans kabulünün kullanıcıya bırakılması).
 
@@ -451,7 +453,7 @@ COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar 
 
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
 
-- **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme henüz test edilmedi. PostgreSQL 17 ve SQL Server 2022 container'da uçtan uca test edildi (bkz. [Desteklenen veritabanları](#desteklenen-veritabanları)). Oracle için kit ve testler yazıldı ama henüz hiçbir container'da çalıştırılmadı; MySQL, Snowflake ve BigQuery hiç test edilmedi.
+- **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme henüz test edilmedi. PostgreSQL 17, SQL Server 2022 ve Oracle Database Free 23.26 container'da uçtan uca test edildi (bkz. [Desteklenen veritabanları](#desteklenen-veritabanları)); bunlar boş birer test container'ıdır, gerçek bir kurulumun yetki ve nesne yapısını temsil etmez. MySQL, Snowflake ve BigQuery hiç test edilmedi.
 - **PII tespiti kolon adına dayanır.** Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir. `dwh_kesif.py --pii-oner` listeyi hazırlamaya yardım eder; yine de ada ve tipe bakan bir tahmindir, kolonun içeriğini görmez.
 - **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler regex ile yakalanmaz; istem DLP'sinde isteğe bağlı Türkçe NER katmanı (`DWH_GUARD_NER`) bunları sezgisel olarak yakalar. Araç çıktısında bu katman kullanılmaz: serbest metin kolonlarının değerleri zaten gizlenir.
 - **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir.
@@ -462,7 +464,7 @@ COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar 
 - **Hook'lar, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Hook'a gelen `tool_response` iki biçimde geliyor: metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor.
   İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi; hook hataları Claude Code'da engelleyici değil. Bu yüzden `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) hook'ları kapalı başarısızlık (fail-closed) ile çalışır. Yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görebilir.
 - **HTTP hız sınırlaması IP bazlıdır.** Reverse proxy arkasında tüm istemciler aynı IP'den gelir; hatalı token kullanan bir istemci herkesi geçici olarak kilitleyebilir. Bu durumda `auth_rate_limit: 0` ile kapatıp sınırlamayı proxy'de yapın. Bellek sınırlıdır: süresi dolan IP kayıtları silinir ve en fazla 10.000 IP izlenir (en eski başarısızlığı olan düşer).
-- `validate_sql`: SQL Server yolu (`SET SHOWPLAN_XML`) gerçek SQL Server 2022'de doğrulandı; `GRANT SHOWPLAN` gerekir. Oracle yolu (`DBMS_SQL.PARSE`) yalnızca sahte bağlantıyla birim testlerinden geçti, gerçek Oracle'da henüz doğrulanmadı; plan dönmez. BigQuery için derleme yolu yok.
+- `validate_sql`: SQL Server yolu (`SET SHOWPLAN_XML`) gerçek SQL Server 2022'de doğrulandı; `GRANT SHOWPLAN` gerekir. Oracle yolu (`DBMS_SQL.PARSE`) gerçek Oracle Database Free 23.26'da doğrulandı; plan dönmez. BigQuery için derleme yolu yok.
 - Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız (insan) red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py`, `tests/test_trino_offline.py` ve `evals/scenarios.yaml` dosyalarındadır.
 
 ## Dosyalar
@@ -475,7 +477,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                586 test (+16 Trino, +91 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                587 test (+16 Trino, +91 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları, lehçe kararları,
                       skill kalıpları (her kalıp run_check'ten geçmeli)

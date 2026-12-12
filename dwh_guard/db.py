@@ -35,6 +35,17 @@ class Database:
     def inspector(self):
         return inspect(self.engine)
 
+    def denormalize(self, name: str | None) -> str | None:
+        """SQLAlchemy'nin bildirdiği adı veritabanındaki gerçek yazımına çevirir.
+
+        Oracle (ve Snowflake) tırnaksız adları BÜYÜK harfle saklar; SQLAlchemy bunları küçük harfle
+        bildirir (MUSTERI -> musteri). Araçlar adı tırnak içinde yazdığı için geri çevrilmezse
+        `"dwh"."musteri"` aranır ve bulunamaz (ORA-00942). Diğer veritabanlarında ad değişmez."""
+        dialect = getattr(self.engine, "dialect", None)
+        if name and getattr(dialect, "requires_name_normalize", False):
+            return dialect.denormalize_name(name)
+        return name
+
     def _run_session_init(self, conn) -> None:
         for s in self.session_init_sql:
             conn.exec_driver_sql(s, execution_options=_NO_PARAMS)

@@ -22,6 +22,10 @@ from container_common import URUN_ROWS, load_env, require_local_host, retry_unti
 KIT = "oracle-test"
 SERVICE = "FREEPDB1"
 DEFAULT_PORT = 51521
+# Oracle Free "lite" imajında USERS tablespace'i yoktur; kullanıcıların varsayılanı SYSTEM olur.
+# SQLAlchemy SYSTEM/SYSAUX içindeki tabloları tablo listesinden çıkarır (exclude_tablespaces), yani
+# keşif araçları onları görmez. Gerçek ambarlar gibi ayrı bir tablespace kullanılır.
+TABLESPACE = "DWH_TEST"
 
 TABLES = [
     """CREATE TABLE dwh.musteri (
@@ -70,6 +74,19 @@ def _drop_user(cur, name: str) -> None:
             raise
 
 
+def _ensure_tablespace(cur) -> None:
+    """DWH_TEST tablespace'i yoksa, SYSTEM veri dosyasının yanında oluşturur."""
+    cur.execute("SELECT COUNT(*) FROM dba_tablespaces WHERE tablespace_name = :n", {"n": TABLESPACE})
+    if cur.fetchone()[0]:
+        return
+    cur.execute("SELECT file_name FROM dba_data_files WHERE tablespace_name = 'SYSTEM' FETCH FIRST 1 ROWS ONLY")
+    folder = cur.fetchone()[0].rsplit("/", 1)[0]
+    if "'" in folder:
+        raise RuntimeError("Beklenmeyen veri dosyası yolu")
+    cur.execute(f"CREATE TABLESPACE {TABLESPACE} DATAFILE '{folder}/{TABLESPACE.lower()}01.dbf' "
+                "SIZE 32M AUTOEXTEND ON NEXT 16M MAXSIZE 512M")
+
+
 def _date(v):
     return dt.date.fromisoformat(v) if v else None
 
@@ -85,8 +102,9 @@ def seed(host: str = "localhost", port: int = DEFAULT_PORT) -> dict:
         _drop_user(cur, "ai_readonly")
         _drop_user(cur, "dwh")
         # Parolalar test.env'de üretilmiş alfasayısal metinlerdir (DDL bağlama değişkeni almaz)
-        cur.execute(f'CREATE USER dwh IDENTIFIED BY "{env["DWH_PASSWORD"]}"')
-        cur.execute("GRANT UNLIMITED TABLESPACE TO dwh")
+        _ensure_tablespace(cur)
+        cur.execute(f'CREATE USER dwh IDENTIFIED BY "{env["DWH_PASSWORD"]}" DEFAULT TABLESPACE {TABLESPACE} '
+                    f'QUOTA UNLIMITED ON {TABLESPACE}')
         cur.execute(f'CREATE USER ai_readonly IDENTIFIED BY "{env["AI_READONLY_PASSWORD"]}"')
         for s in TABLES:
             cur.execute(s)

@@ -499,6 +499,26 @@ def test_tsql_and_oracle_servers_build_without_drivers(tmp_path):
         assert eng.log == []
 
 
+# ---------- Oracle: tırnaklı adlar gerçek yazımıyla ----------
+def test_denormalize_only_changes_names_on_uppercasing_databases():
+    """Oracle tırnaksız adları büyük harfle saklar, SQLAlchemy küçük harfle bildirir. Araçlar adı
+    tırnak içinde yazdığı için geri çevrilir; yoksa "dwh"."musteri" aranır (ORA-00942; Oracle
+    container testinde bulundu). Karma harfli (tırnakla oluşturulmuş) adlar ve diğer lehçeler değişmez."""
+    from sqlalchemy.dialects import mssql, oracle, postgresql
+
+    def db_for(dialect):
+        db, eng = fake_db()
+        eng.dialect = dialect
+        return db
+
+    ora = db_for(oracle.dialect())
+    assert [ora.denormalize(n) for n in ("musteri", "dwh", "MUSTERI", "Urun", None)] == [
+        "MUSTERI", "DWH", "MUSTERI", "Urun", None]
+    for other in (db_for(postgresql.dialect()), db_for(mssql.dialect()), fake_db()[0],
+                  Database("sqlite://", [])):
+        assert [other.denormalize(n) for n in ("musteri", "Urun", "DWH", None)] == ["musteri", "Urun", "DWH", None]
+
+
 # ---------- '%' içeren SQL (LIKE) ----------
 def test_raw_sql_is_sent_without_parameter_list():
     """Parametresiz SQL sürücüye parametre listesi OLMADAN gider: psycopg/MySQL sürücüleri parametre
