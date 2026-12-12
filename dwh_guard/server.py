@@ -43,7 +43,8 @@ Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi A
     PARTITION BY, LENGTH() içinde kullanılabilir; literal ile karşılaştırma/LIKE/IN/MIN/MAX yasak.
   * PII desenine uyan alias adları (ör. tckn_sayisi) kullanmayın; PII sanılıp reddedilir.
   * Sonuçta DB'den gelen serbest metin gizlenir; SQL'de sizin yazdığınız literal'ler ('OK'/'HATA') döner.
-- validate_sql: ETL/DML SQL'ini ÇALIŞTIRMADAN derler (EXPLAIN) ve run_check uyumluluğunu söyler.
+- validate_sql: ETL/DML SQL'ini ÇALIŞTIRMADAN derler (EXPLAIN; SQL Server'da SHOWPLAN, Oracle'da
+  DBMS_SQL.PARSE) ve run_check uyumluluğunu söyler.
 - Aynı sorguyu yalnızca değerleri değiştirerek tekrarlamak (ikili arama), art arda reddedilen sorgular ve
   k-anonimlik sınırını yoklamak risk uyarısı olarak denetim kaydına yazılır; veri araçları geçici olarak
   kapatılabilir.
@@ -57,10 +58,44 @@ _EXPLAIN_PREFIX = {
     "postgres": "EXPLAIN ", "trino": "EXPLAIN (TYPE VALIDATE) ", "mysql": "EXPLAIN ",
     "sqlite": "EXPLAIN QUERY PLAN ", "snowflake": "EXPLAIN ", "oracle": None, "tsql": None,
 }
+# EXPLAIN öneki olmayan lehçelerde çalıştırmadan derleme yöntemi (bkz. db.Database):
+#   tsql   -> SET SHOWPLAN_XML ON ... OFF (oturum ayarı; havuza sızmaması db katmanında garanti edilir)
+#   oracle -> DBMS_SQL.PARSE (EXPLAIN PLAN, PLAN_TABLE'a yazdığı için kullanılmaz)
+_COMPILE_ONLY = {"tsql": "showplan", "oracle": "parse"}
 _EXPLAINABLE = tuple(getattr(exp, n) for n in
                      ("Select", "Union", "Intersect", "Except", "Insert", "Update", "Delete", "Merge")
                      if hasattr(exp, n))
 HIDDEN_TEXT = "[METİN GİZLENDİ]"
+_SHOWPLAN_TOKEN = re.compile(r"<(?:RelOp|StmtSimple)\b[^>]*>|</RelOp>")
+_XML_ATTR = re.compile(r'(\w+)="([^"]*)"')
+
+
+def summarize_showplan(xml: str, max_lines: int = 80) -> list[str]:
+    """SQL Server SHOWPLAN_XML çıktısından yalnızca operatör ağacını çıkarır.
+
+    Tahmini satır sayıları ve maliyetler BİLEREK alınmaz: istatistik histogramından gelirler ve
+    literal'li bir koşulun kaç satır tuttuğunu (değer yoklama) ele verebilirler."""
+    lines: list[str] = []
+    depth = 0
+    for m in _SHOWPLAN_TOKEN.finditer(xml):
+        tok = m.group(0)
+        if tok.startswith("</"):
+            depth = max(0, depth - 1)
+            continue
+        attrs = dict(_XML_ATTR.findall(tok))
+        if tok.startswith("<StmtSimple"):
+            depth = 0
+            label = attrs.get("StatementType", "?")
+        else:
+            phys, logical = attrs.get("PhysicalOp", "?"), attrs.get("LogicalOp", "")
+            label = phys if logical in ("", phys) else f"{phys} ({logical})"
+        if len(lines) < max_lines:
+            lines.append("  " * depth + label)
+        if tok.startswith("<RelOp") and not tok.endswith("/>"):
+            depth += 1
+        elif tok.startswith("<StmtSimple"):
+            depth = 1
+    return lines
 
 
 def suppress_free_text(v: Any, literals: set[str]) -> Any:
@@ -386,8 +421,9 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
 
     @server.tool()
     def validate_sql(sql: str) -> dict:
-        """SQL'i ÇALIŞTIRMADAN doğrular: sözdizimi, EXPLAIN ile derleme (tablo/kolon var mı)
-        ve run_check kurallarına uygunluk. ETL/DML SQL'i yazarken kullanın."""
+        """SQL'i ÇALIŞTIRMADAN doğrular: sözdizimi, derleme (tablo/kolon var mı; EXPLAIN,
+        SQL Server'da SHOWPLAN, Oracle'da DBMS_SQL.PARSE) ve run_check kurallarına uygunluk.
+        ETL/DML SQL'i yazarken kullanın."""
         def fn():
             try:
                 stmts = [x for x in sqlglot.parse(sql, read=cfg.dialect) if x is not None]
@@ -407,18 +443,41 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 out["run_check_uyumlu"] = False
                 out["run_check_nedeni"] = str(e)
             prefix = cfg.validate_prefix or _EXPLAIN_PREFIX.get(cfg.dialect)
-            if prefix is None:
+            # validate_prefix verilmişse eski davranış: önek + ifade (kullanıcının bilinçli seçimi)
+            mode = None if prefix else _COMPILE_ONLY.get(cfg.dialect)
+            create_as_select = isinstance(tree, exp.Create) and isinstance(tree.expression, exp.Select)
+            if prefix is None and mode is None:
                 out["derleme"] = f"{cfg.dialect} için EXPLAIN desteklenmiyor (prototip)."
-            elif not isinstance(tree, _EXPLAINABLE) and not (
-                    isinstance(tree, exp.Create) and isinstance(tree.expression, exp.Select)):
+            elif not isinstance(tree, _EXPLAINABLE) and not create_as_select:
                 out["derleme"] = f"{type(tree).__name__} türü EXPLAIN ile doğrulanmaz."
-            else:
+            elif mode is None:
                 try:
                     _, rows = db.execute(prefix + tree.sql(dialect=cfg.dialect), 200)
                     # Trino/PostgreSQL planı tek hücrede çok satırlı metin olabilir
                     plan = [line for r in rows for line in " | ".join(str(x) for x in r).splitlines()][:80]
                     out["derleme"] = "OK"
                     out["plan"] = plan
+                except Exception as e:
+                    out["derleme"] = "HATA"
+                    out["hata"] = sanitize_error(e, sql)
+            else:
+                # SQL Server / Oracle: DDL bu yollara HİÇ gönderilmez (Oracle'da DBMS_SQL.PARSE DDL'i
+                # ayrıştırırken çalıştırır). CREATE ... AS SELECT için yalnızca içteki sorgu derlenir.
+                target = tree.expression if create_as_select else tree
+                stmt = target.sql(dialect=cfg.dialect)
+                try:
+                    if mode == "showplan":
+                        _, rows = db.showplan_tsql(stmt)
+                        out["plan"] = summarize_showplan(" ".join(str(x) for r in rows for x in r))
+                        out["derleme_yontemi"] = "SET SHOWPLAN_XML (tahmini plan; ifade çalıştırılmadı)"
+                    else:
+                        db.parse_only_oracle(stmt)
+                        out["plan"] = []
+                        out["derleme_yontemi"] = ("DBMS_SQL.PARSE (yalnızca ayrıştırma; plan üretilmez, "
+                                                  "PLAN_TABLE'a yazılmaz)")
+                    out["derleme"] = "OK"
+                    if create_as_select:
+                        out["derleme_notu"] = "CREATE çalıştırılmadı; yalnızca içteki SELECT derlendi."
                 except Exception as e:
                     out["derleme"] = "HATA"
                     out["hata"] = sanitize_error(e, sql)

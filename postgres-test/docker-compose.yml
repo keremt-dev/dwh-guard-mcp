@@ -1,0 +1,17 @@
+# Tek kullanımlık PostgreSQL test ortamı (Podman ya da Docker Compose).
+#   podman compose -f postgres-test/docker-compose.yml up -d
+# Kullanıcılar:
+#   postgres     -> tohum verisini yazar (parola: test.env)
+#   ai_readonly  -> dwh-guard'ın kullandığı salt-okunur rol (seed_postgres.py oluşturur; email kolonuna yetkisi yok)
+# Port yalnızca 127.0.0.1'e açılır. test.env, yalnızca bu container için üretilmiş test parolalarını içerir.
+# Sürümü sabitlemek için: $env:POSTGRES_VERSION = "17-alpine"
+services:
+  postgres:
+    image: docker.io/library/postgres:${POSTGRES_VERSION:-17-alpine}
+    container_name: dwh-guard-postgres
+    env_file:
+      - test.env
+    environment:
+      POSTGRES_DB: dwhtest
+    ports:
+      - "127.0.0.1:${POSTGRES_TEST_PORT:-55432}:5432"

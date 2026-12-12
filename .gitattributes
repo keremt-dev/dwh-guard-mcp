@@ -1,0 +1,2 @@
+# Container env dosyaları her platformda LF kalmalı: CRLF olursa --env-file parolaya \r ekler.
+*-test/test.env text eol=lf
