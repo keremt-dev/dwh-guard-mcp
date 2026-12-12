@@ -126,7 +126,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     )
     risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
     guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
-                     cfg.allowed_catalogs)
+                     cfg.allowed_catalogs, cfg.allowed_qualified_functions)
     server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
 
     def effective_allowed_schemas() -> list[str] | None:
@@ -395,6 +395,9 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             g = guard.check(sql)
             if CLIENT_SCHEMAS.get() is not None and g.tree is not None:
                 guard.check_tables(g.tree, set(effective_allowed_schemas() or []))
+                # Oracle: token şemalarıyla yapılan denetim şemasız adları niteleyebilir; çalıştırılan
+                # SQL denetlenen ağaçtan üretilsin.
+                g.sql = g.tree.sql(dialect=cfg.dialect)
             exec_sql = g.sql
             hidden: list[str] = []
             if cfg.run_check_min_rows > 0 and g.has_value_aggs and g.tree is not None:

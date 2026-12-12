@@ -50,6 +50,15 @@ def single_session_rw(kit):
     db.engine.dispose()
 
 
+@pytest.fixture()
+def raw_ro(kit):
+    """Guard'sız, salt-okunur (AI_READONLY) bağlantı: "guard olmasaydı ne olurdu" kontrol sorguları."""
+    from dwh_guard.db import Database
+    db = Database(kit.cfg.db_url, kit.cfg.session_init_sql, pool_size=1, max_overflow=0)
+    yield db
+    db.engine.dispose()
+
+
 def _table_exists(db, name: str) -> bool:
     _, rows = db.query("SELECT COUNT(*) FROM all_tables WHERE owner = 'DWH' AND table_name = :n",
                        {"n": name.upper()}, 1)
@@ -78,6 +87,75 @@ class TestOracle(GuardContract):
     def test_system_schemas_rejected(self, kit):
         for sql in ("SELECT COUNT(*) FROM sys.all_users", "SELECT COUNT(*) FROM system.help"):
             assert kit.check(sql)["durum"] == "REDDEDILDI", sql
+
+    # ---------- Oracle'a özgü guard kuralları: her biri guard'sız kontrol sorgusuyla birlikte ----------
+    def test_package_functions_run_without_guard_but_are_rejected(self, kit, raw_ro):
+        """Kontrol: salt-okunur kullanıcı paket fonksiyonlarını çalıştırabiliyor (EXECUTE PUBLIC'te);
+        DBMS_XMLGEN.GETXML metin olarak verilen sorguyu çalıştırıp sonucu döndürüyor."""
+        assert 1 <= raw_ro.execute("SELECT DBMS_RANDOM.VALUE(1, 2) FROM dual", 1)[1][0][0] <= 2
+        xml = raw_ro.execute(
+            "SELECT DBMS_LOB.SUBSTR(DBMS_XMLGEN.GETXML('SELECT COUNT(*) AS c FROM dwh.musteri'), 200, 1) FROM dual",
+            1)[1][0][0]
+        assert "<C>500</C>" in xml, xml
+        # parantezsiz paket fonksiyonu gerçekten çağrı olarak çözülüyor
+        raw_ro.execute("SELECT COUNT(*) FROM dwh.musteri WHERE musteri_id > DBMS_RANDOM.RANDOM", 1)
+        for sql in ("SELECT MAX(DBMS_RANDOM.VALUE(1, 2)) AS r FROM dual",
+                    "SELECT MAX(LENGTH(DBMS_XMLGEN.GETXML('SELECT tckn FROM dwh.musteri'))) AS l FROM dual",
+                    "SELECT MAX(DBMS_LOB.SUBSTR(sehir, 10, 1)) AS s FROM dwh.musteri",
+                    "SELECT COUNT(*) AS n FROM dwh.musteri WHERE musteri_id > DBMS_RANDOM.RANDOM"):
+            r = kit.check(sql)
+            assert r["durum"] == "REDDEDILDI", (sql, r)
+
+    def test_dblink_syntax_is_a_dblink_for_oracle_and_is_rejected(self, kit, raw_ro):
+        """Kontrol: Oracle iki yazımı da veritabanı bağlantısı sayıyor (bağlantı tanımlı olmadığı için
+        ORA-02019); boşluklu yazım sqlglot'ta alias gibi ayrıştırılsa da guard ikisini de reddediyor."""
+        for table in ("dwh.musteri@uzak", "dwh.musteri @uzak"):
+            with pytest.raises(Exception, match="ORA-02019"):
+                raw_ro.execute(f"SELECT COUNT(*) FROM {table}", 1)
+            r = kit.check(f"SELECT COUNT(*) AS n FROM {table}")
+            assert r["durum"] == "REDDEDILDI" and "dblink" in r["neden"], r
+
+    def test_dictionary_views_readable_without_guard_but_rejected(self, kit, raw_ro):
+        """Kontrol: şemasız sözlük görünümleri genel eş anlamlı üzerinden okunabiliyor
+        (oturumun geçerli şeması DWH olsa da)."""
+        for view in ("all_tables", "all_users", "user_tab_columns", "session_privs"):
+            raw_ro.execute(f"SELECT COUNT(*) FROM {view}", 1)
+            r = kit.check(f"SELECT COUNT(*) AS n FROM {view}")
+            assert r["durum"] == "REDDEDILDI" and "sözlüğü" in r["neden"], (view, r)
+        assert raw_ro.execute("SELECT COUNT(*) FROM all_users", 1)[1][0][0] > 0
+
+    def test_public_synonym_to_other_schema_is_cut_off_by_schema_pinning(self, kit, raw_ro, single_session_rw):
+        """İzinli şemanın DIŞINDAKİ bir tabloya işaret eden genel eş anlamlı (sözlük görünümü değil):
+        guard olmadan şemasız adla okunuyor; guard adı dwh'ye sabitlediği için ORA-00942 alıyor.
+        Nesneler yalnızca bu tek kullanımlık container'da oluşturulur ve test sonunda silinir."""
+        ddl = single_session_rw
+        with ddl.engine.connect() as c:
+            c.exec_driver_sql("CREATE TABLE system.dwh_guard_gizli (id NUMBER)")
+            c.exec_driver_sql("INSERT INTO system.dwh_guard_gizli SELECT LEVEL FROM dual CONNECT BY LEVEL <= 3")
+            c.commit()
+            c.exec_driver_sql("CREATE PUBLIC SYNONYM dwh_guard_gizli FOR system.dwh_guard_gizli")
+            c.exec_driver_sql("GRANT READ ON system.dwh_guard_gizli TO ai_readonly")
+        try:
+            assert raw_ro.execute("SELECT COUNT(*) FROM dwh_guard_gizli", 1)[1][0][0] == 3      # kontrol
+            r = kit.check("SELECT COUNT(*) AS n FROM dwh_guard_gizli")
+            assert r["durum"] == "HATA" and "ORA-00942" in r["hata"], r
+            assert kit.check("SELECT COUNT(*) AS n FROM system.dwh_guard_gizli")["durum"] == "REDDEDILDI"
+        finally:
+            with ddl.engine.connect() as c:
+                c.exec_driver_sql("DROP PUBLIC SYNONYM dwh_guard_gizli")
+                c.exec_driver_sql("DROP TABLE system.dwh_guard_gizli PURGE")
+
+    def test_pinned_and_qualified_names_run_on_the_engine(self, kit):
+        r = kit.check("SELECT COUNT(*) AS n FROM musteri")
+        assert r["sonuc"]["n"] == 500 and "FROM dwh.musteri" in r["calistirilan_sql"], r
+        for sql in ("SELECT COUNT(musteri.musteri_id) AS n FROM musteri",
+                    "SELECT COUNT(dwh.musteri.musteri_id) AS n FROM musteri",
+                    "SELECT COUNT(m.musteri_id) AS n FROM musteri m WHERE EXISTS "
+                    "(SELECT 1 FROM siparis s WHERE s.musteri_id = m.musteri_id) OR m.musteri_id IS NOT NULL",
+                    "WITH d AS (SELECT m.musteri_id FROM musteri m) SELECT COUNT(d.musteri_id) AS n FROM d"):
+            ok = kit.check(sql)
+            assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500, (sql, ok)
+        assert kit.check("SELECT COUNT(*) AS n FROM dual")["sonuc"]["n"] == 1
 
     # ---------- validate_sql: DBMS_SQL.PARSE ----------
     def test_validate_reports_method_and_no_plan(self, kit):
