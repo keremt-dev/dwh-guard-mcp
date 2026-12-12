@@ -1,0 +1,22 @@
+# Tek kullanımlık SQL Server test ortamı (Podman ya da Docker Compose).
+#
+# LİSANS: Bu imaj Microsoft SQL Server lisans koşullarının kabulünü ister. Kabul BU DOSYADA YAPILMAZ;
+# koşulları okuyup kabul ediyorsanız değişkeni kendiniz verin:
+#   $env:ACCEPT_EULA = "Y"; podman compose -f mssql-test/docker-compose.yml up -d
+# Koşullar: https://go.microsoft.com/fwlink/?linkid=857698  (Developer sürümü: yalnızca geliştirme ve test)
+#
+# Kullanıcılar:
+#   sa           -> tohum verisini yazar (parola: test.env)
+#   ai_readonly  -> dwh-guard'ın kullandığı salt-okunur oturum (seed_mssql.py oluşturur; SELECT + SHOWPLAN)
+# Port yalnızca 127.0.0.1'e açılır. test.env, yalnızca bu container için üretilmiş test parolalarını içerir.
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:${MSSQL_VERSION:-2022-latest}
+    container_name: dwh-guard-mssql
+    env_file:
+      - test.env
+    environment:
+      ACCEPT_EULA: "${ACCEPT_EULA:?SQL Server lisans kosullarini kabul ediyorsaniz ACCEPT_EULA=Y verin}"
+      MSSQL_PID: Developer
+    ports:
+      - "127.0.0.1:${MSSQL_TEST_PORT:-51433}:1433"

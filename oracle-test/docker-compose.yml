@@ -1,0 +1,20 @@
+# Tek kullanımlık Oracle Database Free test ortamı (Podman ya da Docker Compose).
+#
+# LİSANS: İmaj Oracle Free Use Terms and Conditions kapsamındadır; indirmeden önce koşulları okuyun:
+#   https://www.oracle.com/downloads/licenses/oracle-free-license.html
+#   podman compose -f oracle-test/docker-compose.yml up -d
+#
+# Kullanıcılar:
+#   system       -> tohum verisini yazar (parola: test.env içindeki ORACLE_PWD)
+#   dwh          -> tabloların sahibi şema
+#   ai_readonly  -> dwh-guard'ın kullandığı salt-okunur kullanıcı (seed_oracle.py oluşturur; CREATE SESSION + READ)
+# Port yalnızca 127.0.0.1'e açılır. test.env, yalnızca bu container için üretilmiş test parolalarını içerir.
+# İlk açılış 1-3 dakika sürebilir. Tam imaj için: $env:ORACLE_FREE_TAG = "latest"
+services:
+  oracle:
+    image: container-registry.oracle.com/database/free:${ORACLE_FREE_TAG:-latest-lite}
+    container_name: dwh-guard-oracle
+    env_file:
+      - test.env
+    ports:
+      - "127.0.0.1:${ORACLE_TEST_PORT:-51521}:1521"

@@ -1,0 +1,30 @@
+# oracle-test/docker-compose.yml içindeki test Oracle'ı için dwh-guard yapılandırması.
+# Parola test.env'den gelir (yalnızca yerel test container'ı için üretilmiş değer).
+database:
+  url: oracle+oracledb://ai_readonly:${AI_READONLY_PASSWORD}@localhost:51521/?service_name=FREEPDB1
+  allowed_schemas: [dwh]              # Oracle'da DWH olarak saklanır; SQLAlchemy küçük harfle bildirir
+  default_schema: dwh
+  session_init_sql:
+    - ALTER SESSION SET CURRENT_SCHEMA = DWH      # şemasız adlar DWH'de çözülsün
+  # validate_sql: DBMS_SQL.PARSE ile yalnızca ayrıştırılır (PLAN_TABLE'a yazan EXPLAIN PLAN kullanılmaz).
+  # Ek yetki gerekmez: DBMS_SQL üzerinde EXECUTE varsayılan olarak PUBLIC'e verilidir.
+
+pii:
+  column_patterns:
+    - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
+    - "(?i)^(ad|adi|soyad|soyadi|ad_soyad|unvan|first_name|last_name|full_name)$"
+    - "(?i)e_?mail|eposta|e_posta"
+    - "(?i)telefon|tel_no|phone|gsm|cep"
+    - "(?i)adres|address"
+    - "(?i)dogum|birth"
+  columns:
+    - dwh.musteri.notlar
+
+limits:
+  k_anonymity: 5
+  max_distinct_for_distribution: 200
+  max_top_n: 50
+
+audit:
+  path: ../logs/audit-oracle.jsonl
+  include_results: true

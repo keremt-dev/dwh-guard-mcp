@@ -1,0 +1,150 @@
+"""SQL Server entegrasyon testleri. MSSQL_TEST_HOST tanımlı değilse atlanır.
+
+Tek kullanımlık test SQL Server'ı gerekir (mssql-test/docker-compose.yml): tohumlama tabloları siler.
+Paylaşılan / müşteri veritabanında ÇALIŞTIRMAYIN; hedef yerel (localhost) değilse testler çalışmaz.
+
+  .\\mssql-test\\run_mssql_test.ps1 -AcceptEula
+  # ya da çalışan container'a karşı:
+  $env:MSSQL_TEST_HOST="localhost"; $env:MSSQL_TEST_PORT="51433"; pytest -q -rA tests/test_mssql_integration.py
+"""
+import os
+import sys
+from pathlib import Path
+from urllib.parse import quote_plus
+
+import pytest
+
+from container_common import GuardContract, Kit, ipv4_loopback, load_env, load_kit_config, require_local_host
+
+HOST = os.environ.get("MSSQL_TEST_HOST")
+PORT = int(os.environ.get("MSSQL_TEST_PORT", "51433"))
+pytestmark = pytest.mark.skipif(not HOST, reason="MSSQL_TEST_HOST tanımlı değil (SQL Server test ortamı yok)")
+
+ROOT = Path(__file__).resolve().parent.parent
+KIT = "mssql-test"
+sys.path.insert(0, str(ROOT / KIT))
+
+
+@pytest.fixture(scope="module")
+def kit(tmp_path_factory):
+    require_local_host(HOST)
+    import seed_mssql
+    if os.environ.get("MSSQL_TEST_SKIP_SEED") != "1":
+        info = seed_mssql.seed(HOST, PORT)
+        assert info["satirlar"]["musteri"] == 500
+    tmp, env = tmp_path_factory.mktemp("mssql"), load_env(KIT)
+    tail = (f"@{ipv4_loopback(HOST)}:{PORT}/{seed_mssql.DATABASE}?driver={quote_plus(seed_mssql.odbc_driver())}"
+            "&Encrypt=yes&TrustServerCertificate=yes")
+    ro = load_kit_config(KIT, "config.mssql-test.yaml",
+                         "mssql+pyodbc://ai_readonly:${AI_READONLY_PASSWORD}" + tail, tmp / "ro.jsonl", env)
+    rw = load_kit_config(KIT, "config.mssql-test.yaml",
+                         "mssql+pyodbc://sa:${MSSQL_SA_PASSWORD}" + tail, tmp / "rw.jsonl", env)
+    return Kit(ro, rw)
+
+
+@pytest.fixture()
+def single_conn_db(kit):
+    """Havuzunda TEK bağlantı olan Database: art arda çağrılar kesinlikle aynı oturumu kullanır."""
+    from dwh_guard.db import Database
+    db = Database(kit.cfg.db_url, kit.cfg.session_init_sql, pool_size=1, max_overflow=0)
+    yield db
+    db.engine.dispose()
+
+
+class TestMssql(GuardContract):
+    # ---------- lehçeye özgü guard kararları, gerçek motorda ----------
+    def test_top(self, kit):
+        ok = kit.check("SELECT TOP 1 COUNT(*) AS n FROM dwh.musteri")
+        assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500, ok
+        assert kit.check("SELECT TOP 5 musteri_id FROM dwh.musteri")["durum"] == "REDDEDILDI"
+
+    def test_try_cast_and_convert(self, kit):
+        r = kit.check("SELECT SUM(TRY_CAST(tutar AS FLOAT)) AS toplam, MAX(CONVERT(VARCHAR(50), durum)) AS d, "
+                      "COUNT(*) AS n FROM dwh.siparis")
+        s = r["sonuc"]
+        assert r["durum"] == "OK" and s["toplam"] > 0 and s["d"] == "[METİN GİZLENDİ]" and s["n"] > 0, r
+        for sql in ("SELECT COUNT(*) FROM dwh.musteri WHERE CONVERT(VARCHAR(20), tckn) = '10000000146'",
+                    "SELECT COUNT(*) FROM dwh.musteri WHERE TRY_CAST(tckn AS BIGINT) > 5",
+                    "SELECT MAX(CHARINDEX('a', sehir)) FROM dwh.musteri",
+                    "SELECT MAX(PATINDEX('%a%', sehir)) FROM dwh.musteri"):
+            assert kit.check(sql)["durum"] == "REDDEDILDI", sql
+
+    def test_system_objects_and_commands_rejected(self, kit):
+        for sql in ("SELECT COUNT(*) FROM sys.objects",
+                    "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS",
+                    "SELECT COUNT(*) FROM OPENROWSET('SQLNCLI', 'x', 'SELECT 1')",
+                    "EXEC sp_who",
+                    "SELECT sehir INTO dwh.kopya FROM dwh.musteri",
+                    "SET SHOWPLAN_XML OFF"):
+            assert kit.check(sql)["durum"] == "REDDEDILDI", sql
+        assert "kopya" not in kit.tables()
+
+    # ---------- büyük/küçük harfli şema ----------
+    def test_mixed_case_schema(self, kit):
+        for schema in ("DWH_Karma", "dwh_karma"):
+            r = kit.call("list_columns", {"schema": schema})
+            assert {(k["tablo"], k["kolon"]) for k in r["kolonlar"]} == {
+                ("Urun", "UrunId"), ("Urun", "Kategori"), ("Urun", "Fiyat")}, (schema, r)
+        assert kit.call("list_columns", {"schema": "dbo"})["durum"] == "REDDEDILDI"
+
+    # ---------- validate_sql: SHOWPLAN ----------
+    def test_validate_plan_is_operator_tree_without_estimates(self, kit):
+        r = kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri WHERE sehir = 'Ankara'"})
+        assert r["derleme"] == "OK" and "SHOWPLAN" in r["derleme_yontemi"], r
+        assert r["plan"] and r["plan"][0] == "SELECT", r
+        assert not any(ch.isdigit() for line in r["plan"] for ch in line), r["plan"]
+
+    def test_validate_catches_missing_table_despite_deferred_name_resolution(self, kit):
+        """SET NOEXEC olmayan tabloyu yakalamaz (ertelenmiş ad çözümleme); SHOWPLAN yakalar."""
+        r = kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.olmayan_tablo"})
+        assert r["derleme"] == "HATA" and "olmayan_tablo" in r["hata"].lower(), r
+
+    def test_create_as_select_compiles_inner_query_only(self, kit):
+        r = kit.call("validate_sql", {"sql": "CREATE VIEW dwh.v_kanit AS SELECT sehir FROM dwh.musteri"}, rw=True)
+        assert r["derleme"] == "OK" and "CREATE çalıştırılmadı" in r["derleme_notu"], r
+        assert "v_kanit" not in {v.lower() for v in kit.call("list_tables", {}, rw=True)["viewler"]}
+
+    # ---------- SHOWPLAN ayarı havuza sızmaz ----------
+    def test_control_showplan_persists_on_a_session_without_reset(self, single_conn_db):
+        """Kontrol: ayar geri alınmazsa aynı oturumdaki sonraki sorgu ÇALIŞMAZ, plan döner."""
+        db = single_conn_db
+        with db.engine.connect() as c:
+            c.exec_driver_sql("SET SHOWPLAN_XML ON")
+        try:
+            _, rows = db.execute("SELECT COUNT(*) AS n FROM dwh.musteri", 5)
+            assert rows != [(500,)] and "ShowPlanXML" in str(rows[0][0]), rows
+        finally:
+            with db.engine.connect() as c:
+                c.exec_driver_sql("SET SHOWPLAN_XML OFF")
+        assert db.execute("SELECT COUNT(*) AS n FROM dwh.musteri", 5)[1] == [(500,)]
+
+    def test_showplan_does_not_leak_to_next_query_on_same_connection(self, single_conn_db):
+        db = single_conn_db
+        cols, rows = db.showplan_tsql("SELECT COUNT(*) FROM dwh.musteri")
+        assert "ShowPlanXML" in str(rows[0][0])
+        assert db.execute("SELECT COUNT(*) AS n FROM dwh.musteri", 5)[1] == [(500,)]
+
+    def test_showplan_does_not_leak_after_compile_error(self, single_conn_db):
+        db = single_conn_db
+        for bad in ("SELECT COUNT(*) FROM dwh.olmayan_tablo", "SELECT olmayan_kolon FROM dwh.musteri"):
+            with pytest.raises(Exception):
+                db.showplan_tsql(bad)
+            assert db.execute("SELECT COUNT(*) AS n FROM dwh.musteri", 5)[1] == [(500,)]
+
+    def test_showplan_requires_permission(self, kit):
+        """SHOWPLAN izni geri alınınca derleme açıklayıcı hata verir ve ifade çalışmaz; izin geri verilir."""
+        from sqlalchemy import create_engine
+        admin = create_engine(kit.cfg_rw.db_url, isolation_level="AUTOCOMMIT")
+        try:
+            with admin.connect() as c:
+                c.exec_driver_sql("REVOKE SHOWPLAN FROM ai_readonly")
+            try:
+                r = kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri"})
+                assert r["derleme"] == "HATA" and "showplan" in r["hata"].lower(), r
+                assert kit.check("SELECT COUNT(*) AS n FROM dwh.musteri")["sonuc"]["n"] == 500
+            finally:
+                with admin.connect() as c:
+                    c.exec_driver_sql("GRANT SHOWPLAN TO ai_readonly")
+        finally:
+            admin.dispose()
+        assert kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri"})["derleme"] == "OK"

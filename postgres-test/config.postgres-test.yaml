@@ -1,0 +1,29 @@
+# postgres-test/docker-compose.yml içindeki test PostgreSQL'i için dwh-guard yapılandırması.
+# Parola test.env'den gelir (yalnızca yerel test container'ı için üretilmiş değer).
+database:
+  url: postgresql+psycopg://ai_readonly:${AI_READONLY_PASSWORD}@localhost:55432/dwhtest
+  allowed_schemas: [dwh, dwh_karma]   # "DWH_Karma": büyük/küçük harfli şema, küçük harfle eşlenir
+  default_schema: dwh
+  session_init_sql:                   # her sorgudan önce, aynı işlemde
+    - SET TRANSACTION READ ONLY
+    - SET LOCAL statement_timeout = '30s'
+
+pii:
+  column_patterns:
+    - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
+    - "(?i)^(ad|adi|soyad|soyadi|ad_soyad|unvan|first_name|last_name|full_name)$"
+    - "(?i)e_?mail|eposta|e_posta"
+    - "(?i)telefon|tel_no|phone|gsm|cep"
+    - "(?i)adres|address"
+    - "(?i)dogum|birth"
+  columns:
+    - dwh.musteri.notlar
+
+limits:
+  k_anonymity: 5
+  max_distinct_for_distribution: 200
+  max_top_n: 50
+
+audit:
+  path: ../logs/audit-postgres.jsonl
+  include_results: true

@@ -1,0 +1,31 @@
+# mssql-test/docker-compose.yml içindeki test SQL Server'ı için dwh-guard yapılandırması.
+# Parola test.env'den gelir (yalnızca yerel test container'ı için üretilmiş değer).
+# TrustServerCertificate=yes yalnızca kendinden imzalı sertifikalı yerel test container'ı içindir.
+# 127.0.0.1: ODBC sürücüsü `localhost`'u ::1'e çözer; container portu yalnızca IPv4 loopback'te açıktır.
+database:
+  url: mssql+pyodbc://ai_readonly:${AI_READONLY_PASSWORD}@127.0.0.1:51433/dwhtest?driver=ODBC+Driver+18+for+SQL+Server&Encrypt=yes&TrustServerCertificate=yes
+  allowed_schemas: [dwh, dwh_karma]   # DWH_Karma: büyük/küçük harfli şema, küçük harfle eşlenir
+  default_schema: dwh                 # ai_readonly kullanıcısının DEFAULT_SCHEMA'sı da dwh
+  session_init_sql:
+    - SET LOCK_TIMEOUT 30000
+  # validate_sql: SET SHOWPLAN_XML ile derlenir; kullanıcıya GRANT SHOWPLAN gerekir (seed_mssql.py verir)
+
+pii:
+  column_patterns:
+    - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
+    - "(?i)^(ad|adi|soyad|soyadi|ad_soyad|unvan|first_name|last_name|full_name)$"
+    - "(?i)e_?mail|eposta|e_posta"
+    - "(?i)telefon|tel_no|phone|gsm|cep"
+    - "(?i)adres|address"
+    - "(?i)dogum|birth"
+  columns:
+    - dwh.musteri.notlar
+
+limits:
+  k_anonymity: 5
+  max_distinct_for_distribution: 200
+  max_top_n: 50
+
+audit:
+  path: ../logs/audit-mssql.jsonl
+  include_results: true
