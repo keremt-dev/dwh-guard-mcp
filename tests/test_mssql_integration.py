@@ -51,7 +51,66 @@ def single_conn_db(kit):
     db.engine.dispose()
 
 
+@pytest.fixture()
+def raw_ro(kit):
+    """Guard'sız, salt-okunur (ai_readonly) bağlantı: "guard olmasaydı ne olurdu" kontrol sorguları."""
+    from dwh_guard.db import Database
+    db = Database(kit.cfg.db_url, kit.cfg.session_init_sql, pool_size=1, max_overflow=0)
+    yield db
+    db.engine.dispose()
+
+
 class TestMssql(GuardContract):
+    # ---------- şemasız adlar (#37): her biri guard'sız kontrol sorgusuyla birlikte ----------
+    def test_compat_views_readable_without_guard_but_rejected(self, kit, raw_ro):
+        """Kontrol: uyumluluk görünümleri şemasız ve dbo önekiyle okunabiliyor (varsayılan şema dwh olsa da)."""
+        for name in ("sysobjects", "sysusers", "dbo.sysobjects"):
+            assert raw_ro.execute(f"SELECT COUNT(*) FROM {name}", 1)[1][0][0] > 0, name
+            assert kit.check(f"SELECT COUNT(*) AS n FROM {name}")["durum"] == "REDDEDILDI", name
+        for name in ("sysobjects", "syscolumns", "dwh.sysobjects"):
+            r = kit.check(f"SELECT COUNT(*) AS n FROM {name}")
+            assert r["durum"] == "REDDEDILDI" and "Sistem görünümü" in r["neden"], (name, r)
+        r = kit.check("SELECT COUNT(*) AS n FROM ##dwh_guard_genel")
+        assert r["durum"] == "REDDEDILDI" and "Geçici tablo" in r["neden"], r
+        assert kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM sysobjects"})["durum"] == "REDDEDILDI"
+
+    def test_unqualified_name_cannot_fall_back_to_dbo(self, kit, raw_ro):
+        """Şemasız ad kullanıcının varsayılan şemasında (dwh) yoksa dbo'ya düşer: guard olmadan okunuyor;
+        guard adı dwh'ye sabitlediği için "Invalid object name" alıyor.
+        Tablo yalnızca bu tek kullanımlık container'da oluşturulur ve test sonunda silinir."""
+        from sqlalchemy import create_engine
+        admin = create_engine(kit.cfg_rw.db_url, isolation_level="AUTOCOMMIT")
+        try:
+            with admin.connect() as c:
+                c.exec_driver_sql("DROP TABLE IF EXISTS dbo.dwh_guard_gizli")
+                c.exec_driver_sql("SELECT v AS id INTO dbo.dwh_guard_gizli FROM (VALUES (1), (2), (3)) x(v)")
+                c.exec_driver_sql("GRANT SELECT ON dbo.dwh_guard_gizli TO ai_readonly")
+            assert raw_ro.execute("SELECT COUNT(*) FROM dwh_guard_gizli", 1)[1][0][0] == 3      # kontrol
+            r = kit.check("SELECT COUNT(*) AS n FROM dwh_guard_gizli")
+            assert r["durum"] == "HATA" and "invalid object name" in r["hata"].lower(), r
+            assert kit.check("SELECT COUNT(*) AS n FROM dbo.dwh_guard_gizli")["durum"] == "REDDEDILDI"
+        finally:
+            with admin.connect() as c:
+                c.exec_driver_sql("DROP TABLE IF EXISTS dbo.dwh_guard_gizli")
+            admin.dispose()
+
+    def test_pinned_names_run_on_the_engine(self, kit):
+        r = kit.check("SELECT COUNT(*) AS n FROM musteri")
+        assert r["sonuc"]["n"] == 500 and "FROM dwh.musteri" in r["calistirilan_sql"], r
+        for sql in ("SELECT COUNT(musteri.musteri_id) AS n FROM musteri",
+                    "SELECT COUNT(m.musteri_id) AS n FROM musteri m WHERE EXISTS "
+                    "(SELECT 1 FROM siparis s WHERE s.musteri_id = m.musteri_id) OR m.musteri_id IS NOT NULL",
+                    "WITH d AS (SELECT m.musteri_id FROM musteri m) SELECT COUNT(d.musteri_id) AS n FROM d",
+                    "SELECT TOP 1 COUNT(*) AS n FROM musteri WITH (NOLOCK)"):
+            ok = kit.check(sql)
+            assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500, (sql, ok)
+        # UPDATE/DELETE hedefi alias ise nitelenmez; nitelenseydi "dwh.t" bulunamaz, derleme HATA verirdi
+        for sql in ("UPDATE t SET sehir = 'x' FROM musteri t WHERE t.musteri_id = 1",
+                    "DELETE t FROM siparis t WHERE t.musteri_id = 1",
+                    "UPDATE musteri SET sehir = 'x' WHERE musteri_id = 1"):
+            assert kit.call("validate_sql", {"sql": sql}, rw=True)["derleme"] == "OK", sql
+        assert kit.count("siparis") > 0 and kit.count("musteri") == 500
+
     # ---------- lehçeye özgü guard kararları, gerçek motorda ----------
     def test_top(self, kit):
         ok = kit.check("SELECT TOP 1 COUNT(*) AS n FROM dwh.musteri")

@@ -288,10 +288,11 @@ def test_no_schema_restriction_keeps_unqualified_names_as_written():
 
 
 @pytest.mark.parametrize("dialect", ["postgres", "tsql", "trino", "sqlite"])
-def test_other_dialects_keep_unqualified_names_as_written(dialect):
-    r = guard(dialect).check("SELECT COUNT(*) AS n FROM musteri")
-    assert r.sql == "SELECT COUNT(*) AS n FROM musteri" and r.tables == ["dwh.musteri"]
-    guard(dialect).check("SELECT COUNT(*) AS n FROM user_segment")
+def test_oracle_dictionary_names_are_ordinary_tables_elsewhere(dialect):
+    """Oracle sözlük deseni başka lehçelerde uygulanmaz. (Şemasız adın nitelenmesi #37 ile PostgreSQL
+    ve SQL Server'a da geldi: tests/test_unqualified_system_names.py.)"""
+    assert guard(dialect).check("SELECT COUNT(*) AS n FROM user_segment").tables == ["dwh.user_segment"]
+    assert guard(dialect).check("SELECT COUNT(*) AS n FROM all_tables").tables == ["dwh.all_tables"]
 
 
 # ====================================================================================
