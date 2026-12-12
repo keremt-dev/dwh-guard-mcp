@@ -118,7 +118,7 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
 | PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN` | Container'da uçtan uca (PostgreSQL 17, 29 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
 | SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 32 test); birim testleri (sahte bağlantı) her koşuda |
-| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 30 test); birim testleri (sahte bağlantı) her koşuda |
+| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 35 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
 | BigQuery | `bigquery://` | Yok (`validate_sql` yalnızca sözdizimi ve run_check uyumunu söyler) | Test edilmedi |
 
@@ -154,13 +154,13 @@ Oracle'da bir ad, guard'ın SQL metninde göremediği nesnelere çözülebilir: 
 - **Veritabanı bağlantıları (`@dblink`) kapalıdır.** `dwh.musteri@uzak`, boşluklu yazım (`dwh.musteri @uzak`), `fonksiyon@uzak(...)` ve `sira.NEXTVAL@uzak`, `allowed_schemas` boş olsa da reddedilir. Denetim, veritabanına gidecek SQL'in token'ları üzerindedir; metin literal'i (`'a@b'`) ve tırnaklı ad içindeki `@` etkilenmez.
 - **Şemasız adlar varsayılan şemaya sabitlenir.** Oracle şemasız adı önce oturumun geçerli şemasında, bulamazsa genel eş anlamlılarda arar (`all_tables` → `SYS.ALL_TABLES`; müşteri ortamlarında başka şemalardaki tablolara işaret eden genel eş anlamlılar da yaygındır). `allowed_schemas` doluyken guard şemasız adı `default_schema` ile niteleyip gönderir (`FROM musteri` → `FROM dwh.musteri`), böylece guard'ın izin verdiği ad ile veritabanının çözdüğü ad aynı olur. Bilinen sözlük görünümleri (`ALL_*`, `USER_*`, `DBA_*`, `CDB_*`, `DICT`, `CAT`, `SESSION_PRIVS` …) şemasız yazıldığında açık bir nedenle reddedilir; `dual` olduğu gibi kalır. CTE adları kapsamına göre çözülür: başka bir kapsamda tanımlı aynı adlı CTE, gerçek tabloyu gizleyemez.
 
-Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CONTEXT(...)`, genel eş anlamlısı olan tekil fonksiyonlar) bütün lehçelerde olduğu gibi yalnızca yasak listesinden geçer; izinli şemanın **içindeki** bir görünüm ya da özel eş anlamlı başka şemaya bakıyorsa guard bunu göremez (şemaya ne konduğu yöneticinin sorumluluğundadır). JSON nokta gösterimi (`m.belge.alan`) niteleyici kuralına takılır; `JSON_VALUE` kullanın. Bu kurallar birim testleriyle (veritabanı olmadan) doğrulandı; değişiklikten sonra Oracle container testleri yeniden koşulmadı.
+Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CONTEXT(...)`, genel eş anlamlısı olan tekil fonksiyonlar) bütün lehçelerde olduğu gibi yalnızca yasak listesinden geçer; izinli şemanın **içindeki** bir görünüm ya da özel eş anlamlı başka şemaya bakıyorsa guard bunu göremez (şemaya ne konduğu yöneticinin sorumluluğundadır). JSON nokta gösterimi (`m.belge.alan`) niteleyici kuralına takılır; `JSON_VALUE` kullanın. Bu kurallar birim testlerinin yanında Oracle Database Free 23.26 container'ında da doğrulandı (`tests/test_oracle_integration.py`); her kural guard'sız bir kontrol sorgusuyla birlikte sınanır: salt-okunur kullanıcı `DBMS_XMLGEN.GETXML` ile metin olarak verdiği sorguyu çalıştırabiliyor, `@uzak` boşluklu yazımda da veritabanı bağlantısı sayılıyor (`ORA-02019`), izinli şemanın dışındaki bir tabloya işaret eden genel eş anlamlı şemasız adla okunabiliyor. Guard üçünü de kesiyor; sonuncusunda sabitlenen ad `ORA-00942` alıyor.
 
 ## PostgreSQL, SQL Server ve Oracle container testleri
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-12, Podman 5.8.11):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 29, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 30 entegrasyon testinin tamamı geçti.
+> **Durum (2026-12-12, Podman 5.8.11):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 29, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 35 entegrasyon testinin tamamı geçti.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -494,7 +494,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                687 test (+16 Trino, +91 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                687 test (+16 Trino, +96 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
