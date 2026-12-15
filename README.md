@@ -1,4 +1,4 @@
-# dwh-guard — Yapay zeka ajanları için korumalı veri ambarı erişimi (prototip)
+# dwh-guard — Yapay zeka ajanları için korumalı veri ambarı erişimi
 
 Müşteri ağında çalışan bir **MCP sunucusu**. Claude Code (CLI ya da Desktop'taki Code sekmesi)
 müşteri veritabanına doğrudan değil, yalnızca bu sunucu üzerinden erişir. Sunucu ajana
