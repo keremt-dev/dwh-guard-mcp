@@ -1,0 +1,22 @@
+# Tek komutluk demo: sentetik veri + dwh-guard MCP sunucusu + izleme paneli
+#   docker compose up --build        (ya da: podman compose up --build)
+# MCP: http://localhost:8765/mcp · Panel: http://localhost:8766/
+# Token'lar .env'den (DWH_GUARD_DEMO_TOKEN, DWH_GUARD_DEMO_PANEL_TOKEN) okunur; yoksa her açılışta
+# rastgele üretilir ve container günlüğüne yazılır. Portlar yalnızca 127.0.0.1'e açılır.
+services:
+  dwh-guard-demo:
+    build: .
+    image: dwh-guard-mcp:demo
+    entrypoint: ["python", "-m", "dwh_guard.demo"]
+    command: ["--dir", "/app/demo-run", "--host", "0.0.0.0"]
+    environment:
+      DWH_GUARD_DEMO_TOKEN: ${DWH_GUARD_DEMO_TOKEN:-}
+      DWH_GUARD_DEMO_PANEL_TOKEN: ${DWH_GUARD_DEMO_PANEL_TOKEN:-}
+    ports:
+      - "127.0.0.1:8765:8765"
+      - "127.0.0.1:8766:8766"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8766/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6

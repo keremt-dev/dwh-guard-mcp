@@ -92,6 +92,7 @@ class Config:
     max_overflow: int | None = None
     pool_timeout: int | None = None
     risk: RiskConfig = field(default_factory=RiskConfig)   # çok-turlu çıkarım koruması
+    findings_path: str = ""                                # DQ bulgu defteri (boşsa denetim kaydının yanında)
 
     @staticmethod
     def load(path: str | os.PathLike) -> "Config":
@@ -113,6 +114,10 @@ class Config:
         aud_path = raw.get("audit", {}).get("path", "audit.jsonl")
         if not Path(aud_path).is_absolute():
             raw.setdefault("audit", {})["path"] = str(base / aud_path)
+        fnd_path = (raw.get("findings") or {}).get("path") or str(
+            Path(raw["audit"]["path"]).with_name("findings.jsonl"))
+        if not Path(fnd_path).is_absolute():
+            fnd_path = str(base / fnd_path)
         scheme = url.split(":", 1)[0].split("+", 1)[0].lower()
         dialect = db.get("sqlglot_dialect") or _DIALECTS.get(scheme)
         if not dialect:
@@ -161,4 +166,5 @@ class Config:
             max_overflow=int(pool["max_overflow"]) if "max_overflow" in pool else None,
             pool_timeout=int(pool["timeout"]) if "timeout" in pool else None,
             risk=RiskConfig.from_dict(raw.get("risk")),
+            findings_path=fnd_path,
         )

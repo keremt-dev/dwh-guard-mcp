@@ -31,9 +31,10 @@ eval = ["anthropic"]                 # yalnızca: python -m evals.run_eval --dri
 dwh-guard = "dwh_guard.server:main"
 dwh-guard-panel = "dwh_guard.panel:main"
 dwh-guard-redact = "dwh_guard.vault:main"
+dwh-guard-demo = "dwh_guard.demo:main"
 
 [tool.setuptools.packages.find]
 include = ["dwh_guard*"]
 
 [tool.setuptools.package-data]
-dwh_guard = ["panel_static/*"]
+dwh_guard = ["panel_static/*", "data/*"]

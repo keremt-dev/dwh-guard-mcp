@@ -23,6 +23,8 @@ if (-not $AcceptOracleTerms) {
 $ErrorActionPreference = "Stop"
 $kit = $PSScriptRoot
 $envFile = Join-Path $kit "test.env"
+& $Python (Join-Path $kit "..\tests\gen_test_env.py") (Split-Path $kit -Leaf)
+if ($LASTEXITCODE -ne 0) { throw "test.env üretilemedi" }
 
 if (-not $Engine) {
     if (Get-Command podman -ErrorAction SilentlyContinue) { $Engine = "podman" }

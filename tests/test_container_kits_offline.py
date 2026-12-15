@@ -89,9 +89,9 @@ def test_kit_config_loads_without_driver(kit, tmp_path):
 
 @pytest.mark.parametrize("kit", KITS)
 def test_test_env_holds_only_generated_local_passwords(kit):
+    env = load_env(kit)                                    # yoksa şablondan üretir
     text = (ROOT / kit / "test.env").read_text(encoding="utf-8")
     assert "YALNIZCA yerel" in text and "KULLANMAYIN" in text
-    env = load_env(kit)
     assert "AI_READONLY_PASSWORD" in env and "ACCEPT_EULA" not in env
     assert len(set(env.values())) == len(env)             # her parola ayrı üretilmiş
     for v in env.values():                                 # SQL Server karmaşıklık kuralı; tırnak gerektirmez
@@ -122,3 +122,12 @@ def test_license_acceptance_is_left_to_the_user():
     oracle = (ROOT / "oracle-test" / "run_oracle_test.ps1").read_text(encoding="utf-8-sig")
     assert "[switch]$AcceptOracleTerms" in oracle and "if (-not $AcceptOracleTerms)" in oracle
     assert oracle.index("if (-not $AcceptOracleTerms)") < oracle.index("container-registry.oracle.com")
+
+
+@pytest.mark.parametrize("kit", KITS)
+def test_env_template_has_no_values_and_env_is_ignored(kit):
+    """Depoya yalnızca değersiz şablon girer; üretilen test.env .gitignore'dadır."""
+    for line in (ROOT / kit / "test.env.example").read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.startswith("#"):
+            assert line.rstrip().endswith("="), line
+    assert "*/test.env" in (ROOT / ".gitignore").read_text(encoding="utf-8")

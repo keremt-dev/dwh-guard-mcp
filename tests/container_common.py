@@ -49,9 +49,11 @@ def ipv4_loopback(host: str) -> str:
 
 
 def load_env(kit: str) -> dict[str, str]:
-    """<kit>/test.env içindeki ANAHTAR=değer satırları (yalnızca yerel test container'ı parolaları)."""
+    """<kit>/test.env içindeki ANAHTAR=değer satırları; dosya yoksa şablondan rastgele üretilir."""
+    from gen_test_env import ensure_env
+
     out: dict[str, str] = {}
-    for line in (ROOT / kit / "test.env").read_text(encoding="utf-8").splitlines():
+    for line in ensure_env(kit).read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if line and not line.startswith("#") and "=" in line:
             k, v = line.split("=", 1)

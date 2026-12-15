@@ -58,6 +58,7 @@ class PanelConfig:
     auth_rate_window_s: int = 300
     recent_limit: int = 200
     dialect: str | None = None                  # SQL'i gizlerken kullanılan sqlglot lehçesi
+    findings_path: str = ""                     # DQ bulgu defteri (hafıza); salt-okunur gösterilir
 
     @staticmethod
     def load(path: str | Path) -> "PanelConfig":
@@ -110,6 +111,8 @@ class PanelConfig:
             auth_rate_window_s=int(pnl.get("auth_rate_window_s", 300)),
             recent_limit=max(1, min(int(pnl.get("recent_limit", 200)), 2000)),
             dialect=str(dialect) if dialect else None,
+            findings_path=resolve((_expand(raw.get("findings") or {})).get("path")
+                                  or str(Path(audit_path).with_name("findings.jsonl"))),
         )
 
 
@@ -740,6 +743,40 @@ class _PanelAuditLog(AuditLog):
                       "panel.audit_path'i yazılabilir bir yola verin.", file=sys.stderr)
 
 
+_SAFE_LITERAL = re.compile(r"^[A-ZÇĞİÖŞÜ_]{1,20}$")
+
+
+def _finding_value(v: Any) -> Any:
+    """Bulgu sonucundaki değer: sayı, mantıksal, boş ve tarih aynen; ajanın yazdığı kısa BÜYÜK HARF
+    etiketler ('OK', 'HATA') aynen; diğer metinler gösterilmez."""
+    if v is None or isinstance(v, (bool, int, float)):
+        return v
+    if isinstance(v, str) and (_SAFE_LITERAL.match(v) or re.match(r"^\d{4}-\d{2}-\d{2}", v)):
+        return v
+    return "[metin]"
+
+
+def findings_view(path: str | Path, dialect: str | None = None, limit: int = 100) -> dict:
+    """DQ bulgu defterinin panel için temizlenmiş görünümü (yalnızca toplu sonuçlar)."""
+    from .findings import FindingStore
+
+    p = Path(path)
+    if not p.exists():
+        return {"bulgular": [], "toplam": 0, "kesildi": False}
+    out = FindingStore(p, create_dir=False).list(limit=limit)
+    rows = []
+    for r in out["bulgular"]:
+        sql, _ = redact_sql(str(r.get("sql", ""))[:20000], dialect)
+        rows.append({
+            "ts": r.get("ts"), "client": mask_text(str(r.get("client", "")))[0],
+            "ad": mask_text(str(r.get("ad", "")))[0], "tablolar": r.get("tablolar", []),
+            "sonuc": {str(k): _finding_value(v) for k, v in (r.get("sonuc") or {}).items()},
+            "degisim": {str(k): v for k, v in (r.get("degisim") or {}).items() if isinstance(v, (int, float))},
+            "sql": sql,
+        })
+    return {"bulgular": rows, "toplam": out["toplam"], "kesildi": out["kesildi"]}
+
+
 def build_panel_app(cfg: PanelConfig):
     from starlette.applications import Starlette
     from starlette.requests import Request
@@ -799,9 +836,13 @@ def build_panel_app(cfg: PanelConfig):
         return Response(body.encode("utf-8"), media_type=ctype.split(";")[0],
                         headers={"content-type": ctype, "content-disposition": f'attachment; filename="{name}"'})
 
+    async def api_findings(request: Request) -> Response:
+        return JSONResponse(findings_view(cfg.findings_path, cfg.dialect) if cfg.findings_path
+                            else {"bulgular": [], "toplam": 0, "kesildi": False})
+
     routes = [Route("/", page("index.html")), Route("/app.js", page("app.js")),
               Route("/app.css", page("app.css")), Route("/api/summary", api_summary),
-              Route("/api/export", api_export)]
+              Route("/api/export", api_export), Route("/api/findings", api_findings)]
     app = Starlette(routes=routes)
     return SecurityHeaders(
         PanelAuth(app, cfg.tokens, panel_audit, cfg.auth_rate_limit, cfg.auth_rate_window_s),
