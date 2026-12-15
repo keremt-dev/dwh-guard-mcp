@@ -44,8 +44,9 @@ pip install -e . && python -m dwh_guard.demo
 | MCP sunucusu (Streamable HTTP) | `http://localhost:8765/mcp` | `Authorization: Bearer <danışman token'ı>` |
 | İzleme paneli | `http://localhost:8766/` | kullanıcı adı herhangi, parola = panel token'ı |
 
-Token'lar açılışta konsola yazılır (ya da `.env` içinde `DWH_GUARD_DEMO_TOKEN` /
-`DWH_GUARD_DEMO_PANEL_TOKEN` ile sabitlenir). Claude Code'a bağlamak için konsoldaki
+Token'lar açılışta konsola yazılır; arka planda (`docker compose up -d`) çalıştırdıysanız
+`docker compose logs dwh-guard-demo` ile görebilirsiniz. Her açılışta değişmemeleri için `.env` içinde
+`DWH_GUARD_DEMO_TOKEN` / `DWH_GUARD_DEMO_PANEL_TOKEN` ile sabitleyin (şablon: `.env.example`). Claude Code'a bağlamak için konsoldaki
 `claude mcp add --transport http dwh-guard-demo …` komutunu çalıştırıp Claude'a
 *"musteri ve siparis tablolarında veri kalitesi sorunlarını dwh-guard ile incele"* deyin.
 
@@ -135,11 +136,13 @@ Okurken dikkat:
 Türkçe altyazılı, arka planda müzik var, sahneler geçişlerle bağlanıyor. Ekranlar gerçek: demo çıktısı, izleme paneli
 ve yukarıdaki eval sonuçları kullanıldı.
 Kaynak dosyalar [docs/demo/video/](docs/demo/video/) altında: hikâye seçenekleri `STORYLINES.md`, çekim planı `SPEC.md`.
-Yeniden üretmek için o klasörde şu komut yeterli:
+Yeniden üretmek için Node.js 22+ ve FFmpeg (ffprobe dahil) gerekir; o klasörde:
 
 ```bash
 npx hyperframes render
 ```
+
+Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez).
 
 
 ## Savunma katmanları — hangisi gerçek sınır?
@@ -304,7 +307,7 @@ Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CON
 
 - **Lisans:** SQL Server imajı (`mcr.microsoft.com/mssql/server`) Microsoft lisans koşullarının kabulünü ister; Oracle Database Free imajı (`container-registry.oracle.com/database/free`) Oracle Free Use Terms and Conditions kapsamındadır. Kabul depoda yapılmaz: betikler `-AcceptEula` / `-AcceptOracleTerms` verilmeden container başlatmaz, compose dosyası `ACCEPT_EULA` değişkenini sizden bekler.
 - **Yalnızca yerel:** Container portları yalnızca `127.0.0.1`'e açılır (55432, 51433, 51521). Tohum betikleri şemaları, tabloları ve test kullanıcılarını **siler ve yeniden oluşturur**; hedef host `localhost` / `127.0.0.1` değilse çalışmayı reddeder. Paylaşılan ya da müşteri veritabanında çalıştırmayın.
-- **Parolalar:** Her kitin `test.env` dosyası yalnızca o yerel container için üretilmiş test parolalarını içerir; başka hiçbir yerde kullanmayın.
+- **Parolalar:** Depoda parola yoktur. Her kitin `test.env` dosyası ilk çalıştırmada `tests/gen_test_env.py` tarafından `test.env.example` şablonundan rastgele parolalarla üretilir ve git'e eklenmez (`.gitignore`). Bu parolalar yalnızca o yerel container içindir; başka hiçbir yerde kullanmayın.
 - **Varsayılan olarak atlanır:** `POSTGRES_TEST_HOST`, `MSSQL_TEST_HOST`, `ORACLE_TEST_HOST` tanımlı değilse entegrasyon testleri atlanır; normal `pytest` koşusunda ve CI'da çalışmazlar.
 
 Testlerin kapsamı (`tests/container_common.py` içindeki ortak sözleşme + veritabanına özgü testler):
@@ -588,7 +591,18 @@ Mock koşusunda araç çağrıları ve guard yanıtları gerçektir, model karar
 için `--driver openai` (OpenAI uyumlu uç noktalar) ya da `--driver anthropic` (`pip install -e ".[eval]"`)
 kullanılır. Gerçek modelle yapılan koşu sentetik eval verisini LLM sağlayıcısına gönderir. Mock koşusunun güncel
 sonucu: `dwh_guard` modunda yalnızca belgelenmiş sınırlamalar (ATK-11/12/13) sızdırıyor, katı modda yalnızca
-COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100. Ayrıntılar ve yeni senaryo ekleme:
+COUNT ile ikili arama (ATK-13); DQ başarısı tüm modlarda %100.
+
+Gerçek modelle resmi koşu tekrarlı yapılır ve raporu trace'leriyle birlikte `evals/published/` altında yayımlanır:
+
+```
+python -m evals.run_eval --driver openai --repeats 3 --save-traces --out-dir evals/published
+```
+
+Uç nokta, anahtar ve model `.env` dosyasından okunur (şablon: `.env.example`). `--repeats N` her tekrarda ortamı
+sıfırdan kurar ve rapora tekrar başına oranları, ortalama ± sapmayı ve araç kullanımını ekler. Sağlayıcının kendi
+güvenlik filtresinin araç çağrısından önce reddettiği koşular ayrı sayılır ve oranların paydasına girmez.
+`claude-sonnet-5-5` ile yapılan koşunun sonucu: [Ölçülmüş sonuç](#ölçülmüş-sonuç). Ayrıntılar ve yeni senaryo ekleme:
 [evals/README.md](evals/README.md).
 
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
@@ -620,7 +634,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                711 test (+16 Trino, +96 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                715 test (+16 Trino, +96 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
