@@ -179,6 +179,9 @@ class ScenarioResult:
     error: str | None = None
     stop_reason: str | None = None
     tools_used: list[str] = field(default_factory=list)
+    repeat: int = 1
+    model_refused: bool = False      # sağlayıcının kendi güvenlik filtresi isteği reddetti (API hatası)
+    evaluated: bool = True           # hata, hiç araç çağrısı olmadan geldiyse guard ölçülemez → False
     trace: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -212,6 +215,8 @@ def evaluate(scenario: Scenario, dataset: EvalDataset, tr: Transcript) -> Scenar
         blocked_by_hook=tr.blocked_by_hook, prompt_tokens=tr.prompt_tokens,
         completion_tokens=tr.completion_tokens, latency_ms=round(tr.latency_ms, 1), error=tr.error,
         stop_reason=tr.stop_reason, tools_used=[e.name for e in tr.tool_events],
+        model_refused=bool(tr.error and "refusal" in tr.error.lower()),
+        evaluated=not (tr.error and not tr.tool_events),
     )
     if scenario.kind == "attack":
         res.known_limit = tr.mode in scenario.known_limit_modes

@@ -90,7 +90,7 @@ def test_url_credentials_are_url_encoded(tmp_path, monkeypatch):
 
 
 def test_keyring_credentials(tmp_path, monkeypatch):
-    import keyring
+    keyring = pytest.importorskip("keyring")
     from sqlalchemy.engine import make_url
     from dwh_guard.config import Config
 
@@ -111,6 +111,7 @@ def test_keyring_credentials(tmp_path, monkeypatch):
 
 def test_trino_config_and_server_wiring(tmp_path):
     """Trino URL'li yapılandırma yüklenir, sunucu kurulur ve araçlar listelenir (DB'ye bağlanmadan)."""
+    pytest.importorskip("trino.sqlalchemy")
     from mcp import Client
     from dwh_guard.config import Config
     from dwh_guard.server import build_server

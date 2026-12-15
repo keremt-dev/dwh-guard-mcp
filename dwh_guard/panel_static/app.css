@@ -104,3 +104,7 @@ h3.gap { margin-top: 16px; }
 .note { font-size: 12px; color: var(--text-secondary); margin: -6px 0 12px; }
 .filters .exports { font-size: 12px; color: var(--text-secondary); display: flex; gap: 10px; align-items: center; margin-left: auto; }
 .filters .exports a { color: var(--series-1); font-weight: 600; }
+
+.delta { display: inline-block; margin-right: .5em; font-variant-numeric: tabular-nums; }
+.delta.up { color: #b42318; }
+.delta.down { color: #067647; }

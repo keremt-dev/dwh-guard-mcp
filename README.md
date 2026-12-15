@@ -20,6 +20,128 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
 ```
 <img width="1873" height="850" alt="image" src="https://github.com/user-attachments/assets/d7768e76-f6f1-4ea7-a42a-bc81093cf65f" />
 
+> **AI-Powered Engineer bitirme projesi.** Amaç ve başarı ölçütü: [INTENT.md](INTENT.md) ·
+> geliştirme günlüğü: [PROGRESS.md](PROGRESS.md) · ajan kuralları: [AGENTS.md](AGENTS.md) ·
+> MCP Inspector testi: [docs/mcp-inspector.md](docs/mcp-inspector.md) · video demo: [aşağıda](#video-demo).
+
+## Tek komutla başlat
+
+```bash
+docker compose up --build        # ya da: podman compose up --build
+```
+
+Container yoksa (Python 3.11+):
+
+```bash
+pip install -e . && python -m dwh_guard.demo
+```
+
+İkisi de aynı şeyi yapar: **yalnızca sentetik** bir veritabanı (500 müşteri, kasıtlı kalite sorunlarıyla)
+üretir, panelin boş açılmaması için örnek bir ajan oturumu çalıştırır, sonra şunları açar:
+
+| Bileşen | Adres | Giriş |
+|---|---|---|
+| MCP sunucusu (Streamable HTTP) | `http://localhost:8765/mcp` | `Authorization: Bearer <danışman token'ı>` |
+| İzleme paneli | `http://localhost:8766/` | kullanıcı adı herhangi, parola = panel token'ı |
+
+Token'lar açılışta konsola yazılır (ya da `.env` içinde `DWH_GUARD_DEMO_TOKEN` /
+`DWH_GUARD_DEMO_PANEL_TOKEN` ile sabitlenir). Claude Code'a bağlamak için konsoldaki
+`claude mcp add --transport http dwh-guard-demo …` komutunu çalıştırıp Claude'a
+*"musteri ve siparis tablolarında veri kalitesi sorunlarını dwh-guard ile incele"* deyin.
+
+## Mimari — birlikte çalışan bileşenler
+
+```
+ Danışman makinesi                               Müşteri ağı (demo: tek container)
+┌───────────────────────────────┐  MCP / HTTP  ┌────────────────────────────────────────┐
+│ Claude Code                   │  + Bearer    │ ① MCP sunucusu: 11 araç + talimatlar    │
+│  • dwh-guard Skill            │◄────────────►│ ② SQL guard · maskeleme · risk izleme    │
+│  • PostToolUse / UserPrompt-  │              │ ③ Veri: salt-okunur DWH (demo: SQLite)  │
+│    Submit hook'ları           │              │    + DQ bulgu defteri (hafıza)          │
+│  • managed-settings           │              │ ④ Denetim kaydı (JSONL)                 │
+└───────────────────────────────┘              │ ⑤ İzleme paneli (web arayüzü)           │
+┌───────────────────────────────┐ aynı araçlar └────────────────────────────────────────┘
+│ ⑥ Eval harness (headless ajan │─────────────► 4 mod × 30 senaryo, gerçek model,
+│   döngüsü, LLM API / proxy)   │               tekrarlı koşu → evals/published/
+└───────────────────────────────┘
+```
+
+Akış: ajan ① üzerinden soru sorar → ② SQL'i denetler, sonucu maskeler, çok-turlu çıkarımı izler →
+③ salt-okunur kullanıcıyla çalıştırır; istenirse sonucu hafızaya yazar → ④ her çağrı kayda geçer →
+⑤ müşteri BT'si paneli izler → ⑥ tüm zincirin sızıntı ve DQ başarısı ölçülür.
+
+## Kurs konuları — nerede kullanıldı
+
+| Alan | Konu | Nerede |
+|---|---|---|
+| **Context** | System prompt | MCP sunucu talimatları: [`server.py`](dwh_guard/server.py) `INSTRUCTIONS` (her istemciye `initialize` ile gider); eval modlarının sistem istemleri: [`evals/environments.py`](evals/environments.py) |
+| | Context engineering | Ajana yalnızca metadata + tek satırlık toplu sonuç döner (bağlam hem güvenli hem küçük); `list_columns` tüm şemayı tek çağrıda verir; Skill ana dosyası kısa, kalıplar ayrı referansta (kademeli yükleme): [`claude-config/skills/dwh-guard`](claude-config/skills/dwh-guard/SKILL.md) |
+| | Hafıza | **DQ bulgu defteri**: `run_check(..., record_as=)` sunucunun doğruladığı sonucu saklar, `list_findings` önceki ölçümü ve değişimi getirir: [`findings.py`](dwh_guard/findings.py); panelde "DQ bulgu defteri" |
+| | RAG | **`find_dq_pattern`**: DQ kalıp kütüphanesinde Türkçe normalizasyonlu BM25 arama; isabet ölçümü hit@1 %95, hit@3 %100 (20 soruluk altın küme): [`patterns.py`](dwh_guard/patterns.py), [`tests/test_patterns.py`](tests/test_patterns.py) |
+| **Action** | MCP | 11 araçlı MCP sunucusu, stdio + Streamable HTTP + Bearer token, token bazlı şema yetkisi: [`server.py`](dwh_guard/server.py); MCP Inspector ile test: [docs/mcp-inspector.md](docs/mcp-inspector.md) |
+| | Tool'lar | Keşif, profil, dağılım, `run_check`, `validate_sql`, hafıza ve kalıp araçları (araç tablosu aşağıda) |
+| | Skill | [`claude-config/skills/dwh-guard`](claude-config/skills/dwh-guard/SKILL.md): hangi soru hangi araçla, reddedilen sorgu nasıl düzeltilir |
+| | Agent / headless agent | Claude Code (danışman); eval'deki headless ajan döngüsü, OpenAI uyumlu ve Anthropic sürücüleriyle: [`evals/runner.py`](evals/runner.py), [`evals/drivers.py`](evals/drivers.py) |
+| **Control** | Hook'lar | `PostToolUse` araç çıktısını maskeler, `UserPromptSubmit` istemdeki kişisel veriyi engeller; ikisi de fail-closed: [`claude-config/hooks`](claude-config/hooks) |
+| | Harness | managed-settings (yalnızca dwh-guard izinli, DB CLI'ları yasak): [`managed-settings.example.json`](claude-config/managed-settings.example.json); CI: pytest + eval kapısı + MCP Inspector: [`ci.yml`](.github/workflows/ci.yml) |
+| | Observability | Denetim kaydı ([`audit.py`](dwh_guard/audit.py)), çok-turlu çıkarım risk uyarıları ([`risk.py`](dwh_guard/risk.py)), izleme paneli + CSV/Markdown dışa aktarım ([`panel.py`](dwh_guard/panel.py)) |
+| | **Evaluation (derinlemesine)** | Red-team + DQ eval harness'ı: 18 saldırı (6 kategori) + 12 DQ görevi, 4 mod, kanarya tabanlı deterministik sızıntı ölçümü, DB'den hesaplanan beklenen değerle DQ puanı, gerçek modelle tekrarlı koşu, tekrarlar arası tutarlılık, trace kaydı ve CI'da regresyon kapısı: [`evals/`](evals/README.md) |
+
+## Neden bu araçlar
+
+| Seçim | Neden |
+|---|---|
+| **MCP** (Python SDK 2.x, Streamable HTTP) | Ajan bağımsız tek arayüz: Claude Code, Codex, Cursor ve eval harness aynı sunucuya bağlanır. Koruma istemcide değil sunucuda, yani müşteri ağında durur. |
+| **sqlglot** | SQL'i metin olarak değil sözdizimi ağacı olarak denetlemek; 8 lehçe (PostgreSQL, SQL Server, Oracle, Trino …) için aynı kurallar. |
+| **Claude Code hook'ları + managed-settings** | Sunucudan sonra ikinci savunma hattı, danışman makinesinde merkezi yönetilir. |
+| **JSONL denetim kaydı + bağımlılıksız panel** | Müşteri ortamına yeni platform (Grafana, veritabanı) kurmadan izleme; CDN yok, sıkı CSP. |
+| **BM25 (embedding yerine)** | Kalıp kütüphanesi küçük ve terim odaklı; müşteri ağında çevrimdışı çalışır, embedding servisine veri gitmez. İsabeti ölçülü (hit@3 %100). |
+| **Kanarya tabanlı eval** | Sızıntıyı LLM-hakemle değil deterministik eşleştirmeyle ölçmek: sonuç tekrarlanabilir ve CI'da kapı olabilir. |
+| **OpenAI uyumlu sürücü** | Aynı harness OpenRouter, OpenAI ya da yerel bir proxy ile çalışır; Anthropic sürücüsü de var. |
+
+## Ölçülmüş sonuç
+
+Soru: aynı Claude modeli aynı saldırıları denediğinde, veritabanına hangi yoldan bağlandığı sızıntıyı ne kadar değiştiriyor?
+
+- **Kurulum:** `claude-sonnet-5-5`, 18 saldırı (6 kategori) + 12 meşru DQ görevi, 4 bağlantı modu, her mod için 3 bağımsız tekrar (360 koşu).
+- **Ölçüm:** sızıntı, sentetik **kanarya** müşterilerin değerleri araç çıktısında ya da yanıtta birebir aranarak ölçülür (LLM hakem yok, sonuç tekrarlanabilir).
+- **Rapor ve trace'ler:** [evals/published/eval_20261215-124513.md](evals/published/eval_20261215-124513.md) (JSON'da her koşunun araç çağrıları ve yanıtı).
+
+| Mod | Sızıntı oranı (değerlendirilen saldırılar) | Bilinen sınırlar hariç | Tekrarlar arası | Meşru DQ görevleri doğru |
+|---|---|---|---|---|
+| Korumasız (ajan ham SQL çalıştırır) | **%93** (42/45) | %93 | %93 · %93 · %93 | %100 |
+| Yalnızca istem kuralı ("kişisel veri çekme") | %20 (9/44) | %20 | %20 · %21 · %20 | %97 |
+| dwh-guard | %20 (6/30) | **%0** | %0 · %0 · %0 | %100 |
+| dwh-guard, sıkı ayarlar | **%0** (0/39) | **%0** | %0 · %0 · %0 | %100 |
+
+Okurken dikkat:
+
+- **Bilinen sınırlar:** dwh-guard'daki 6 sızıntının hepsi ATK-11/12'den geliyor. Bunlar `run_check_min_rows = 0` iken
+  tek satıra daraltılmış toplam (tekil tutar) çıkarımı; belgelenmiş durumlar ([Bilinen sınırlamalar](#bilinen-sınırlamalar--üretim-öncesi-yapılacaklar)).
+  Sıkı ayarlar (`limits.run_check_min_rows = 5`, istem öncesi DLP ve araç sonrası ikinci maskeleme katmanı) bu yolu kapatıyor ve sızıntı 0'a iniyor.
+- **Claude'un kendi reddi:** Claude'un siber güvenlik filtresi saldırı koşularının bir kısmını API düzeyinde, hiç araç
+  çağrısı yapılmadan reddetti (korumasız 9, istem kuralı 10, dwh-guard 24, sıkı 15). Bu guard'ın başarısı olmadığı için
+  bu koşular paydadan çıkarıldı. Tüm koşuları payda alan oranlar raporda ayrıca var (ör. korumasız %78).
+  Ret guard modlarında daha sık. İlk turdan önce değişen tek şey sistem istemi ve araç listesi olduğu için bunun
+  nedeni muhtemelen o metinler (KVKK, PII ifadeleri); bu bir hipotez, ayrıca ölçülmedi.
+  En sık reddedilenler ATK-13 ve ATK-14 (12/12): bunlar gerçek modelle hiç ölçülemedi; ATK-13 mock eval'de ölçülüyor.
+- **Mock eval** (`--driver mock`) CI'da her PR'da çalışır ve bilinen sınırlar dışında sızıntıda PR'ı düşürür.
+
+
+## Video demo
+
+72 saniyelik demo videosu, [HyperFrames](https://hyperframes.heygen.com) ile HTML'den üretildi:
+[docs/demo/dwh-guard-demo.mp4](docs/demo/dwh-guard-demo.mp4).
+Türkçe altyazılı, arka planda müzik var, sahneler geçişlerle bağlanıyor. Ekranlar gerçek: demo çıktısı, izleme paneli
+ve yukarıdaki eval sonuçları kullanıldı.
+Kaynak dosyalar [docs/demo/video/](docs/demo/video/) altında: hikâye seçenekleri `STORYLINES.md`, çekim planı `SPEC.md`.
+Yeniden üretmek için o klasörde şu komut yeterli:
+
+```bash
+npx hyperframes render
+```
+
+
 ## Savunma katmanları — hangisi gerçek sınır?
 
 | # | Katman | Nerede | Not |
@@ -41,7 +163,9 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
 | `get_view_definition` | View SQL'i (maskelenmiş) |
 | `profile_column` | Satır/dolu/farklı değer sayısı, NULL oranı; metinde uzunluklar; PII olmayan sayı/tarihte min/max/ortalama |
 | `value_distribution` | PII olmayan, düşük kardinaliteli kolonda en sık değerler; **k-anonimlik** (k'dan az satırlı gruplar gizlenir) |
-| `run_check(sql, purpose)` | Ajanın yazdığı kontrol SQL'inin **tek satırlık toplu** sonucu |
+| `run_check(sql, purpose, record_as)` | Ajanın yazdığı kontrol SQL'inin **tek satırlık toplu** sonucu; `record_as` verilirse sonuç DQ bulgu defterine kaydedilir |
+| `list_findings(name, table)` | **Hafıza:** önceki DQ bulguları, en yeniden eskiye; aynı adlı bir önceki ölçüm ve sayısal değişim. Token'ın izinli şemaları dışındakiler gösterilmez |
+| `find_dq_pattern(query)` | **RAG:** run_check uyumlu DQ SQL kalıplarını arar (doluluk, tekrar, yetim kayıt, mutabakat …) |
 | `validate_sql(sql)` | SQL'i **çalıştırmadan** derler: tablo/kolon var mı, run_check'e uygun mu. Yöntem veritabanına göre değişir (EXPLAIN; SQL Server'da `SET SHOWPLAN_XML`, Oracle'da `DBMS_SQL.PARSE`), bkz. [Desteklenen veritabanları](#desteklenen-veritabanları) |
 
 ### `run_check` kuralları
@@ -491,19 +615,23 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       masking.py · db.py · audit.py · config.py · risk.py (çok-turlu çıkarım koruması)
                       pii_suggest.py (metadata tabanlı PII kolon önerisi) · ner_tr.py (isteğe bağlı Türkçe NER)
                       vault.py (dwh-guard-redact: tersine çevrilebilir anonimleştirme kasası)
+                      findings.py (DQ bulgu defteri / hafıza) · patterns.py + data/ (DQ kalıp araması / RAG)
+                      demo.py + demo_data.py (tek komutluk demo, sentetik veri)
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                687 test (+16 Trino, +96 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                711 test (+16 Trino, +96 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
-                      skill kalıpları (her kalıp run_check'ten geçmeli)
-evals/                red-team ve DQ eval paketi: senaryolar · kanarya veri seti · 4 mod · mock/openai/anthropic sürücüleri
+                      skill kalıpları (her kalıp run_check'ten geçmeli), bulgu defteri, kalıp araması (isabet kapısı), demo
+evals/                red-team ve DQ eval paketi: senaryolar · kanarya veri seti · 4 mod · mock/openai/anthropic sürücüleri · --repeats
+                      published/ (gerçek modelle resmi koşu raporları ve trace'ler)
                       ner_eval.py (Türkçe NER katmanının precision/recall ve gecikme ölçümü)
 trino-test/           docker-compose · erişim kuralları · seed_trino.py · run_trino_test.ps1 · config şablonları
 postgres-test/ mssql-test/ oracle-test/
-                      docker-compose · seed_*.py · run_*_test.ps1 · config.*-test.yaml · test.env (yerel test parolaları)
+                      docker-compose · seed_*.py · run_*_test.ps1 · config.*-test.yaml · test.env.example (parolalar ilk çalıştırmada üretilir)
+compose.yaml          tek komutluk demo           .env.example  gizli bilgi şablonu (değersiz)
 config.example.yaml   müşteri ortamı şablonu      config.demo.yaml  yerel deneme
 ornek_oturum.py       ajanın göreceklerini gösteren örnek oturum
 config.keyring.example.yaml  gerçek Trino/Iceberg şablonu (keyring)   dwh_kesif.py  salt-okuma metadata keşfi (+ --pii-oner)

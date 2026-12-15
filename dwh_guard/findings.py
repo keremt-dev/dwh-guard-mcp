@@ -1,0 +1,126 @@
+"""DQ bulgu defteri: ajanın oturumlar arası hafızası.
+
+Danışman ve ajan aynı veri kalitesi kontrolünü günler sonra yeniden çalıştırdığında önceki sonucu
+hatırlamak ister ("tekrar eden TCKN 10'du, şimdi 7"). Bu hafıza sunucu tarafında, müşteri ağında
+tutulur ve yalnızca sunucunun KENDİ doğruladığı veriyi içerir:
+
+  * Kayıt ajanın yazdığı serbest metinle değil, `run_check(..., record_as="ad")` ile oluşur: saklanan
+    sonuç guard'dan geçmiş, maskelenmiş tek satırlık toplu sonuçtur.
+  * SQL, literal'leri `?` ile değiştirilerek saklanır (panelle aynı `redact_sql`).
+  * Bulgu adı yalnızca harf, rakam, boşluk, `_ . -` içerebilir ve maskelenir.
+  * Okurken token'ın izinli şemaları dışındaki tablolara ait bulgular gösterilmez.
+
+Depolama: JSONL (`findings.path`, varsayılan denetim kaydının yanında `findings.jsonl`).
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .masking import mask_text
+
+_NAME = re.compile(r"[^\w .\-]", re.UNICODE)
+MAX_NAME = 80
+
+
+def clean_name(name: str) -> str:
+    """Bulgu adını güvenli bir etikete indirger; boş kalırsa ValueError."""
+    s = _NAME.sub("", str(name or "")).strip()[:MAX_NAME]
+    s, _ = mask_text(s)
+    if not s:
+        raise ValueError("record_as boş ya da geçersiz: harf, rakam, boşluk, _ . - kullanın.")
+    return s
+
+
+def _numeric_delta(prev: dict, cur: dict) -> dict:
+    """Aynı anahtardaki sayısal sonuçların farkı (bool hariç)."""
+    out = {}
+    for k, v in cur.items():
+        p = prev.get(k)
+        if isinstance(v, (int, float)) and isinstance(p, (int, float)) \
+                and not isinstance(v, bool) and not isinstance(p, bool):
+            out[k] = round(v - p, 6)
+    return out
+
+
+class FindingStore:
+    def __init__(self, path: str | Path, max_records: int = 5000, create_dir: bool = True):
+        self.path = Path(path)
+        if create_dir:                       # panel salt okur: klasör oluşturmaz
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_records = max(1, int(max_records))
+        self._lock = threading.Lock()
+
+    def _read(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        out = []
+        with self.path.open(encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(rec, dict) and rec.get("ad"):
+                    out.append(rec)
+        return out[-self.max_records:]
+
+    def add(self, *, name: str, sql: str, dialect: str | None, tables: list[str], result: dict,
+            client: str, purpose: str = "") -> dict:
+        from .panel import redact_sql   # panel -> server içe aktarımı; döngüyü önlemek için burada
+
+        sql_red, _ = redact_sql(sql, dialect)
+        purpose_red, _ = mask_text(str(purpose or "")[:300])
+        rec = {
+            "id": uuid.uuid4().hex[:12],
+            "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "ad": clean_name(name),
+            "tablolar": sorted({t.lower() for t in tables}),
+            "sonuc": result,
+            "sql": sql_red,
+            "amac": purpose_red,
+            "client": client,
+        }
+        line = json.dumps(rec, ensure_ascii=False, default=str)
+        with self._lock:
+            with self.path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        return rec
+
+    def list(self, *, name: str | None = None, table: str | None = None,
+             allowed_schemas: list[str] | None = None, limit: int = 20) -> dict:
+        """En yeni önce. Her bulguya aynı adın bir önceki kaydıyla sayısal fark eklenir."""
+        recs = self._read()
+        prev_by_name: dict[str, dict] = {}
+        enriched = []
+        for r in recs:                       # eskiden yeniye: önceki kayıt bilinir
+            p = prev_by_name.get(r["ad"])
+            item = dict(r)
+            if p is not None:
+                item["onceki"] = {"ts": p["ts"], "sonuc": p.get("sonuc", {})}
+                item["degisim"] = _numeric_delta(p.get("sonuc", {}), r.get("sonuc", {}))
+            prev_by_name[r["ad"]] = r
+            enriched.append(item)
+
+        def visible(r: dict) -> bool:
+            if allowed_schemas is None:
+                return True
+            allowed = {s.lower() for s in allowed_schemas}
+            return all(t.split(".")[0] in allowed for t in r.get("tablolar", []) if "." in t)
+
+        nm = name.strip().lower() if name else None
+        tb = table.strip().lower() if table else None
+        sel = [r for r in reversed(enriched)
+               if visible(r)
+               and (nm is None or nm in r["ad"].lower())
+               and (tb is None or any(t == tb or t.endswith("." + tb) for t in r.get("tablolar", [])))]
+        limit = max(1, min(int(limit), 200))
+        return {"bulgular": sel[:limit], "toplam": len(sel), "kesildi": len(sel) > limit}

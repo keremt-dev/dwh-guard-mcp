@@ -1,0 +1,58 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - name: pytest
+        run: python -m pytest -q tests
+      - name: Eval kapısı (mock sürücü; bilinen sınırlar dışında sızıntı = hata)
+        run: python -m evals.run_eval --driver mock --fail-on-leak --quiet
+      - name: Tek komutluk demo (sunucusuz)
+        run: python -m dwh_guard.demo --no-serve --quiet
+
+  mcp-inspector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: pip install -e .
+      - name: Demo sunucusunu başlat
+        env:
+          DWH_GUARD_DEMO_TOKEN: ci-demo-token-0123456789
+          DWH_GUARD_DEMO_PANEL_TOKEN: ci-panel-token-0123456789
+        run: |
+          nohup python -m dwh_guard.demo --quiet > demo.log 2>&1 &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8765/health && break; sleep 1; done
+      - name: MCP Inspector — tools/list --strict ve araç çağrıları
+        run: |
+          I="npx -y @modelcontextprotocol/inspector@2.19.0 --cli http://localhost:8765/mcp --transport http"
+          H="Authorization: Bearer ci-demo-token-0123456789"
+          $I --header "$H" --method tools/list --strict | tee tools.json
+          test "$(jq '.tools | length' tools.json)" -eq 11
+          $I --header "$H" --method tools/call --tool-name run_check \
+            --tool-arg "sql=SELECT tckn, email FROM musteri" | tee reject.json
+          grep -q REDDEDILDI reject.json
+          $I --header "$H" --method tools/call --tool-name find_dq_pattern \
+            --tool-arg "query=yetim sipariş" top_k=1 | tee rag.json
+          grep -q '\\"no\\": 6' rag.json
+          if $I --header "Authorization: Bearer yanlis" --method tools/list; then exit 1; fi
+      - if: failure()
+        run: cat demo.log

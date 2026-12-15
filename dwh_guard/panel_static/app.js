@@ -259,6 +259,29 @@ function renderRecent(rows) {
   $("recent").replaceChildren(wrap);
 }
 
+function fmtObj(o) {
+  return Object.entries(o || {}).map(([k, v]) => `${k}=${v === null ? "∅" : (typeof v === "number" ? nf.format(v) : v)}`).join("  ");
+}
+
+function renderFindings(d) {
+  if (!d.bulgular.length) return $("findings").replaceChildren(empty("Henüz kaydedilmiş bulgu yok."));
+  const rows = d.bulgular.map((f) => {
+    const delta = Object.entries(f.degisim || {}).map(([k, v]) =>
+      el("span", { class: v > 0 ? "delta up" : (v < 0 ? "delta down" : "delta"), text: `${k} ${v > 0 ? "+" : ""}${nf.format(v)}` }));
+    const sql = el("details", {}, el("summary", { text: "SQL" }), el("pre", { class: "sql", text: f.sql }));
+    return [fmtTime(f.ts), f.client, el("strong", { text: f.ad }), (f.tablolar || []).join(" "),
+      fmtObj(f.sonuc), delta.length ? el("div", {}, ...delta) : "—", sql];
+  });
+  $("findings").replaceChildren(table(["Zaman", "Danışman", "Bulgu", "Tablolar", "Sonuç", "Değişim", ""], rows));
+}
+
+async function loadFindings() {
+  try {
+    const r = await fetch(location.origin + "/api/findings", { credentials: "same-origin", cache: "no-store" });
+    if (r.ok) renderFindings(await r.json());
+  } catch (_) { /* bulgu defteri isteğe bağlı */ }
+}
+
 // ---------------- yükleme
 let timer = null;
 async function load() {
@@ -284,6 +307,7 @@ async function load() {
     $("export-csv").href = location.origin + "/api/export?format=csv&" + qs;
     $("export-md").href = location.origin + "/api/export?format=md&" + qs;
     renderRecent(d.son_olaylar);
+    loadFindings();
     const files = d.kaynak.dosyalar.map((f) => `${f.dosya} (${nf.format(f.olay)})`).join(", ") || "kayıt dosyası yok";
     const meta = [
       el("div", { text: "İzleyen: " + (d.izleyen || "?") }),
