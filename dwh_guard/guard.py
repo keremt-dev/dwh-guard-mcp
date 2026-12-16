@@ -19,6 +19,9 @@ Kurallar (özet):
      - tablo@dblink, fonksiyon@dblink yasak;
      - şema sınırı varken şemasız ad varsayılan şemayla nitelenerek gönderilir (genel eş anlamlıya
        çözülemez); şemasız sözlük görünümleri (ALL_*, USER_*, DBA_* ...) reddedilir.
+  7. Şemasız adlar (şema sınırı varken): PostgreSQL ve SQL Server'da da varsayılan şemayla nitelenir
+     (pg_catalog / search_path / dbo'ya çözülemez). Şemasız pg_* (PostgreSQL), uyumluluk görünümleri
+     ve geçici tablolar (SQL Server), sqlite_* / pragma_* (SQLite) reddedilir.
 
 Bu katman tek başına güvenlik sınırı DEĞİLDİR: DB kullanıcısının salt-okunur olması,
 PII kolonlarına GRANT verilmemesi/maskeli view kullanılması ve çıkış maskelemesi ile
@@ -101,6 +104,29 @@ ORACLE_DICTIONARY = re.compile(
     r"table_privileges|column_privileges|resource_cost|recyclebin|plan_table)$",
     re.IGNORECASE,
 )
+# ---------- Şemasız adlar (PostgreSQL, SQL Server, SQLite) ----------
+# Şemasız adı varsayılan şemanın DIŞINA da çözen lehçeler: Oracle (genel eş anlamlılar), PostgreSQL
+# (pg_catalog arama yolunda örtük olarak ilk sıradadır; search_path'teki diğer şemalar), SQL Server
+# (dbo'ya geri düşer). Şema sınırı varken bu lehçelerde şemasız ad varsayılan şemayla nitelenir.
+# Trino ve MySQL şemasız adı yalnızca oturum şemasında çözer; nitelenmez.
+PIN_UNQUALIFIED = {"oracle", "postgres", "tsql"}
+# Aşağıdaki desenler açık bir ret nedeni içindir; PostgreSQL'de güvenlik nitelemeye dayanır.
+POSTGRES_CATALOG = re.compile(r"^pg_", re.IGNORECASE)
+# SQL Server uyumluluk görünümleri: şema öneki ne olursa olsun (dbo.sysobjects) sistem kataloğunu
+# gösterir; niteleme bunları kesmez, bu yüzden ad önekten bağımsız reddedilir.
+TSQL_COMPAT_VIEWS = frozenset("""
+    sysaltfiles syscacheobjects syscharsets syscolumns syscomments sysconfigures sysconstraints
+    syscurconfigs syscursorcolumns syscursorrefs syscursors syscursortables sysdatabases sysdepends
+    sysdevices sysfilegroups sysfiles sysforeignkeys sysfulltextcatalogs sysindexes sysindexkeys
+    syslanguages syslockinfo syslocks syslogins sysmembers sysmessages sysobjects sysoledbusers
+    sysopentapes sysperfinfo syspermissions sysprocesses sysprotects sysreferences sysremotelogins
+    sysservers systypes sysusers""".split())
+# SQLite: şema tabloları her veritabanında vardır (main.sqlite_master dahil); pragma_* tablo değerli
+# fonksiyonları parantezsiz de çağrılır; dbstat sanal tablosu sayfa düzeyinde bilgi verir.
+SQLITE_SYSTEM = re.compile(r"^(?:sqlite_|pragma_)|^dbstat$", re.IGNORECASE)
+_PLAIN_LOWER_IDENT = re.compile(r"^[a-z_][a-z0-9_]*$")
+_PLAIN_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 # Rand -> DBMS_RANDOM.VALUE(...) gibi: üretilen SQL'de fonksiyon adı nitelikli mi?
 _RENDERED_QUALIFIED_CALL = re.compile(r"\s*([A-Za-z_][\w$#]*(?:\s*\.\s*[A-Za-z_][\w$#]*)+)\s*\(")
 
@@ -138,7 +164,10 @@ class SqlGuard:
                  allowed_catalogs: list[str] | None = None,
                  allowed_qualified_functions: list[str] | None = None):
         self.dialect = dialect
-        self.oracle = (dialect or "").lower() == "oracle"
+        self._dialect_key = (dialect or "").lower()
+        self.oracle = self._dialect_key == "oracle"
+        # Şemasız ad varsayılan şemayla nitelenir mi? (yalnızca şema sınırı varken uygulanır)
+        self.pin_unqualified = self._dialect_key in PIN_UNQUALIFIED
         # Oracle: izinli nitelikli fonksiyonlar, tam adıyla (ör. dwh.pkg_dq.temizle)
         self.allowed_qualified_functions = {f.lower() for f in (allowed_qualified_functions or [])}
         self.allowed_catalogs = {c.lower() for c in (allowed_catalogs or [])}
@@ -148,6 +177,7 @@ class SqlGuard:
         self.pii_qualified = {c.lower() for c in pii_columns}
         self.allowed_schemas = {s.lower() for s in allowed_schemas}
         self.default_schema = (default_schema or "").lower() or None
+        self._default_schema_raw = default_schema or None      # niteleme için: yazıldığı gibi
 
     # ---------- PII sınıflandırma ----------
     def is_pii_name(self, name: str) -> bool:
@@ -385,6 +415,10 @@ class SqlGuard:
                     f"Katalog izinli değil: {catalog} — izinli: {sorted(self.allowed_catalogs) or '(yok)'}. "
                     "Kataloğu yazmadan schema.tablo biçimini kullanın.")
             eff = schema or self.default_schema
+            if restrict:
+                self._reject_system_name(t, name, schema)
+                if not schema and self._is_dml_alias_target(t):
+                    continue        # UPDATE t ... FROM tablo t: hedef bir alias, tablo adı değil
             if self.oracle and restrict and not schema:
                 # Oracle şemasız adı önce oturumun geçerli şemasında, bulamazsa GENEL EŞ ANLAMLILARDA
                 # arar (ALL_TABLES -> SYS.ALL_TABLES; müşteri ortamında başka şemadaki tablolar da olabilir).
@@ -400,12 +434,82 @@ class SqlGuard:
             if restrict and eff not in eff_allowed:
                 raise GuardViolation(
                     f"Şema izinli değil: {eff or '(şemasız)'} — izinli: {sorted(eff_allowed)}")
-            if self.oracle and restrict and not schema:
+            if self.pin_unqualified and restrict and not schema and not self._is_temp_create_target(t):
                 # Guard bu adı varsayılan şemada sayıp izin verdi; veritabanı da öyle çözsün.
-                # Tırnaksız: kullanıcının elle yazacağı `dwh.musteri` ile aynı çözümleme (C##DWH dahil).
-                t.set("db", exp.Identifier(this=eff, quoted=False))
+                t.set("db", self._default_schema_identifier(eff))
             out.append(f"{eff}.{name}")
         return out
+
+    def _default_schema_identifier(self, eff: str) -> exp.Identifier:
+        """Şemasız ada eklenecek şema adı, kullanıcının elle yazacağı biçimde.
+
+        Oracle: tırnaksız (C##DWH dahil; tırnaklı küçük harfli ad başka bir nesnedir).
+        PostgreSQL: tırnaksız ad küçük harfe iner; yapılandırmadaki ad küçük harfli sade bir ad
+        değilse ("DWH_Karma") yazıldığı gibi tırnaklanır. SQL Server: gerekirse köşeli parantez."""
+        raw = self._default_schema_raw or eff
+        if self._dialect_key == "postgres" and not _PLAIN_LOWER_IDENT.match(raw):
+            return exp.Identifier(this=raw, quoted=True)
+        if self._dialect_key == "tsql" and not _PLAIN_IDENT.match(raw):
+            return exp.Identifier(this=raw, quoted=True)
+        return exp.Identifier(this=eff, quoted=False)
+
+    def _reject_system_name(self, t: exp.Table, name: str, schema: str) -> None:
+        """Şema sınırı varken: adı varsayılan/izinli şemada sayılıp sistem kataloğuna çözülen nesneler."""
+        d = self._dialect_key
+        hint = "Tablo keşfi için list_tables / describe_table araçlarını kullanın."
+        if d == "postgres" and not schema and POSTGRES_CATALOG.match(name):
+            raise GuardViolation(
+                f"Sistem kataloğu izinli değil: {t.name}. PostgreSQL şemasız adı önce pg_catalog'da "
+                f"arar. {hint} Bu ad izinli şemadaki bir tabloysa schema.tablo biçiminde yazın.")
+        if d == "tsql":
+            ident = t.this
+            if isinstance(ident, exp.Identifier) and (ident.args.get("temporary") or ident.args.get("global_")):
+                raise GuardViolation(
+                    f"Geçici tablo izinli değil: {t.sql(dialect=self.dialect)}. Geçici tablolar "
+                    "tempdb'dedir; şema sınırının dışındadır.")
+            if name in TSQL_COMPAT_VIEWS:
+                raise GuardViolation(
+                    f"Sistem görünümü izinli değil: {t.name}. SQL Server uyumluluk görünümleri şema "
+                    f"öneki ne olursa olsun sistem kataloğunu gösterir. {hint}")
+        if d == "sqlite" and SQLITE_SYSTEM.match(name):
+            raise GuardViolation(
+                f"Sistem tablosu izinli değil: {t.name}. SQLite şema tabloları ve pragma_* "
+                f"fonksiyonları şema sınırının dışındadır. {hint}")
+
+    def _is_dml_alias_target(self, t: exp.Table) -> bool:
+        """SQL Server: `UPDATE t SET ... FROM tablo t` / `DELETE t FROM tablo t` hedefi bir alias mı?
+        Öyleyse nitelenmez (dwh.t diye bir tablo yoktur); asıl tablo FROM içinde ayrıca denetlenir."""
+        if self._dialect_key != "tsql":
+            return False
+        stmt = t.parent
+        if isinstance(stmt, exp.Update) and t.arg_key == "this":
+            roots = [stmt.args.get("from_")]
+        elif isinstance(stmt, exp.Delete) and t.arg_key == "tables":
+            roots = [stmt.this, stmt.args.get("from_")]
+        else:
+            return False
+        sources: list[exp.Expression] = []
+        for root in roots:
+            src = root.this if isinstance(root, exp.From) else root
+            if src is None:
+                continue
+            sources.append(src)
+            sources.extend(j.this for j in src.args.get("joins") or [])
+        sources.extend(j.this for j in stmt.args.get("joins") or [])
+        name = t.name.lower()
+        return any(isinstance(s, (exp.Table, exp.Subquery)) and s.alias_or_name.lower() == name
+                   for s in sources)
+
+    @staticmethod
+    def _is_temp_create_target(t: exp.Table) -> bool:
+        """`CREATE TEMP TABLE ad ...` hedefi: geçici tablo şemayla nitelenemez (pg_temp'te oluşur)."""
+        node = t.parent
+        if isinstance(node, exp.Schema):
+            node = node.parent
+        if not isinstance(node, exp.Create):
+            return False
+        props = node.args.get("properties")
+        return bool(props and props.find(exp.TemporaryProperty))
 
     @staticmethod
     def _is_cte_reference(t: exp.Table) -> bool:

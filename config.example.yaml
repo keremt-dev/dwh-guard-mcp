@@ -9,7 +9,8 @@ database:
   url: ${DWH_DB_URL}
   # sqlglot_dialect: postgres          # URL'den çıkarılamazsa elle verin
   allowed_schemas: [dwh, stg]           # ajan yalnızca bu şemaları görür
-  default_schema: dwh
+  default_schema: dwh                   # şemanın gerçek adı: Oracle, PostgreSQL ve SQL Server'da
+                                        # şemasız adlar bu şemayla nitelenip gönderilir
   # Oracle: run_check'te paket/şema adıyla çağrılan fonksiyonlar (DBMS_*, UTL_*, paket.fonksiyon)
   # varsayılan olarak reddedilir; gerekenleri tam adıyla ekleyin.
   # allowed_qualified_functions: [dwh.pkg_dq.temizle]
