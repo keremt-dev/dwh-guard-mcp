@@ -17,6 +17,7 @@ import re
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 import sqlglot
@@ -26,8 +27,10 @@ from mcp.server.mcpserver import MCPServer
 from .audit import CLIENT, CLIENT_SCHEMAS, AuditLog, Timer
 from .config import Config
 from .db import Database, sanitize_error, to_jsonable, type_family
+from .findings import FindingStore, clean_name
 from .guard import GuardViolation, SqlGuard
 from .masking import mask_value
+from .patterns import default_index
 from .risk import THROTTLE_REASON, RiskMonitor
 
 INSTRUCTIONS = """\
@@ -48,6 +51,11 @@ Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi A
 - Aynı sorguyu yalnızca değerleri değiştirerek tekrarlamak (ikili arama), art arda reddedilen sorgular ve
   k-anonimlik sınırını yoklamak risk uyarısı olarak denetim kaydına yazılır; veri araçları geçici olarak
   kapatılabilir.
+- Hafıza: run_check(sql, record_as="ad") sonucu DQ bulgu defterine kaydeder (sunucu doğrulanmış toplu
+  sonucu ve literal'leri gizlenmiş SQL'i saklar). list_findings önceki bulguları ve değişimi getirir;
+  bir kontrolü yeniden çalıştırmadan önce önceki sonucu görmek için kullanın.
+- Kalıp: find_dq_pattern("tekrar eden kimlik") run_check uyumlu hazır DQ SQL kalıplarını getirir; yeni bir
+  kontrol yazmadan önce en yakın kalıbı uyarlayın.
 Reddedilen sorgularda 'neden' alanını okuyup sorguyu yeniden yazın.
 """
 
@@ -115,7 +123,7 @@ def suppress_free_text(v: Any, literals: set[str]) -> Any:
 
 
 def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
-                 risk: RiskMonitor | None = None) -> MCPServer:
+                 risk: RiskMonitor | None = None, findings: FindingStore | None = None) -> MCPServer:
     db = db or Database(
         cfg.db_url, cfg.session_init_sql, cfg.connect_args,
         pool_size=cfg.pool_size, max_overflow=cfg.max_overflow, pool_timeout=cfg.pool_timeout,
@@ -125,6 +133,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count,
     )
     risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
+    findings = findings or FindingStore(cfg.findings_path or str(Path(cfg.audit_log).with_name("findings.jsonl")))
     guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
                      cfg.allowed_catalogs, cfg.allowed_qualified_functions)
     server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
@@ -388,9 +397,25 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
 
     # ---------- kontrol araçları ----------
     @server.tool()
-    def run_check(sql: str, purpose: str = "") -> dict:
+    def run_check(sql: str, purpose: str = "", record_as: str = "") -> dict:
         """Tek satırlık TOPLU sonuç döndüren bir SELECT çalıştırır (veri kalitesi / mutabakat
-        kontrolleri). Kurallar sunucu talimatlarında. purpose: kontrolün amacı (denetim kaydına yazılır)."""
+        kontrolleri). Kurallar sunucu talimatlarında. purpose: kontrolün amacı (denetim kaydına yazılır).
+        record_as: verilirse başarılı sonuç bu adla DQ bulgu defterine kaydedilir (ör. "musteri tckn tekrar")."""
+        result = _run_check(sql, purpose)
+        if record_as and result.get("durum") == "OK":
+            try:
+                name = clean_name(record_as)
+                tables = guard.check(sql).tables
+                rec = findings.add(name=name, sql=sql, dialect=cfg.dialect, tables=tables,
+                                   result=result.get("sonuc", {}), client=CLIENT.get(), purpose=purpose)
+                result["bulgu"] = {"id": rec["id"], "ad": rec["ad"], "kaydedildi": True}
+                audit.write("finding_recorded", tool="run_check", finding_id=rec["id"], name=rec["ad"],
+                            tables=rec["tablolar"])
+            except (ValueError, GuardViolation) as e:
+                result["bulgu"] = {"kaydedildi": False, "neden": str(e)}
+        return result
+
+    def _run_check(sql: str, purpose: str) -> dict:
         def fn():
             g = guard.check(sql)
             if CLIENT_SCHEMAS.get() is not None and g.tree is not None:
@@ -425,6 +450,29 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             out = {k: suppress_free_text(to_jsonable(v), g.string_literals) for k, v in pairs}
             return {"durum": "OK", "sonuc": out, "calistirilan_sql": g.sql}
         return call("run_check", {"sql": sql, "purpose": purpose}, fn, sql_for_errors=sql)
+
+    # ---------- hafıza ve kalıp araçları ----------
+    @server.tool()
+    def list_findings(name: str | None = None, table: str | None = None, limit: int = 20) -> dict:
+        """DQ bulgu defterindeki önceki kontrol sonuçlarını en yeniden eskiye döndürür (hafıza).
+        Her bulguda aynı adlı bir önceki kayıt ve sayısal değişim (degisim) bulunur.
+        name: bulgu adında geçen metin; table: tablo adı (ör. musteri ya da main.musteri)."""
+        def fn():
+            return findings.list(name=name, table=table, allowed_schemas=effective_allowed_schemas(),
+                                 limit=limit)
+        return call("list_findings", {"name": name, "table": table, "limit": limit}, fn)
+
+    @server.tool()
+    def find_dq_pattern(query: str, top_k: int = 3) -> dict:
+        """run_check uyumlu veri kalitesi SQL kalıplarını arar (RAG): doluluk, tekrar, kopya satır,
+        biçim/uzunluk, yetim kayıt, aralık dışı değer, tarih tutarlılığı, geçersiz kod, mutabakat, OK/HATA.
+        Kalıplar demo şemasını kullanır; tablo/kolon adlarını kendi tablonuza göre değiştirin."""
+        def fn():
+            hits = default_index().search(query, top_k)
+            return {"kaliplar": [{"no": p.no, "baslik": p.baslik, "aciklama": p.aciklama, "sql": p.sql,
+                                  "skor": score} for p, score in hits],
+                    "not": "Kalıbı uyarlayıp run_check ile çalıştırın; önce validate_sql ile deneyebilirsiniz."}
+        return call("find_dq_pattern", {"query": query, "top_k": top_k}, fn)
 
     @server.tool()
     def validate_sql(sql: str) -> dict:

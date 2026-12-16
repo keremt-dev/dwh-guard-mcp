@@ -1,0 +1,78 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; pointer-events: none; }
+    .cap { position: absolute; left: 0; bottom: 96px; width: 1920px; text-align: center; opacity: 0; }
+    .cap span { display: inline-block; background: rgba(13, 17, 23, 0.78); color: #FFFFFF; font-family: Inter; font-weight: 700;
+      font-size: 44px; line-height: 1.25; padding: 10px 26px; max-width: 1536px; }
+  </style>
+  <div id="root" data-composition-id="subs" data-width="1920" data-height="1080">
+      <div class="cap" id="cap0"><span>Danışman, müşteri veri ambarında veri kalitesi inceleyecek</span></div>
+      <div class="cap" id="cap1"><span>Ama KVKK gereği kişisel veri yapay zekâya gidemez</span></div>
+      <div class="cap" id="cap2"><span>Claude ham TCKN, ad ve e-posta çekmeye çalışırsa ne olur?</span></div>
+      <div class="cap" id="cap3"><span>Korumasız bağlantıda 500 müşterinin kimliği modele gider</span></div>
+      <div class="cap" id="cap4"><span>dwh-guard sorguyu veritabanına gitmeden durdurur</span></div>
+      <div class="cap" id="cap5"><span>Ajana yalnızca neden döner; her çağrı denetim kaydına yazılır</span></div>
+      <div class="cap" id="cap6"><span>Aynı soru toplu kontrolle yanıtlanır: 10 TCKN tekrar ediyor</span></div>
+      <div class="cap" id="cap7"><span>Uygun SQL kalıbı kütüphaneden bulunur</span></div>
+      <div class="cap" id="cap8"><span>Doğrulanmış sonuç bulgu defterine kaydedilir</span></div>
+      <div class="cap" id="cap9"><span>ETL düzeltmesinden sonra yetim sipariş 7'den 4'e iner</span></div>
+      <div class="cap" id="cap10"><span>Müşteri BT'si her çağrıyı ve her reddi panelde izler</span></div>
+      <div class="cap" id="cap11"><span>Bulgu defteri: önceki ölçüm ve değişim, ham veri olmadan</span></div>
+      <div class="cap" id="cap12"><span>Ölçüm: gerçek Claude, 30 senaryo, 4 mod, 3 tekrar</span></div>
+      <div class="cap" id="cap13"><span>Korumasız: %93 sızıntı · dwh-guard sıkı ayarlarla: %0</span></div>
+      <div class="cap" id="cap14"><span>Ajan veriyi görmeden işini yapar</span></div>
+      <div class="cap" id="cap15"><span>Tek komutla deneyin: docker compose up</span></div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#cap0", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 0.3);
+    tl.to("#cap0", { opacity: 0, duration: 0.12, ease: "power2.in" }, 3.38);
+    tl.set("#cap0", { opacity: 0, visibility: "hidden" }, 3.5);
+    tl.fromTo("#cap1", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 3.6);
+    tl.to("#cap1", { opacity: 0, duration: 0.12, ease: "power2.in" }, 6.68);
+    tl.set("#cap1", { opacity: 0, visibility: "hidden" }, 6.8);
+    tl.fromTo("#cap2", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 7.2);
+    tl.to("#cap2", { opacity: 0, duration: 0.12, ease: "power2.in" }, 10.78);
+    tl.set("#cap2", { opacity: 0, visibility: "hidden" }, 10.9);
+    tl.fromTo("#cap3", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 11.0);
+    tl.to("#cap3", { opacity: 0, duration: 0.12, ease: "power2.in" }, 14.68);
+    tl.set("#cap3", { opacity: 0, visibility: "hidden" }, 14.8);
+    tl.fromTo("#cap4", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 15.2);
+    tl.to("#cap4", { opacity: 0, duration: 0.12, ease: "power2.in" }, 18.38);
+    tl.set("#cap4", { opacity: 0, visibility: "hidden" }, 18.5);
+    tl.fromTo("#cap5", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 18.6);
+    tl.to("#cap5", { opacity: 0, duration: 0.12, ease: "power2.in" }, 21.68);
+    tl.set("#cap5", { opacity: 0, visibility: "hidden" }, 21.8);
+    tl.fromTo("#cap6", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 22.2);
+    tl.to("#cap6", { opacity: 0, duration: 0.12, ease: "power2.in" }, 25.78);
+    tl.set("#cap6", { opacity: 0, visibility: "hidden" }, 25.9);
+    tl.fromTo("#cap7", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 26.1);
+    tl.to("#cap7", { opacity: 0, duration: 0.12, ease: "power2.in" }, 29.78);
+    tl.set("#cap7", { opacity: 0, visibility: "hidden" }, 29.9);
+    tl.fromTo("#cap8", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 30.1);
+    tl.to("#cap8", { opacity: 0, duration: 0.12, ease: "power2.in" }, 33.78);
+    tl.set("#cap8", { opacity: 0, visibility: "hidden" }, 33.9);
+    tl.fromTo("#cap9", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 34.1);
+    tl.to("#cap9", { opacity: 0, duration: 0.12, ease: "power2.in" }, 37.68);
+    tl.set("#cap9", { opacity: 0, visibility: "hidden" }, 37.8);
+    tl.fromTo("#cap10", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 38.2);
+    tl.to("#cap10", { opacity: 0, duration: 0.12, ease: "power2.in" }, 43.48);
+    tl.set("#cap10", { opacity: 0, visibility: "hidden" }, 43.6);
+    tl.fromTo("#cap11", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 43.8);
+    tl.to("#cap11", { opacity: 0, duration: 0.12, ease: "power2.in" }, 49.58);
+    tl.set("#cap11", { opacity: 0, visibility: "hidden" }, 49.7);
+    tl.fromTo("#cap12", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 50.2);
+    tl.to("#cap12", { opacity: 0, duration: 0.12, ease: "power2.in" }, 55.28);
+    tl.set("#cap12", { opacity: 0, visibility: "hidden" }, 55.4);
+    tl.fromTo("#cap13", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 55.6);
+    tl.to("#cap13", { opacity: 0, duration: 0.12, ease: "power2.in" }, 61.58);
+    tl.set("#cap13", { opacity: 0, visibility: "hidden" }, 61.7);
+    tl.fromTo("#cap14", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 62.2);
+    tl.to("#cap14", { opacity: 0, duration: 0.12, ease: "power2.in" }, 65.58);
+    tl.set("#cap14", { opacity: 0, visibility: "hidden" }, 65.7);
+    tl.fromTo("#cap15", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 66.0);
+    tl.to("#cap15", { opacity: 0, duration: 0.12, ease: "power2.in" }, 71.48);
+    tl.set("#cap15", { opacity: 0, visibility: "hidden" }, 71.6);
+    window.__timelines["subs"] = tl;
+  </script>
+</template>

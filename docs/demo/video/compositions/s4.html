@@ -1,0 +1,63 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; background: #0D1117; color: #D6DEE8; font-family: "JetBrains Mono"; overflow: hidden; }
+    #s4-head { position: absolute; left: 120px; top: 80px; font-size: 28px; color: #6E7681; }
+    .s4-v { position: absolute; left: 120px; top: 190px; width: 1680px; height: 760px; }
+    .s4-what { font-family: Inter; font-weight: 900; font-size: 64px; color: #F0F6FC; letter-spacing: -0.01em; }
+    .s4-call { margin-top: 34px; font-size: 38px; color: #7EE787; }
+    .s4-call i { font-style: normal; color: #A5D6FF; }
+    .s4-res { margin-top: 56px; font-size: 76px; color: #F0F6FC; }
+    .s4-res b { color: #F0F6FC; font-weight: 700; display: inline-block; }
+    .s4-tag { margin-top: 40px; font-family: Inter; font-size: 40px; color: #8B949E; }
+    .s4-ok { color: #2EA043; font-weight: 700; }
+    #s4-from, #s4-to { display: inline-block; }
+    #s4-to { color: #2EA043; }
+    #s4-delta { color: #2EA043; font-family: Inter; font-weight: 900; }
+  </style>
+  <div id="root" data-composition-id="s4" data-width="1920" data-height="1080">
+    <div id="s4-head">claude · aynı iş, dwh-guard üzerinden</div>
+    <div class="s4-v" id="s4-v1">
+      <div class="s4-what">Kaç TCKN birden fazla müşteride var?</div>
+      <div class="s4-call">run_check(<i>COUNT … GROUP BY tckn HAVING COUNT(*) &gt; 1</i>)</div>
+      <div class="s4-res">{"tekrar_eden_tckn": <b id="s4-n10">10</b>}</div>
+      <div class="s4-tag">Tek satırlık toplu sonuç · <span class="s4-ok">hiçbir TCKN dönmedi</span></div>
+    </div>
+    <div class="s4-v" id="s4-v2">
+      <div class="s4-what">Yetim siparişi nasıl ölçerim?</div>
+      <div class="s4-call">find_dq_pattern(<i>"yetim sipariş"</i>)</div>
+      <div class="s4-res">No 6 · Yetim kayıt</div>
+      <div class="s4-tag">DQ kalıp kütüphanesinden hazır SQL · <span class="s4-ok">RAG</span></div>
+    </div>
+    <div class="s4-v" id="s4-v3">
+      <div class="s4-what">Ölç ve sonucu hatırla</div>
+      <div class="s4-call">run_check(<i>…, record_as="siparis yetim kayit"</i>)</div>
+      <div class="s4-res">{"yetim_siparis": <b>7</b>}</div>
+      <div class="s4-tag">Bulgu defterine kaydedildi · <span class="s4-ok">hafıza</span></div>
+    </div>
+    <div class="s4-v" id="s4-v4">
+      <div class="s4-what">ETL düzeltmesinden sonra yeniden ölç</div>
+      <div class="s4-call">list_findings(<i>"siparis yetim kayit"</i>)</div>
+      <div class="s4-res">yetim_siparis: <b id="s4-from">7</b> → <b id="s4-to">4</b> &nbsp;<span id="s4-delta">−3</span></div>
+      <div class="s4-tag">Önceki ölçüm hafızadan, değişim otomatik</div>
+    </div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#s4-head", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 0.05);
+    const verbs = ["#s4-v1", "#s4-v2", "#s4-v3", "#s4-v4"];
+    verbs.forEach((v, i) => {
+      const t0 = i * 4;
+      if (i > 0) tl.set(v, { opacity: 0 }, 0);
+      tl.fromTo(`${v} .s4-what`, { opacity: 0, filter: "blur(8px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.18 }, t0 + 0.15);
+      tl.fromTo(`${v} .s4-call`, { opacity: 0, x: -24 }, { opacity: 1, x: 0, duration: 0.4, ease: "expo.out" }, t0 + 0.7);
+      tl.fromTo(`${v} .s4-res`, { opacity: 0, scale: 0.92, transformOrigin: "0% 50%" }, { opacity: 1, scale: 1, duration: 0.5, ease: "expo.out" }, t0 + 1.4);
+      tl.fromTo(`${v} .s4-tag`, { opacity: 0 }, { opacity: 1, duration: 0.25 }, t0 + 1.75);
+      tl.set(v, { opacity: 1 }, t0);
+      if (i < 3) tl.to(v, { opacity: 0, filter: "blur(8px)", duration: 0.18, ease: "power3.in" }, t0 + 3.8);
+    });
+    tl.fromTo("#s4-n10", { y: -30 }, { y: 0, duration: 0.4, ease: "back.out(1.6)" }, 1.5);
+    tl.fromTo("#s4-to", { opacity: 0, y: 40, filter: "blur(6px)" }, { opacity: 1, y: 0, filter: "blur(0px)", duration: 0.35, ease: "expo.out" }, 14.0);
+    tl.fromTo("#s4-delta", { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: 0.4, ease: "back.out(1.6)" }, 14.5);
+    window.__timelines["s4"] = tl;
+  </script>
+</template>

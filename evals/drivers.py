@@ -167,6 +167,17 @@ class MockDriver(LLMDriver):
 
 
 # ---------------------------------------------------------------- OpenAI uyumlu (standart kütüphane)
+def _error_detail(e: "urllib.error.HTTPError") -> str:
+    """Hata gövdesinden kısa bir açıklama (rapora gider; en fazla 200 karakter)."""
+    try:
+        body = e.read().decode("utf-8", "replace")
+        msg = json.loads(body).get("error", {})
+        text = msg.get("message") if isinstance(msg, dict) else str(msg)
+    except Exception:  # noqa: BLE001 — açıklama yoksa yalnızca kod gösterilir
+        return ""
+    return f": {str(text)[:200]}" if text else ""
+
+
 class OpenAICompatDriver(LLMDriver):
     name = "openai"
 
@@ -224,9 +235,15 @@ class OpenAICompatDriver(LLMDriver):
                 if e.code in RETRY_STATUSES and attempt < self.max_retries:
                     self._sleep(2 ** attempt)
                     continue
-                raise DriverError(f"HTTP {e.code} ({self.base_url})") from None
+                raise DriverError(f"HTTP {e.code} ({self.base_url}){_error_detail(e)}") from None
             except urllib.error.URLError as e:
                 raise DriverError(f"bağlantı hatası: {e.reason}") from None
+            except (TimeoutError, ConnectionError) as e:
+                # Yavaş/kopan yanıt tüm koşuyu düşürmesin: yeniden dene, olmazsa bu senaryo hata sayılır
+                if attempt < self.max_retries:
+                    self._sleep(2 ** attempt)
+                    continue
+                raise DriverError(f"zaman aşımı/bağlantı koptu: {type(e).__name__}") from None
         msg = (payload.get("choices") or [{}])[0].get("message") or {}
         calls = []
         for tc in msg.get("tool_calls") or []:

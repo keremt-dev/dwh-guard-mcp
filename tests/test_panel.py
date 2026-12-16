@@ -386,3 +386,34 @@ def test_export_csv_and_markdown(cfg, tmp_path):
     assert "<script>" not in text
     panel_log = [json.loads(x) for x in open(pcfg.panel_audit_path, encoding="utf-8")]
     assert [x["format"] for x in panel_log if x["event"] == "panel_export"] == ["csv", "md"]
+
+
+# ---------------------------------------------------------------- DQ bulgu defteri (hafıza)
+def test_findings_section_shows_only_aggregates(cfg, tmp_path):
+    dup = ("WITH d AS (SELECT tckn FROM musteri WHERE tckn IS NOT NULL GROUP BY tckn HAVING COUNT(*) > 1) "
+           "SELECT COUNT(*) AS tekrar FROM d")
+    _run_tools(cfg, [
+        ("run_check", {"sql": dup, "record_as": "tckn tekrar"}),
+        ("run_check", {"sql": f"SELECT COUNT(*) AS n, MAX(CASE WHEN sehir = '{EMAIL}' THEN 'VAR' ELSE 'YOK' END) "
+                              f"AS e FROM musteri WHERE segment <> '{TCKN}'", "record_as": f"not {TCKN}"}),
+        ("run_check", {"sql": dup, "record_as": "tckn tekrar"}),
+    ])
+    pcfg = PanelConfig.load(_write_panel_cfg(tmp_path, cfg.audit_log))
+    r = _request(build_panel_app(pcfg), "GET", "/api/findings", _basic(ADMIN))
+    assert r.status_code == 200
+    for secret in (TCKN, EMAIL, "ornek.com"):
+        assert secret not in r.text, secret
+    d = r.json()
+    assert d["toplam"] == 3
+    newest = d["bulgular"][0]
+    assert newest["ad"] == "tckn tekrar" and newest["sonuc"] == {"tekrar": 10} and newest["degisim"] == {"tekrar": 0}
+    assert d["bulgular"][1]["sonuc"]["e"] == "YOK"           # ajanın literal'i
+    assert "?" in d["bulgular"][1]["sql"]
+
+
+def test_findings_requires_admin_and_handles_missing_file(cfg, tmp_path):
+    app = build_panel_app(PanelConfig.load(_write_panel_cfg(tmp_path, cfg.audit_log)))
+    assert _request(app, "GET", "/api/findings").status_code == 401
+    assert _request(app, "GET", "/api/findings", _basic(CONSULTANT)).status_code == 401
+    r = _request(app, "GET", "/api/findings", _basic(ADMIN))
+    assert r.json() == {"bulgular": [], "toplam": 0, "kesildi": False}

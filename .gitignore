@@ -24,3 +24,9 @@ logs/
 
 # Yerel eval çıktıları (python -m evals.run_eval)
 evals/results/
+
+# Yerel test container parolaları (tests/gen_test_env.py üretir; şablon: test.env.example)
+*/test.env
+
+# Tek komutluk demo çıktıları (python -m dwh_guard.demo)
+demo-run/

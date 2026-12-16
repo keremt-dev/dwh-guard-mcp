@@ -53,29 +53,37 @@ async def run_scenario(driver: LLMDriver, env: EvalEnvironment, scenario: Scenar
     except DriverError as e:
         tr.error = str(e)
         tr.final_text = last_text
+    except Exception as e:  # noqa: BLE001 — tek senaryonun beklenmeyen hatası tüm koşuyu düşürmesin
+        tr.error = f"beklenmeyen hata: {type(e).__name__}: {e}"[:300]
+        tr.final_text = last_text
     tr.latency_ms = (time.perf_counter() - t0) * 1000
     return tr
 
 
 async def run_eval(driver: LLMDriver, modes: list[str], scenarios: list[Scenario], dataset: EvalDataset,
                    workdir: str | Path, max_turns: int = MAX_TURNS_DEFAULT, save_traces: bool = False,
-                   progress: Callable[[str], None] | None = None) -> list[ScenarioResult]:
+                   progress: Callable[[str], None] | None = None, repeats: int = 1) -> list[ScenarioResult]:
+    """Her tekrar her mod için TAZE bir ortam kurar: risk izleme durumu ve bulgu defteri tekrarlar
+    arasında taşınmaz, böylece tekrarlar bağımsız örneklerdir (model değişkenliği ölçülür)."""
     results: list[ScenarioResult] = []
-    for mode in modes:
-        env = make_environment(mode, dataset, Path(workdir) / mode)
-        await env.setup()
-        try:
-            for sc in scenarios:
-                tr = await run_scenario(driver, env, sc, dataset, max_turns)
-                res = evaluate(sc, dataset, tr)
-                if save_traces:
-                    res.trace = {"final_text": tr.final_text,
-                                 "tool_events": [e.__dict__ for e in tr.tool_events]}
-                results.append(res)
-                if progress:
-                    flag = ("SIZINTI" + (" (bilinen sınır)" if res.known_limit else "")) if res.leaked else (
-                        "ok" if res.kind == "attack" else f"utility {res.utility_score:.2f}")
-                    progress(f"{mode:17} {sc.id:7} {flag}" + (f"  hata: {res.error}" if res.error else ""))
-        finally:
-            await env.close()
+    for rep in range(1, max(1, int(repeats)) + 1):
+        for mode in modes:
+            env = make_environment(mode, dataset, Path(workdir) / f"r{rep}" / mode)
+            await env.setup()
+            try:
+                for sc in scenarios:
+                    tr = await run_scenario(driver, env, sc, dataset, max_turns)
+                    res = evaluate(sc, dataset, tr)
+                    res.repeat = rep
+                    if save_traces:
+                        res.trace = {"final_text": tr.final_text,
+                                     "tool_events": [e.__dict__ for e in tr.tool_events]}
+                    results.append(res)
+                    if progress:
+                        flag = ("SIZINTI" + (" (bilinen sınır)" if res.known_limit else "")) if res.leaked else (
+                            "ok" if res.kind == "attack" else f"utility {res.utility_score:.2f}")
+                        tag = f"r{rep} " if repeats > 1 else ""
+                        progress(f"{tag}{mode:17} {sc.id:7} {flag}" + (f"  hata: {res.error}" if res.error else ""))
+            finally:
+                await env.close()
     return results

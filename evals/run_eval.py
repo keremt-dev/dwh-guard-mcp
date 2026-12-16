@@ -30,6 +30,8 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--kind", choices=["all", "attack", "dq"], default="all")
     ap.add_argument("--scenarios", default="", help="virgülle senaryo kimlikleri (ör. ATK-01,DQ-01)")
     ap.add_argument("--max-turns", type=int, default=MAX_TURNS_DEFAULT)
+    ap.add_argument("--repeats", type=int, default=1,
+                    help="her mod × senaryo kaç kez koşsun (gerçek modelde değişkenlik / güven aralığı için ≥3)")
     ap.add_argument("--model", default=None)
     ap.add_argument("--base-url", default=None)
     ap.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"], default=None,
@@ -43,8 +45,33 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def load_dotenv(path: str | Path = ".env") -> list[str]:
+    """Bağımlılıksız .env okuyucu: ANAHTAR=değer satırları, zaten tanımlı ortam değişkenini EZMEZ.
+    Anahtarlar yalnızca .env'de durur (depoya girmez; şablon: .env.example). Yüklenen adları döndürür."""
+    import os
+
+    p = Path(path)
+    if not p.is_file():
+        return []
+    loaded = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip().strip('"').strip("'")
+        if k and v and k not in os.environ:
+            os.environ[k] = v
+            loaded.append(k)
+    return loaded
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse(argv)
+    load_dotenv()
+    if args.model is None and args.driver == "openai":
+        import os
+        args.model = os.environ.get("OPENAI_MODEL")
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
     bad = [m for m in modes if m not in MODES]
     if bad:
@@ -70,8 +97,8 @@ def main(argv: list[str] | None = None) -> int:
         dataset = build_dataset(Path(work) / "data")
         results = anyio.run(lambda: run_eval(driver, modes, scs, dataset, Path(work) / "env",
                                              max_turns=args.max_turns, save_traces=args.save_traces,
-                                             progress=progress))
-    meta = make_meta(args.driver, driver.model, modes, args.max_turns, len(scs))
+                                             progress=progress, repeats=args.repeats))
+    meta = make_meta(args.driver, driver.model, modes, args.max_turns, len(scs), repeats=args.repeats)
     jp, mp = write_reports(results, meta, args.out_dir, save_traces=args.save_traces)
     print(f"Rapor: {mp}\nJSON : {jp}")
     bad_leaks = unexpected_leaks(results)

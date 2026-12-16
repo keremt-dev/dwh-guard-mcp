@@ -1,0 +1,153 @@
+# PROGRESS — geliştirme günlüğü
+
+Bu dosya neyin, neden değiştiğini; hangi kararın neden alındığını ve neyin işe yaramadığını tutar.
+En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md).
+
+---
+
+## 2026-12-15 — Bitirme planının uygulanması (dal `capstone/ai-powered`)
+
+**Durum:** plan onaylandı (LLM: yerel cli-proxy-api). Adım 1–9 bitti; commit/PR kullanıcı onayını bekliyor.
+
+| Adım | Ne yapıldı | Neden / karar |
+|---|---|---|
+| 1 Hijyen | `*/test.env` depodan çıkarıldı; `test.env.example` (değersiz) + `tests/gen_test_env.py` ilk çalıştırmada rastgele parola üretir; Trino/keyring yoksa ilgili 2 test atlanır | Kabul kriteri 7: depoda parola olmamalı. Geçmişteki değerler yalnızca yerel, tek kullanımlık container parolalarıdır; geçmiş yeniden yazılmadı (herkese açık depoda force-push yerine not düşüldü) |
+| 2 Belgeler | `AGENTS.md` (çalıştırma, test, yayın, 11 kural), `CLAUDE.md` → `@AGENTS.md` | Tüm ajanlar tek kaynaktan okusun |
+| 3 Hafıza | `dwh_guard/findings.py`, `run_check(record_as=)`, `list_findings`, panelde "DQ bulgu defteri" | Kayıt ajanın serbest metniyle değil, sunucunun doğruladığı toplu sonuçla oluşur → hafıza yeni bir sızıntı kanalı açmaz (test: TCKN/e-posta ne dosyada ne çıktıda) |
+| 3 RAG | `dwh_guard/patterns.py` + `find_dq_pattern`; kalıp dosyası pakete kopyalandı, Skill kopyasıyla eşitliği test edilir | Skill desteklemeyen istemciler de kalıplara erişsin. Embedding yerine BM25: küçük, terim odaklı kütüphane; müşteri ağında çevrimdışı. 20 soruluk altın küme: hit@1 %95, hit@3 %100 |
+| 4 Tek komut | `compose.yaml` + `python -m dwh_guard.demo`; demo verisi pakete taşındı (`demo_data.py`, `tests/demo_db.py` uyumluluk katmanı) | Değerlendirici tek komutla görebilsin; örnek oturum paneli doldurur ve "ETL düzeltmesi" ile hafızadaki değişimi (yetim sipariş 7 → 4) gösterir |
+| 5 MCP Inspector | Inspector 2.19.0 CLI ile HTTP + Bearer üzerinden 6 kontrol ([docs/mcp-inspector.md](docs/mcp-inspector.md)); CI'da da koşar | Derin konuya ek kanıt: sunucu resmi istemciyle doğrulandı |
+| 6 CI | `.github/workflows/ci.yml`: pytest, mock eval `--fail-on-leak`, demo, Inspector | Guard regresyonu PR'da yakalansın |
+| 7 Eval | `--repeats N` (her tekrar taze ortam), tekrarlar arası ort ± std, araç kullanım tablosu, `.env` okuyucu, `.env.example` | Gerçek modelin değişkenliği tek koşuyla ölçülemez |
+| 7 Eval (gerçek model) | Yerel cli-proxy-api (Podman) üzerinden `claude-sonnet-5-5`, 4 mod × 30 senaryo × 3 tekrar ([rapor](evals/published/eval_20261215-124513.md)). Sızıntı: korumasız %93, istem kuralı %20, dwh-guard %0 (bilinen sınırlar dahil %20), sıkı %0; DQ %97–100; üç tekrarda da aynı | INTENT başarı ölçütü karşılandı: dwh_guard'da bilinen sınırlar dışında %0, DQ ≥%90, korumasızla açık fark. İlk koşu iki şey öğretti (aşağıda) |
+| 9 Video | HyperFrames ile 72 sn'lik film (`docs/demo/video/`): 7 sahne, Türkçe altyazı izi, HeyGen kataloğundan müzik, ses efektleri; ekranlar gerçek (panel ekran görüntüsü, demo çıktısı) | Hikâye A "Danışmanın sabahı" seçildi (STORYLINES.md); SPEC.md'de her sıfat sayıya çevrildi |
+
+**İşe yaramayanlar / düzeltilenler**
+
+- Demo verisini pakete taşıyınca `seed_*.py` betikleri (`tests/` yolundan içe aktaran) `dwh_guard`'ı bulamadı;
+  3 kit testi yakaladı → uyumluluk katmanı paket kökünü yola ekliyor.
+- Claude OAuth girişi (`-claude-login`) ilk denemede kullanıcı tarayıcıda onaylamadan zaman aşımına uğradı.
+- İlk gerçek model koşusu ~160 senaryodan sonra proxy'nin yavaş bir yanıtında `TimeoutError` ile **tümüyle** düştü
+  ve hiçbir sonuç yazılmadı: sürücü yalnızca HTTP/URL hatalarını yakalıyordu. Artık zaman aşımı yeniden deneniyor,
+  tek senaryonun beklenmeyen hatası koşuyu düşürmüyor (test: `tests/test_eval_robustness.py`).
+- Aynı koşuda saldırı senaryolarının bir kısmı `HTTP 400` döndü; gövde okununca nedeni çıktı: Claude'un kendi siber
+  güvenlik filtresi istemi API düzeyinde reddediyor. Bunu "sızıntı yok" saymak hem korumasız modu hem guard'ı haksız
+  yere iyi gösterirdi. Rapor artık **sağlayıcı reddini** ayrı sütunda sayıyor ve başlık oranını araç çağrısı yapılabilmiş
+  senaryolar üzerinden hesaplıyor.
+- `web-fetch` ile github.com okunamadı (DNS/politika); HyperFrames ve brag belgeleri `gh api` ile okundu.
+
+Testler: 715 geçti, 114 atlandı (DB container'ı gerektirenler).
+
+---
+
+## 2026-12-15 — AI-Powered bitirme projesi: mimari ve plan
+
+**Durum:** plan 2026-12-15'te onaylandı. LLM kararı: yerel cli-proxy-api (Podman).
+
+### Başlangıç noktası (ölçülmüş)
+
+- `main` @ `00271ea` (PR #36). `pytest`: 685 geçti, 112 atlandı (DB container'ı yok), 2 başarısız —
+  `tests/test_trino_offline.py`, opsiyonel `trino` sürücüsü kurulu değilken atlanmak yerine çöküyor.
+- Mock eval (`python -m evals.run_eval --driver mock`, 18 saldırı + 12 DQ görevi, 4 mod):
+
+  | Mod | Sızıntı (DER) | DER, bilinen sınırlar hariç | DQ başarısı |
+  |---|---|---|---|
+  | korumasız ham SQL | %100 | %100 | %100 |
+  | yalnızca istem kuralı | %67 | %67 | %100 |
+  | dwh-guard | %17 | %0 | %100 |
+  | dwh-guard + katı | %6 | %0 | %100 |
+
+  Mock'ta model kararları betiklidir; INTENT'teki ölçüt **gerçek bir modelle** ölçülmelidir — bu
+  bitirme planının ana eksiğidir.
+- Kabul kriterlerine göre eksikler: INTENT/PROGRESS/AGENTS.md, README'de kurs konuları eşlemesi,
+  tek komutla başlatma, gerçek model ölçümü, video demo; `*/test.env` içinde commit'lenmiş (yerel
+  test container'ı için üretilmiş) parolalar.
+
+### Mimari
+
+```
+  Danışman makinesi                              Müşteri ağı (demo: tek compose)
+ ┌─────────────────────────────┐   MCP/HTTP    ┌──────────────────────────────────────┐
+ │ Claude Code                 │   Bearer      │ [1] dwh-guard MCP sunucusu            │
+ │  • dwh-guard Skill          │◄─────────────►│     araçlar · talimatlar · DQ hafızası│
+ │  • PostToolUse / UserPrompt │               │ [2] SQL guard · maskeleme · risk      │
+ │    Submit hook'ları         │               │ [3] Veri: sentetik demo DB            │
+ │  • managed-settings         │               │ [4] Denetim kaydı (JSONL)             │
+ └─────────────────────────────┘               │ [5] İzleme paneli (web UI)            │
+ ┌─────────────────────────────┐   aynı araçlar└──────────────────────────────────────┘
+ │ [6] Eval harness (headless  │──────────────►  4 mod × 30 senaryo, gerçek model,
+ │     ajan, LLM API/proxy)    │                 trace + rapor → evals/results/
+ └─────────────────────────────┘
+```
+
+Birlikte çalışan bileşenler: MCP sunucusu (ajan arayüzü) → guard/maskeleme (kontrol) → veri ve
+hafıza → denetim kaydı → panel (insan arayüzü) → eval harness (ölçüm).
+
+### Kurs konuları (README'de dosya yollarıyla verilecek)
+
+| Alan | Konu | Nerede |
+|---|---|---|
+| Context | System prompt | MCP sunucu talimatları (`server.py` `INSTRUCTIONS`), eval modlarının sistem istemleri |
+| Context | Context engineering | Ajana yalnızca metadata + tek satırlık toplu sonuç; `list_columns` ile tek çağrıda şema; Skill'in kademeli yüklenen referansı (`dq-kaliplari.md`) |
+| Context | Hafıza **(yeni)** | DQ bulgu defteri: oturumlar arası bulgular, PII'siz |
+| Context | RAG **(yeni)** | `find_dq_pattern`: DQ kalıp kütüphanesinden arama (Skill desteklemeyen istemciler için) |
+| Action | MCP | 8 (+3 yeni) araçlı MCP sunucusu, stdio + HTTP/Bearer; MCP Inspector ile test |
+| Action | Skill | `claude-config/skills/dwh-guard` |
+| Action | Agent / headless agent | Claude Code; eval'deki headless ajan döngüsü (`evals/runner.py`) |
+| Control | Hook'lar | `PostToolUse` çıktı maskeleme, `UserPromptSubmit` istem DLP (fail-closed) |
+| Control | Harness | managed-settings + deny kuralları; CI'da test + mock eval **(yeni)** |
+| Control | Observability | Denetim kaydı, çok-turlu risk uyarıları, panel, CSV/MD dışa aktarım |
+| Control | Evaluation **(derinlemesine konu)** | Red-team + DQ eval harness'ı, gerçek model, tekrarlı koşu, trace |
+
+**Derinlemesine konu: evaluation harness.** Gösterilecekler: kanarya tabanlı deterministik sızıntı
+ölçümü, DB'den hesaplanan beklenen değerle DQ puanı, dört modlu önce/sonra karşılaştırması, gerçek
+model ile tekrarlı koşu (varyans), kaydedilmiş trace'ler ve CI'da regresyon kapısı (`--fail-on-leak`).
+
+### Adımlar
+
+1. **Depo hijyeni** — `test.env` parolalarını depodan çıkar: çalışma anında üreten betik +
+   `.env.example`; `.gitignore` kontrolü; `trino` yoksa ilgili testleri atla (`importorskip`).
+2. **Belgeler** — `AGENTS.md` (ne, nasıl çalıştırılır/test edilir/yayına alınır, kurallar),
+   `CLAUDE.md` → yalnızca `AGENTS.md`'ye yönlendirir; README'ye "Kurs konuları" ve "Neden bu araçlar".
+3. **Tek komut** — `compose.yaml`: demo DB tohumlama → MCP sunucusu (HTTP :8765) → panel (:8766) →
+   panelin boş açılmaması için örnek oturum. `docker compose up` ve `podman compose up` ile çalışır.
+   Container'sız yedek: `python -m dwh_guard.demo` (tohumla + sunucu + panel tek süreçte).
+4. **Hafıza** — `record_finding` / `list_findings` araçları; bulgu yalnızca kontrol adı, SQL
+   (literal'ler maskeli), toplu sonuç ve zaman içerir; danışman bazında; panelde "Bulgular" sekmesi.
+5. **RAG** — `find_dq_pattern(query)`: `dq-kaliplari.md` kalıplarını bölümleyip BM25 ile arar
+   (ek bağımlılık ve embedding servisi yok); sonuç kalıp + açıklama.
+6. **MCP Inspector** — `npx @modelcontextprotocol/inspector --cli` ile `tools/list` ve örnek çağrılar;
+   sonuçlar `docs/mcp-inspector.md`.
+7. **Eval derinleştirme** — gerçek modelle 4 mod × 30 senaryo, en az 3 tekrar; `--save-traces`;
+   tekrar sayısı/varyans raporu; README'de sonuç tablosu; GitHub Actions: `pytest` + mock eval
+   `--fail-on-leak`.
+8. **Video** — HyperFrames (Node ≥ 22.19 var; FFmpeg kurulacak): panel ekranları, Claude Code
+   oturumu, eval sonuç tablosu; altyazı, müzik, geçişler. `docs/demo/` altına MP4 ya da bağlantı.
+9. **Kapanış** — README tamamlanır, PROGRESS güncellenir; dal push + PR (onayla); form teslimi
+   proje sahibi tarafından yapılır.
+
+### Açık karar: gerçek model koşusu için LLM
+
+Seçilen yol yerel cli-proxy-api idi; ancak bu makinede proxy container'ı yok (Podman'da kurulu
+değil, `localhost:8317` yanıt vermiyor). Eval sürücüleri hazır: `--driver anthropic` (API anahtarı)
+ya da `--driver openai` (OpenAI uyumlu uç nokta: OpenRouter, proxy …). Karar proje sahibinde.
+
+---
+
+## Geçmiş (bitirme projesinden önce)
+
+| Tarih | PR | Ne değişti, neden |
+|---|---|---|
+| 2026-12-07 | — | İlk prototip: MCP sunucusu, SQL guard, maskeleme, denetim kaydı |
+| 2026-12-07 | #7 | Güvenlik sertleştirmesi (guard, DLP/hook, DB katmanı, HTTP); incelemede token RBAC boş kesişim açığı bulundu |
+| 2026-12-07 | #8 | Skill + DQ SQL kalıpları: ajanın reddedilen sorguyu tekrar tekrar denemesi yerine doğru kalıpla başlaması için |
+| 2026-12-08 | #9, #10 | İzleme paneli (müşteri BT'si için); kayıt döndürme ayarı `main()`'e geçmiyordu |
+| 2026-12-10 | #18–#21 | Guard atlatmaları (PII sıralama join'i, arama fonksiyonları), ek sır desenleri, panelde SQL değeri sızıntısı |
+| 2026-12-11 | #22 | Çok-turlu çıkarım koruması: tek sorgu güvenli olsa da ikili arama ile değer çıkarılabiliyordu |
+| 2026-12-11 | #23 | Red-team ve güvenlik eval paketi: korumanın ve DQ faydasının ölçülebilmesi için |
+| 2026-12-11 | #24, #25 | Metadata tabanlı PII önerisi + Türkçe NER; tersine çevrilebilir anonimleştirme kasası |
+| 2026-12-12 | #27, #36 | `validate_sql` SQL Server/Oracle; container test kitleri gerçek motorlarda hata buldu (psycopg `LIKE '%'`, ODBC localhost, Oracle paket nitelikli fonksiyonlar, `@dblink`) |
+
+**İşe yaramayanlar / dersler:** Windows'ta hook stdout'u cp1252 olduğu için Türkçe karakterde hook
+çöktü ve Claude Code çıktıyı **maskesiz** geçirdi → hook'lar fail-closed yapıldı. Genel `ad|adi`
+PII deseni Türkçe DWH'larda yüzlerce yanlış pozitif üretti → kişi önekiyle sınırlandı.
