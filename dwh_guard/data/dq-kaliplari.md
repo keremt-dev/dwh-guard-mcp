@@ -96,7 +96,8 @@ FROM siparis
 ```
 
 ## 10. Mutabakat (kaynak–hedef)
-Dış SELECT'te FROM olmadan skaler alt sorgular; fark da hesaplanabilir.
+Dış SELECT'te FROM olmadan skaler alt sorgular; fark da hesaplanabilir. Oracle 19c ve öncesinde FROM
+zorunludur: sorgunun sonuna `FROM dual` ekleyin (guard yalnızca DUAL'dan okuyan SELECT'i tek satır sayar).
 ```sql
 SELECT (SELECT COUNT(*) FROM musteri) AS kaynak,
        (SELECT COUNT(*) FROM v_aktif_musteri) AS hedef,

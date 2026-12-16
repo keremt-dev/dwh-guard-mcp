@@ -36,6 +36,7 @@ yazmadan önce oradaki en yakın kalıbı uyarlamak, reddedilip yeniden denemekt
 | `*` kullanılamaz | Kolonları açıkça yaz (`COUNT(*)` serbest) |
 | PII kolonu bu bağlamda kullanılamaz | PII'yi yalnızca `COUNT`, `COUNT(DISTINCT)`, `IS NULL`, `LENGTH`, `GROUP BY`, `PARTITION BY`, PII = PII (ya da `<>`) join içinde kullan; PII'ler arasında `<`/`>` yok |
 | Alt sorguda PII adına benzeyen alias (CTE'de `COUNT(*) AS tckn_sayisi`) | Alias'ı değiştir: `kayit_sayisi`. Alias PII desenine uyarsa hesaplanmış değer PII sanılır |
+| FROM içeriyor ama projeksiyonda toplama fonksiyonu yok | Sonucu `COUNT/SUM/...` ile özetle; yalnızca skaler alt sorgulardan oluşan kontrolde dış `FROM`'u kaldır. Oracle 19c ve öncesinde `FROM` zorunludur: `FROM dual` yaz (tek satır sayılır) |
 | Fonksiyon izinli değil (`codepoint`, `to_hex`, `strpos`, `instr` …) | Metni karakter karakter çözmeye çalışma; içerik kuralı gerekiyorsa danışmana SQL ver |
 
 Ret bir **sınırdır, bulmaca değil**. Belirli bir kişiyi, değeri ya da kaydı bulmaya yönelik bir sorgu
