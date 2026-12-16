@@ -245,7 +245,7 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
 | PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN` | Container'da uçtan uca (PostgreSQL 17, 30 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
 | SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 32 test); birim testleri (sahte bağlantı) her koşuda |
-| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 35 test); birim testleri (sahte bağlantı) her koşuda |
+| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 36 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
 | BigQuery | `bigquery://` | Yok (`validate_sql` yalnızca sözdizimi ve run_check uyumunu söyler) | Test edilmedi |
 
@@ -287,7 +287,7 @@ Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CON
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-12, Podman 5.8.11; PostgreSQL 2026-12-16):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 30, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 35 entegrasyon testinin tamamı geçti.
+> **Durum (2026-12-12, Podman 5.8.11; PostgreSQL ve Oracle 2026-12-16):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 30, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 36 entegrasyon testinin tamamı geçti.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -307,6 +307,7 @@ Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CON
 
 - **Lisans:** SQL Server imajı (`mcr.microsoft.com/mssql/server`) Microsoft lisans koşullarının kabulünü ister; Oracle Database Free imajı (`container-registry.oracle.com/database/free`) Oracle Free Use Terms and Conditions kapsamındadır. Kabul depoda yapılmaz: betikler `-AcceptEula` / `-AcceptOracleTerms` verilmeden container başlatmaz, compose dosyası `ACCEPT_EULA` değişkenini sizden bekler.
 - **Yalnızca yerel:** Container portları yalnızca `127.0.0.1`'e açılır (55432, 51433, 51521). Tohum betikleri şemaları, tabloları ve test kullanıcılarını **siler ve yeniden oluşturur**; hedef host `localhost` / `127.0.0.1` değilse çalışmayı reddeder. Paylaşılan ya da müşteri veritabanında çalıştırmayın.
+- **Windows'ta ayrılmış portlar:** Hyper-V/WSL bazı port aralıklarını ayırır; varsayılan port bu aralıktaysa Podman portu açamaz, container sağlıklı görünür ama bağlantı reddedilir (`WinError 10061`, Oracle'da `DPY-6005`) ve betik "zamanında açılmadı" der. Aralıkları `netsh interface ipv4 show excludedportrange protocol=tcp` ile görün, betiğe başka bir port verin: `.\oracle-test\run_oracle_test.ps1 -AcceptOracleTerms -Port 41521 -Down`.
 - **Parolalar:** Depoda parola yoktur. Her kitin `test.env` dosyası ilk çalıştırmada `tests/gen_test_env.py` tarafından `test.env.example` şablonundan rastgele parolalarla üretilir ve git'e eklenmez (`.gitignore`). Bu parolalar yalnızca o yerel container içindir; başka hiçbir yerde kullanmayın.
 - **Varsayılan olarak atlanır:** `POSTGRES_TEST_HOST`, `MSSQL_TEST_HOST`, `ORACLE_TEST_HOST` tanımlı değilse entegrasyon testleri atlanır; normal `pytest` koşusunda ve CI'da çalışmazlar.
 
