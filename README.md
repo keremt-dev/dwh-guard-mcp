@@ -245,7 +245,7 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
 | PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN (COSTS OFF)` | Container'da uçtan uca (PostgreSQL 17, 34 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
 | SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 32 test); birim testleri (sahte bağlantı) her koşuda |
-| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 36 test); birim testleri (sahte bağlantı) her koşuda |
+| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 37 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
 | BigQuery | `bigquery://` | Yok (`validate_sql` yalnızca sözdizimi ve run_check uyumunu söyler) | Test edilmedi |
 
@@ -310,7 +310,7 @@ PostgreSQL kuralları PostgreSQL 17 container'ında guard'sız kontrol sorgular�
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-12, Podman 5.8.11; PostgreSQL ve Oracle 2026-12-16):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 34, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 36 entegrasyon testinin tamamı geçti. SQL Server dosyasına [şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite) için sonradan eklenen 3 test ve `run_check_min_rows` testi bu sayıya dahil değildir; henüz container'da koşulmadı.
+> **Durum (2026-12-12, Podman 5.8.11; PostgreSQL ve Oracle 2026-12-16):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 34, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 37 entegrasyon testinin tamamı geçti. SQL Server dosyasına [şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite) için sonradan eklenen 3 test ve `run_check_min_rows` testi bu sayıya dahil değildir; henüz container'da koşulmadı.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
