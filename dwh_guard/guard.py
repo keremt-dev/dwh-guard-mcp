@@ -220,7 +220,7 @@ class SqlGuard:
 
         literals = {lit.this for lit in tree.find_all(exp.Literal) if lit.is_string}
         has_val = any(isinstance(a, VALUE_OUTER_AGGS) for a in tree.find_all(exp.AggFunc))
-        has_from = tree.args.get("from_") is not None or bool(tree.args.get("joins"))
+        has_from = self._has_row_source(tree)
         return GuardResult(
             sql=tree.sql(dialect=self.dialect),
             string_literals=literals,
@@ -632,6 +632,31 @@ class SqlGuard:
             return True
         return False
 
+    def _has_row_source(self, sel: exp.Select) -> bool:
+        """SELECT tablo kadar satır üretebilecek bir kaynaktan mı okuyor? FROM'suz SELECT ve Oracle'da
+        yalnızca DUAL'dan okuyan SELECT tek satırdır."""
+        if sel.args.get("from_") is None and not sel.args.get("joins"):
+            return False
+        return not self._is_oracle_dual_only(sel)
+
+    def _is_oracle_dual_only(self, sel: exp.Select) -> bool:
+        """Oracle: SELECT'in tek kaynağı şemasız DUAL mı (tam olarak bir satır)?
+
+        Temkinli: yalnızca projeksiyon, FROM, WHERE ve WITH bulunabilir (CONNECT BY satır üretir; join,
+        PIVOT, ORDER/GROUP vb. yok); tablo düğümünde yalnızca ad ve alias olabilir (SAMPLE vb. yok); DUAL
+        adlı görünür bir CTE varsa o CTE okunur, tek satır değildir. Şemayla yazılan sys.dual zaten
+        şema kuralına takılır. Kalan durumda bile DUAL'ın kolonları toplama dışında kullanılamaz."""
+        if not self.oracle:
+            return False
+        if {k for k, v in sel.args.items() if v} - {"expressions", "from_", "where", "with_"}:
+            return False
+        t = sel.args["from_"].this
+        if not isinstance(t, exp.Table) or {k for k, v in t.args.items() if v} - {"this", "alias"}:
+            return False
+        if t.name.lower() != "dual" or t.args.get("db") or t.args.get("catalog"):
+            return False
+        return not self._is_cte_reference(t)
+
     def _check_aggregate_select(self, sel: exp.Select, outermost: bool) -> None:
         where = "En dış SELECT" if outermost else "Skaler alt sorgu"
         if sel.args.get("group"):
@@ -671,8 +696,9 @@ class SqlGuard:
                         "(değer listesi/örnek değer sızdırabilir).")
         # FROM/JOIN varsa projeksiyonda en az bir toplama fonksiyonu olmalı: yoksa (SELECT 1 FROM t,
         # SELECT (SELECT COUNT(*) FROM x) FROM t) tablo kadar satır döner ve sorgu çalışma anında
-        # max_rows hatasına düşer. Bunu guard aşamasında açıklayıcı biçimde reddet.
-        if sel.args.get("from_") is not None or sel.args.get("joins"):
+        # max_rows hatasına düşer. Bunu guard aşamasında açıklayıcı biçimde reddet. Oracle'da yalnızca
+        # DUAL'dan okuyan SELECT FROM'suz SELECT gibidir (tek satır; 23 öncesinde FROM zorunlu, #39).
+        if self._has_row_source(sel):
             has_agg = any(agg.find_ancestor(exp.Select) is sel
                           for proj in sel.expressions for agg in proj.find_all(*ALLOWED_OUTER_AGGS))
             if not has_agg:
@@ -719,20 +745,20 @@ class SqlGuard:
                     "seçim (CASE/IF/NULLIF/karşılaştırma) kullanılamaz; değer tek bir satırdan gelebilir. "
                     "Koşulu WHERE ya da FILTER (WHERE ...) ile yazın.")
 
-    @staticmethod
-    def value_agg_row_counts(root: exp.Select) -> list[exp.Expression]:
+    def value_agg_row_counts(self, root: exp.Select) -> list[exp.Expression]:
         """Her değer agregatı için, değere katkı veren satır sayısını ölçen gizli ifade.
 
         AGG(x) -> COUNT(x) (NULL'lar katkı vermez); AGG(x) FILTER (WHERE c) -> COUNT(x) FILTER (WHERE c).
         Agregat skaler bir alt sorgudaysa sayım aynı alt sorgunun kopyasıyla yapılır; FROM'suz
-        SELECT'teki agregatlar (tek sabit satır) atlanır, içlerindeki alt sorgular ayrıca sayılır."""
+        SELECT'teki (Oracle'da yalnızca DUAL'dan okuyan SELECT dahil) agregatlar (tek sabit satır)
+        atlanır, içlerindeki alt sorgular ayrıca sayılır."""
         out: list[exp.Expression] = []
-        for agg in SqlGuard._projection_value_aggs(root):
+        for agg in self._projection_value_aggs(root):
             sel = agg.find_ancestor(exp.Select)
             arg = agg.this
             if sel is None or not isinstance(arg, exp.Expression):
                 continue
-            if sel.args.get("from_") is None and not sel.args.get("joins"):
+            if not self._has_row_source(sel):
                 continue
             cnt: exp.Expression = exp.Count(this=arg.copy())
             if isinstance(agg.parent, exp.Filter):

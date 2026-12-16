@@ -157,6 +157,30 @@ class TestOracle(GuardContract):
             assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500, (sql, ok)
         assert kit.check("SELECT COUNT(*) AS n FROM dual")["sonuc"]["n"] == 1
 
+    def test_reconciliation_from_dual(self, kit):
+        """#39: skill'in mutabakat ve OK/HATA kalıpları Oracle 23 öncesi yazımıyla (FROM dual) çalışır;
+        DUAL'dan satır üreten CONNECT BY yine reddedilir."""
+        r = kit.check("SELECT (SELECT COUNT(*) FROM musteri) AS kaynak, (SELECT COUNT(*) FROM v_aktif_musteri) "
+                      "AS hedef, (SELECT COUNT(*) FROM musteri) - (SELECT COUNT(*) FROM v_aktif_musteri) AS fark "
+                      "FROM dual")
+        assert r["durum"] == "OK", r
+        s = r["sonuc"]
+        assert s["kaynak"] == 500 and 0 < s["hedef"] < 500 and s["fark"] == s["kaynak"] - s["hedef"], r
+        ok = kit.check("SELECT CASE WHEN (SELECT COUNT(*) FROM siparis) > 0 THEN 'OK' ELSE 'HATA' END AS sonuc "
+                       "FROM dual")
+        assert ok["durum"] == "OK" and ok["sonuc"]["sonuc"] == "OK", ok
+        cb = kit.check("SELECT (SELECT COUNT(*) FROM musteri) AS n FROM dual CONNECT BY LEVEL <= 3")
+        assert cb["durum"] == "REDDEDILDI", cb
+        old = kit.cfg.run_check_min_rows
+        kit.cfg.run_check_min_rows = 5
+        try:
+            t = kit.check("SELECT (SELECT SUM(tutar) FROM siparis) AS toplam FROM dual")
+            assert t["durum"] == "OK" and t["sonuc"]["toplam"] > 0, t
+            small = kit.check("SELECT (SELECT SUM(tutar) FROM siparis WHERE siparis_id = 1) AS t FROM dual")
+            assert small["durum"] == "REDDEDILDI" and "k-anonimlik" in small["neden"], small
+        finally:
+            kit.cfg.run_check_min_rows = old
+
     # ---------- validate_sql: DBMS_SQL.PARSE ----------
     def test_validate_reports_method_and_no_plan(self, kit):
         r = kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri"})
