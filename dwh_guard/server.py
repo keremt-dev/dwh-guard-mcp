@@ -137,6 +137,19 @@ def scrub_plan(cols: list[str] | None, rows: list[tuple], max_lines: int = 80) -
     return lines
 
 
+def hidden_count_alias(tree: exp.Expression) -> str:
+    """run_check_min_rows'un eklediği gizli sayaç kolonları için ad öneki (sonuna sıra no eklenir).
+
+    Harfle başlar ve yalnızca küçük harf/rakam/_ içerir: tırnaksız ad olarak bütün lehçelerde geçerlidir
+    (Oracle tırnaksız adın harfle başlamasını ister, #31). Sorgudaki hiçbir adla çakışmaz."""
+    used = {i.name.lower() for i in tree.find_all(exp.Identifier) if i.name}
+    n, tag = 0, "dwh_guard_cnt"
+    while any(u.startswith(tag) for u in used):
+        n += 1
+        tag = f"dwh_guard{n}_cnt"
+    return tag
+
+
 def suppress_free_text(v: Any, literals: set[str]) -> Any:
     """run_check sonucundaki DB kaynaklı metni gizler — dizi/map/row içindekiler dahil
     (Trino: MAX(ARRAY[sehir]), MAX(split(...)) gibi). Sayı, tarih ve SQL'de ajanın
@@ -462,22 +475,27 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 guard.check_conditional_value_aggs(g.tree)
                 checked = g.tree.copy()
                 counts = guard.value_agg_row_counts(checked)
+                tag = hidden_count_alias(checked)
                 for i, cnt in enumerate(counts):
-                    hidden.append(f"__dwh_guard_cnt{i}")
+                    hidden.append(f"{tag}{i}")
                     checked.append("expressions", cnt.as_(hidden[-1]))
                 exec_sql = checked.sql(dialect=cfg.dialect)
             cols, rows = db.execute(exec_sql, 1)
             row = rows[0] if rows else tuple(None for _ in cols)
             pairs = list(zip(cols, row))
             if hidden:
-                hidden_set = set(hidden)
-                cnt_vals = [int(v or 0) for k, v in pairs if k in hidden_set]
-                if len(cnt_vals) != len(hidden) or min(cnt_vals) < cfg.run_check_min_rows:
+                # Gizli sayaçlar projeksiyonun SONUNA eklendi: ada göre değil konuma göre ayrılır
+                # (Oracle/Snowflake tırnaksız adı büyük harfle döndürür; kullanıcı aynı adı kullanabilir).
+                user_pairs, cnt_pairs = pairs[:-len(hidden)], pairs[-len(hidden):]
+                cnt_vals = [int(v or 0) for _, v in cnt_pairs]
+                if (len(pairs) != len(g.tree.expressions) + len(hidden)
+                        or [str(k).lower() for k, _ in cnt_pairs] != hidden
+                        or min(cnt_vals) < cfg.run_check_min_rows):
                     raise GuardViolation(
                         f"Bir değer agregatı {cfg.run_check_min_rows} satırdan az kayıttan hesaplandı "
                         "(k-anonimlik); değer agregatları gizlendi."
                     )
-                pairs = [(k, v) for k, v in pairs if k not in hidden_set]
+                pairs = user_pairs
             out = {k: suppress_free_text(to_jsonable(v), g.string_literals) for k, v in pairs}
             return {"durum": "OK", "sonuc": out, "calistirilan_sql": g.sql}
         return call("run_check", {"sql": sql, "purpose": purpose}, fn, sql_for_errors=sql)
