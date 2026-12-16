@@ -98,3 +98,32 @@ class TestPostgres(GuardContract):
     def test_validate_returns_plan(self, kit):
         r = kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri"})
         assert r["derleme"] == "OK" and any("Aggregate" in line for line in r["plan"]), r
+
+    def test_validate_plan_hides_value_frequency(self, kit):
+        """#33: sık geçen ve hiç geçmeyen değer validate_sql'de aynı çıktıyı verir; guard'sız
+        EXPLAIN ise satır tahminiyle ikisini ayırır (kontrol)."""
+        from collections import Counter
+
+        import demo_db
+        import seed_postgres
+        musteriler, _ = demo_db.generate()
+        sik_ad = Counter(m[2] for m in musteriler).most_common(1)[0][0]
+        sik_sehir = Counter(m[6] for m in musteriler).most_common(1)[0][0]
+        with seed_postgres._connect(HOST, PORT, load_env(KIT)) as conn, conn.cursor() as cur:
+            cur.execute("ANALYZE dwh.musteri")
+            tahmin = {}
+            for v in (sik_ad, "Zzyzx"):
+                cur.execute("EXPLAIN SELECT COUNT(*) FROM dwh.musteri WHERE ad = %s", (v,))
+                tahmin[v] = [r[0] for r in cur.fetchall() if "Scan" in r[0]]
+        assert tahmin[sik_ad] != tahmin["Zzyzx"], tahmin      # sızıntı gerçek: tahmin değere göre değişir
+
+        pii = [kit.call("validate_sql", {"sql": f"SELECT COUNT(*) FROM dwh.musteri WHERE ad = '{v}'"})
+               for v in (sik_ad, "Zzyzx")]
+        assert pii[0] == pii[1], pii
+        assert pii[0]["derleme"] == "OK" and pii[0]["plan"] == [] and "PII" in pii[0]["plan_notu"], pii[0]
+
+        plans = [kit.call("validate_sql", {"sql": f"SELECT COUNT(*) FROM dwh.musteri WHERE sehir = '{v}'"})["plan"]
+                 for v in (sik_sehir, "Yok")]
+        assert plans[0] and [line.replace(sik_sehir, "?") for line in plans[0]] == \
+            [line.replace("Yok", "?") for line in plans[1]], plans
+        assert not any(k in line for p in plans for line in p for k in ("cost=", "rows=", "width=")), plans
