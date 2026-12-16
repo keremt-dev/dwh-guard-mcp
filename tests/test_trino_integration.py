@@ -123,6 +123,18 @@ def test_trino_types_and_functions(tcfg):
     assert s["son"].startswith("2025-") and isinstance(s["toplam"], (int, float)) and s["iptal"] > 0
 
 
+def test_run_check_min_rows(tcfg):
+    """#31: gizli sayaç adı Trino'da da geçerli; eşik altı gizlenir; kullanıcı aynı adı kullanabilir."""
+    tcfg.run_check_min_rows = 5
+    ok = call(tcfg, "run_check", {"sql": "SELECT AVG(tutar) AS ort, SUM(tutar) AS toplam, COUNT(*) AS n "
+                                         "FROM siparis"})
+    assert ok["durum"] == "OK" and set(ok["sonuc"]) == {"ort", "toplam", "n"}, ok
+    small = call(tcfg, "run_check", {"sql": "SELECT SUM(tutar) AS t FROM siparis WHERE siparis_id = 1"})
+    assert small["durum"] == "REDDEDILDI" and "k-anonimlik" in small["neden"], small
+    same = call(tcfg, "run_check", {"sql": "SELECT AVG(tutar) AS dwh_guard_cnt0, COUNT(*) AS n FROM siparis"})
+    assert same["durum"] == "OK" and set(same["sonuc"]) == {"dwh_guard_cnt0", "n"}, same
+
+
 def test_array_result_free_text_hidden(tcfg):
     r = call(tcfg, "run_check", {"sql": "SELECT MAX(ARRAY[sehir]) AS a FROM musteri"})
     assert r["sonuc"]["a"] == ["[METİN GİZLENDİ]"], r

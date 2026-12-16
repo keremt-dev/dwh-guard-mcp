@@ -239,6 +239,22 @@ class GuardContract:
         s = r["sonuc"]
         assert s["s"] == "[METİN GİZLENDİ]" and s["n"] > 0 and str(s["son"]).startswith("2025-"), r
 
+    def test_run_check_min_rows(self, kit):
+        """#31: run_check_min_rows açıkken değer agregatlı kontrol çalışır (Oracle'da ORA-00911 yok),
+        eşik altındaki sonuç gizlenir, kullanıcının takma adı gizli sayacın adıyla çakışabilir."""
+        old = kit.cfg.run_check_min_rows
+        kit.cfg.run_check_min_rows = 5
+        try:
+            ok = kit.check("SELECT AVG(tutar) AS ort, SUM(tutar) AS toplam, COUNT(*) AS n FROM dwh.siparis")
+            assert ok["durum"] == "OK", ok
+            assert set(lower_keys(ok["sonuc"])) == {"ort", "toplam", "n"}, ok
+            small = kit.check("SELECT SUM(tutar) AS t FROM dwh.siparis WHERE siparis_id = 1")
+            assert small["durum"] == "REDDEDILDI" and "k-anonimlik" in small["neden"], small
+            same = kit.check("SELECT AVG(tutar) AS dwh_guard_cnt0, COUNT(*) AS n FROM dwh.siparis")
+            assert same["durum"] == "OK" and set(lower_keys(same["sonuc"])) == {"dwh_guard_cnt0", "n"}, same
+        finally:
+            kit.cfg.run_check_min_rows = old
+
     # ---------- run_check: ret ----------
     def test_rejections_and_no_side_effects(self, kit):
         before = kit.count("siparis")
