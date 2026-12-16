@@ -64,6 +64,11 @@ FORBIDDEN_EXPLAIN_NODES = _cls(
     "Copy", "LoadData",
 )
 DML_NODES = _cls("Insert", "Update", "Delete", "Merge")
+# Ajanın SQL'e kendi yazdığı değerler (validate_sql plan_probe_reason): sabitler, VALUES, parametreler
+VALUE_SOURCE_NODES = _cls(
+    "Literal", "HexString", "BitString", "ByteString", "RawString", "National", "UnicodeString",
+    "Values", "Placeholder", "Parameter", "SessionParameter",
+)
 LITERAL_COMPARE = _cls("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "NullSafeEQ", "NullSafeNEQ")
 # PII kolonu = PII kolonu karşılaştırmasında yalnızca eşitlik/eşitsizlik: <, >, <=, >= ile self-join
 # bir kişinin sırasını (rank) ve dolayısıyla değerini daraltmaya yarar.
@@ -238,6 +243,21 @@ class SqlGuard:
         self._check_dblink(tree)
         self._check_functions(tree)
         self.check_tables(tree)
+
+    def plan_probe_reason(self, tree: exp.Expression) -> str | None:
+        """validate_sql planının döndürülmemesi gerekiyorsa nedenini, gerekmiyorsa None döndürür.
+
+        Plan, tahminler ayıklansa da istatistiğe göre şekil değiştirir (Index Scan / Seq Scan,
+        MySQL'de 'no matching row in const table'): PII kolonuyla ajanın yazdığı bir değer aynı
+        ifadedeyse planın biçimi o değerin tabloda olup olmadığını ele verebilir. Kural temkinlidir:
+        PII adına uyan herhangi bir ad (kolon, alias, USING) ve herhangi bir sabit birlikte geçerse
+        plan dönmez; derleme sonucu (OK/HATA) yine döner."""
+        if not any(self.is_pii_name(i.name) for i in tree.find_all(exp.Identifier) if i.name):
+            return None
+        if tree.find(*VALUE_SOURCE_NODES) is None:
+            return None
+        return ("İfadede PII kolonu ile sabit bir değer birlikte geçiyor; planın biçimi o değerin "
+                "tabloda olup olmadığını ele verebileceği için plan döndürülmedi.")
 
     # ---------- kural uygulamaları ----------
     @staticmethod
