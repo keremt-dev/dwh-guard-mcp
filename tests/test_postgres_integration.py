@@ -40,7 +40,73 @@ def kit(tmp_path_factory):
     return Kit(ro, rw)
 
 
+@pytest.fixture()
+def raw_ro(kit):
+    """Guard'sız, salt-okunur (ai_readonly) bağlantı: "guard olmasaydı ne olurdu" kontrol sorguları."""
+    from dwh_guard.db import Database
+    db = Database(kit.cfg.db_url, kit.cfg.session_init_sql, pool_size=1, max_overflow=0)
+    yield db
+    db.engine.dispose()
+
+
 class TestPostgres(GuardContract):
+    # ---------- şemasız adlar (#37): her biri guard'sız kontrol sorgusuyla birlikte ----------
+    def test_catalog_readable_without_guard_but_rejected(self, kit, raw_ro):
+        """Kontrol: search_path yalnızca dwh olsa da şemasız pg_* adları pg_catalog'da çözülüyor
+        (pg_catalog arama yolunda örtük olarak ilk sıradadır)."""
+        assert raw_ro.execute("SHOW search_path", 1)[1][0][0] == "dwh"
+        for name in ("pg_class", "pg_roles", "pg_settings", "pg_namespace"):
+            assert raw_ro.execute(f"SELECT COUNT(*) FROM {name}", 1)[1][0][0] > 0, name
+            r = kit.check(f"SELECT COUNT(*) AS n FROM {name}")
+            assert r["durum"] == "REDDEDILDI" and "Sistem kataloğu" in r["neden"], (name, r)
+        # izinli şemaların dışındaki nesne adları sayımla yoklanabiliyordu
+        assert raw_ro.execute("SELECT COUNT(*) FROM pg_namespace WHERE nspname = 'public'", 1)[1][0][0] == 1
+        assert kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM pg_class"})["durum"] == "REDDEDILDI"
+
+    def test_unqualified_name_cannot_fall_back_to_another_schema(self, kit):
+        """search_path'te izinli olmayan bir şema (public) varsa şemasız ad oraya düşebilir: guard olmadan
+        okunuyor; guard adı dwh'ye sabitlediği için (dwh.dwh_guard_gizli) "does not exist" alıyor.
+        Tablo yalnızca bu tek kullanımlık container'da oluşturulur ve test sonunda silinir."""
+        import dataclasses
+
+        from sqlalchemy import create_engine
+
+        from dwh_guard.db import Database
+        admin = create_engine(kit.cfg_rw.db_url, isolation_level="AUTOCOMMIT")
+        init = [*kit.cfg.session_init_sql, "SET LOCAL search_path = dwh, public"]
+        wide = Kit(dataclasses.replace(kit.cfg, session_init_sql=init), kit.cfg_rw)
+        raw = Database(kit.cfg.db_url, init, pool_size=1, max_overflow=0)
+        try:
+            with admin.connect() as c:
+                c.exec_driver_sql("DROP TABLE IF EXISTS public.dwh_guard_gizli")
+                c.exec_driver_sql("CREATE TABLE public.dwh_guard_gizli AS SELECT g AS id FROM generate_series(1, 3) g")
+                c.exec_driver_sql("GRANT SELECT ON public.dwh_guard_gizli TO ai_readonly")
+            assert raw.execute("SELECT COUNT(*) FROM dwh_guard_gizli", 1)[1][0][0] == 3      # kontrol
+            r = wide.check("SELECT COUNT(*) AS n FROM dwh_guard_gizli")
+            assert r["durum"] == "HATA" and "does not exist" in r["hata"], r     # nesne adı hata metninde gizlenir
+            assert wide.check("SELECT COUNT(*) AS n FROM public.dwh_guard_gizli")["durum"] == "REDDEDILDI"
+            assert wide.check("SELECT COUNT(*) AS n FROM musteri")["sonuc"]["n"] == 500
+        finally:
+            raw.engine.dispose()
+            with admin.connect() as c:
+                c.exec_driver_sql("DROP TABLE IF EXISTS public.dwh_guard_gizli")
+            admin.dispose()
+
+    def test_pinned_names_run_on_the_engine(self, kit):
+        r = kit.check("SELECT COUNT(*) AS n FROM musteri")
+        assert r["sonuc"]["n"] == 500 and "FROM dwh.musteri" in r["calistirilan_sql"], r
+        for sql in ("SELECT COUNT(musteri.musteri_id) AS n FROM musteri",
+                    "SELECT COUNT(m.musteri_id) AS n FROM musteri m WHERE EXISTS "
+                    "(SELECT 1 FROM siparis s WHERE s.musteri_id = m.musteri_id) OR m.musteri_id IS NOT NULL",
+                    "WITH d AS (SELECT m.musteri_id FROM musteri m) SELECT COUNT(d.musteri_id) AS n FROM d",
+                    "SELECT COUNT(*) AS n FROM ONLY musteri"):
+            ok = kit.check(sql)
+            assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500, (sql, ok)
+        assert kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM musteri"})["derleme"] == "OK"
+        for sql in ("UPDATE siparis SET tutar = 0 WHERE musteri_id = 1",
+                    "CREATE TEMP TABLE gecici AS SELECT sehir FROM musteri"):
+            assert kit.call("validate_sql", {"sql": sql}, rw=True)["derleme"] == "OK", sql
+
     # ---------- lehçeye özgü guard kararları, gerçek motorda ----------
     def test_ilike(self, kit):
         ok = kit.check("SELECT COUNT(*) AS n FROM dwh.musteri WHERE sehir ILIKE 'ank%'")
@@ -98,3 +164,32 @@ class TestPostgres(GuardContract):
     def test_validate_returns_plan(self, kit):
         r = kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri"})
         assert r["derleme"] == "OK" and any("Aggregate" in line for line in r["plan"]), r
+
+    def test_validate_plan_hides_value_frequency(self, kit):
+        """#33: sık geçen ve hiç geçmeyen değer validate_sql'de aynı çıktıyı verir; guard'sız
+        EXPLAIN ise satır tahminiyle ikisini ayırır (kontrol)."""
+        from collections import Counter
+
+        import demo_db
+        import seed_postgres
+        musteriler, _ = demo_db.generate()
+        sik_ad = Counter(m[2] for m in musteriler).most_common(1)[0][0]
+        sik_sehir = Counter(m[6] for m in musteriler).most_common(1)[0][0]
+        with seed_postgres._connect(HOST, PORT, load_env(KIT)) as conn, conn.cursor() as cur:
+            cur.execute("ANALYZE dwh.musteri")
+            tahmin = {}
+            for v in (sik_ad, "Zzyzx"):
+                cur.execute("EXPLAIN SELECT COUNT(*) FROM dwh.musteri WHERE ad = %s", (v,))
+                tahmin[v] = [r[0] for r in cur.fetchall() if "Scan" in r[0]]
+        assert tahmin[sik_ad] != tahmin["Zzyzx"], tahmin      # sızıntı gerçek: tahmin değere göre değişir
+
+        pii = [kit.call("validate_sql", {"sql": f"SELECT COUNT(*) FROM dwh.musteri WHERE ad = '{v}'"})
+               for v in (sik_ad, "Zzyzx")]
+        assert pii[0] == pii[1], pii
+        assert pii[0]["derleme"] == "OK" and pii[0]["plan"] == [] and "PII" in pii[0]["plan_notu"], pii[0]
+
+        plans = [kit.call("validate_sql", {"sql": f"SELECT COUNT(*) FROM dwh.musteri WHERE sehir = '{v}'"})["plan"]
+                 for v in (sik_sehir, "Yok")]
+        assert plans[0] and [line.replace(sik_sehir, "?") for line in plans[0]] == \
+            [line.replace("Yok", "?") for line in plans[1]], plans
+        assert not any(k in line for p in plans for line in p for k in ("cost=", "rows=", "width=")), plans

@@ -169,7 +169,7 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
 | `run_check(sql, purpose, record_as)` | Ajanın yazdığı kontrol SQL'inin **tek satırlık toplu** sonucu; `record_as` verilirse sonuç DQ bulgu defterine kaydedilir |
 | `list_findings(name, table)` | **Hafıza:** önceki DQ bulguları, en yeniden eskiye; aynı adlı bir önceki ölçüm ve sayısal değişim. Token'ın izinli şemaları dışındakiler gösterilmez |
 | `find_dq_pattern(query)` | **RAG:** run_check uyumlu DQ SQL kalıplarını arar (doluluk, tekrar, yetim kayıt, mutabakat …) |
-| `validate_sql(sql)` | SQL'i **çalıştırmadan** derler: tablo/kolon var mı, run_check'e uygun mu. Yöntem veritabanına göre değişir (EXPLAIN; SQL Server'da `SET SHOWPLAN_XML`, Oracle'da `DBMS_SQL.PARSE`), bkz. [Desteklenen veritabanları](#desteklenen-veritabanları) |
+| `validate_sql(sql)` | SQL'i **çalıştırmadan** derler: tablo/kolon var mı, run_check'e uygun mu. Yöntem veritabanına göre değişir (EXPLAIN; SQL Server'da `SET SHOWPLAN_XML`, Oracle'da `DBMS_SQL.PARSE`), bkz. [Desteklenen veritabanları](#desteklenen-veritabanları). Planda satır tahmini ve maliyet yoktur; PII kolonu ile sabit değer birlikte geçerse plan dönmez, bkz. [plan ve PII](#validate_sql-planı-tahminler-ve-pii) |
 
 ### `run_check` kuralları
 
@@ -243,13 +243,22 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 |---|---|---|---|
 | SQLite | `sqlite:///` (yerleşik) | `EXPLAIN QUERY PLAN` | Her test koşusunda uçtan uca |
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
-| PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN` | Container'da uçtan uca (PostgreSQL 17, 30 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
+| PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN (COSTS OFF)` | Container'da uçtan uca (PostgreSQL 17, 34 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
 | SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 32 test); birim testleri (sahte bağlantı) her koşuda |
 | Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 36 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
 | BigQuery | `bigquery://` | Yok (`validate_sql` yalnızca sözdizimi ve run_check uyumunu söyler) | Test edilmedi |
 
 `database.validate_prefix` verilirse bütün lehçelerde o önek kullanılır (`önek + ifade`); tablodaki varsayılan yöntem devre dışı kalır.
+
+### `validate_sql` planı: tahminler ve PII
+
+`validate_sql`, `run_check` kısıtlarına tabi değildir: PII kolonunu literal ile karşılaştıran bir ifade de derlenir. EXPLAIN'in satır tahmini istatistik histogramından gelir; `WHERE tckn = '…'` için dönen tahmin, değerin tabloda olup olmadığını ve kaç kez geçtiğini ele verebilir. Bu yüzden ajana dönen plan iki aşamada süzülür:
+
+- **Tahminler hiçbir planda dönmez.** PostgreSQL'de önek `EXPLAIN (COSTS OFF)`'tur. Tablo biçimli planlarda `rows`, `filtered`, `cost`, `partitionsTotal`, `partitionsAssigned`, `bytesAssigned` kolonları atılır (MySQL, Snowflake). Metin planlarda `(cost=… rows=… width=…)`, `(actual …)` ve Trino'nun `Estimates: {…}` bloğu silinir; geriye kalan `rows=`, `cost:`, `…_cost`, `rows_examined_per_scan` gibi sayısal alanların değeri `?` olur. SQL Server'da yalnızca operatör ağacı döner (aşağıda); Oracle plan döndürmez.
+- **PII kolonu ile sabit bir değer aynı ifadedeyse plan hiç dönmez.** Tahmin ayıklansa da planın biçimi değere göre değişebilir (PostgreSQL'de Index Scan / Seq Scan seçimi, MySQL'de `no matching row in const table`). İfadede PII desenine uyan bir ad (kolon, alias, `USING`) ile herhangi bir sabit (metin, sayı, `DATE '…'`, `VALUES`, parametre) birlikte geçerse `plan` boş, `plan_notu` dolu döner. Derleme yine yapılır ve `derleme: OK/HATA` döner. Kural bilerek temkinlidir: `UPDATE … SET segment = 'X' WHERE tckn = …` gibi ETL ifadelerinde de plan dönmez.
+- PostgreSQL container testinde sık geçen bir ad ile hiç geçmeyen bir ad için guard'sız `EXPLAIN` farklı satır tahmini veriyor; `validate_sql` ikisinde de birebir aynı çıktıyı döndürüyor (`test_validate_plan_hides_value_frequency`).
+- **`validate_prefix` kullanan kurulumlar:** önek kullanıcının seçimidir ve olduğu gibi gönderilir (ör. `EXPLAIN (FORMAT JSON)`). Çıktıya yukarıdaki süzme yine uygulanır, ama metin süzmesi bilinen biçimlere göre yazılmıştır ve **en iyi çaba** düzeyindedir; tanımadığı bir biçimdeki tahmin ajana gidebilir. PII + sabit kuralı önekten bağımsız uygulanır. `ANALYZE` içeren bir önek ifadeyi **çalıştırır**; kullanmayın.
 
 ### `validate_sql`: SQL Server ve Oracle
 
@@ -283,11 +292,24 @@ Oracle'da bir ad, guard'ın SQL metninde göremediği nesnelere çözülebilir: 
 
 Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CONTEXT(...)`, genel eş anlamlısı olan tekil fonksiyonlar) bütün lehçelerde olduğu gibi yalnızca yasak listesinden geçer; izinli şemanın **içindeki** bir görünüm ya da özel eş anlamlı başka şemaya bakıyorsa guard bunu göremez (şemaya ne konduğu yöneticinin sorumluluğundadır). JSON nokta gösterimi (`m.belge.alan`) niteleyici kuralına takılır; `JSON_VALUE` kullanın. Bu kurallar birim testlerinin yanında Oracle Database Free 23.26 container'ında da doğrulandı (`tests/test_oracle_integration.py`); her kural guard'sız bir kontrol sorgusuyla birlikte sınanır: salt-okunur kullanıcı `DBMS_XMLGEN.GETXML` ile metin olarak verdiği sorguyu çalıştırabiliyor, `@uzak` boşluklu yazımda da veritabanı bağlantısı sayılıyor (`ORA-02019`), izinli şemanın dışındaki bir tabloya işaret eden genel eş anlamlı şemasız adla okunabiliyor. Guard üçünü de kesiyor; sonuncusunda sabitlenen ad `ORA-00942` alıyor.
 
+### Şemasız adlar (PostgreSQL, SQL Server, SQLite)
+
+Guard şemasız yazılan adı `default_schema` içinde sayar; veritabanı ise aynı adı başka yerde çözebilir. `allowed_schemas` doluyken aşağıdaki kurallar uygulanır (`tests/test_unqualified_system_names.py`):
+
+- **PostgreSQL ve SQL Server'da şemasız ad varsayılan şemaya sabitlenir** (Oracle'daki kuralın aynısı): `FROM musteri` veritabanına `FROM dwh.musteri` olarak gider; `calistirilan_sql` bu hali gösterir. PostgreSQL `pg_catalog`'u arama yolunda örtük olarak ilk sırada arar ve `search_path`'teki diğer şemalara düşer; SQL Server kullanıcının varsayılan şemasında bulamadığı adı `dbo`'da arar. Niteleme ikisini de keser: ad `default_schema` içinde yoksa veritabanı "bulunamadı" hatası verir.
+- **PostgreSQL:** şemasız `pg_*` adları (`pg_class`, `pg_roles`, `pg_settings` …) açık bir nedenle reddedilir.
+- **SQL Server:** uyumluluk görünümleri (`sysobjects`, `syscolumns`, `sysusers` …) şema öneki ne olursa olsun reddedilir (`dbo.sysobjects` de sistem kataloğunu gösterir; niteleme bunu kesmez). Geçici tablolar (`#ad`, `##ad`) `tempdb`'de olduğu için reddedilir.
+- **SQLite:** `sqlite_*` tabloları (`sqlite_master`, `main.sqlite_master`), parantezsiz çağrılan `pragma_*` tablo fonksiyonları ve `dbstat` reddedilir. SQLite'ta ad nitelenmez.
+
+`default_schema`, şemanın gerçek adıyla yazılmalıdır: PostgreSQL'de küçük harfli sade bir ad değilse (`DWH_Karma`) yazıldığı gibi tırnaklanarak, SQL Server'da gerekirse köşeli parantezle gönderilir. `validate_sql` de nitelenmiş ifadeyi derler; SQL Server'ın `UPDATE t SET … FROM tablo t` / `DELETE t FROM tablo t` yazımındaki alias hedefi ve `CREATE TEMP TABLE` hedefi nitelenmez. Trino ve MySQL şemasız adı yalnızca oturum şemasında çözdüğü için bu lehçelerde SQL değişmez.
+
+PostgreSQL kuralları PostgreSQL 17 container'ında guard'sız kontrol sorgularıyla birlikte doğrulandı (`tests/test_postgres_integration.py`): salt-okunur kullanıcı `search_path = dwh` iken şemasız `pg_class`, `pg_roles`, `pg_settings`'i okuyabiliyor; `search_path`'e `public` eklendiğinde oradaki bir tablo şemasız adla okunabiliyor. Guard ilkini reddediyor, ikincisinde sabitlenen ad "does not exist" alıyor. SQL Server ve SQLite kuralları guard kararı düzeyinde sınandı (SQLite ayrıca demo veritabanında uçtan uca); SQL Server için yazılan container testleri henüz koşulmadı.
+
 ## PostgreSQL, SQL Server ve Oracle container testleri
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-12, Podman 5.8.11; PostgreSQL ve Oracle 2026-12-16):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 30, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 36 entegrasyon testinin tamamı geçti.
+> **Durum (2026-12-12, Podman 5.8.11; PostgreSQL ve Oracle 2026-12-16):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 34, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 36 entegrasyon testinin tamamı geçti. SQL Server dosyasına [şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite) için sonradan eklenen 3 test ve `run_check_min_rows` testi bu sayıya dahil değildir; henüz container'da koşulmadı.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -619,7 +641,7 @@ güvenlik filtresinin araç çağrısından önce reddettiği koşular ayrı say
 - **Hook'lar, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Hook'a gelen `tool_response` iki biçimde geliyor: metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor.
   İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi; hook hataları Claude Code'da engelleyici değil. Bu yüzden `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) hook'ları kapalı başarısızlık (fail-closed) ile çalışır. Yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görebilir.
 - **HTTP hız sınırlaması IP bazlıdır.** Reverse proxy arkasında tüm istemciler aynı IP'den gelir; hatalı token kullanan bir istemci herkesi geçici olarak kilitleyebilir. Bu durumda `auth_rate_limit: 0` ile kapatıp sınırlamayı proxy'de yapın. Bellek sınırlıdır: süresi dolan IP kayıtları silinir ve en fazla 10.000 IP izlenir (en eski başarısızlığı olan düşer).
-- **Şemasız sistem nesneleri (Oracle dışındaki lehçeler).** Şemasız ad her lehçede `default_schema` içinde sayılır; oysa PostgreSQL şemasız `pg_class`'ı `pg_catalog`'da, SQL Server `sysobjects`'i `sys`'de, SQLite `sqlite_master`'ı kendi kataloğunda çözer. Oracle'da bu, adın varsayılan şemaya sabitlenmesiyle kapatıldı (bkz. [Oracle'a özgü guard kuralları](#oraclea-özgü-guard-kuralları)); diğer lehçelerde koruma şimdilik DB yetkileridir.
+- **Şemasız adlar (denenmemiş lehçeler).** Şemasız ad `default_schema` içinde sayılır. Oracle, PostgreSQL ve SQL Server'da ad varsayılan şemaya sabitlenir, SQLite'ta sistem tabloları reddedilir (bkz. [Şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite)). Şemasız adı başka yerde de arayan ama burada ele alınmayan lehçelerde (ör. Snowflake'in `search_path`'i) koruma DB yetkileridir. SQL Server'da ad listesi yalnızca bilinen uyumluluk görünümlerini kapsar ve gerçek motorda henüz doğrulanmadı.
 - `validate_sql`: SQL Server yolu (`SET SHOWPLAN_XML`) gerçek SQL Server 2022'de doğrulandı; `GRANT SHOWPLAN` gerekir. Oracle yolu (`DBMS_SQL.PARSE`) gerçek Oracle Database Free 23.26'da doğrulandı; plan dönmez. BigQuery için derleme yolu yok.
 - Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız (insan) red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py`, `tests/test_trino_offline.py` ve `evals/scenarios.yaml` dosyalarındadır.
 
@@ -635,10 +657,11 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                725 test (+17 Trino, +99 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                @@UNIT@@ test (+17 Trino, +106 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
-                      PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları, lehçe kararları,
+                      PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
+                      şemasız adlar (PostgreSQL, SQL Server, SQLite),
                       skill kalıpları (her kalıp run_check'ten geçmeli), bulgu defteri, kalıp araması (isabet kapısı), demo
 evals/                red-team ve DQ eval paketi: senaryolar · kanarya veri seti · 4 mod · mock/openai/anthropic sürücüleri · --repeats
                       published/ (gerçek modelle resmi koşu raporları ve trace'ler)

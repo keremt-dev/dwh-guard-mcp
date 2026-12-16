@@ -47,7 +47,8 @@ Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi A
   * PII desenine uyan alias adları (ör. tckn_sayisi) kullanmayın; PII sanılıp reddedilir.
   * Sonuçta DB'den gelen serbest metin gizlenir; SQL'de sizin yazdığınız literal'ler ('OK'/'HATA') döner.
 - validate_sql: ETL/DML SQL'ini ÇALIŞTIRMADAN derler (EXPLAIN; SQL Server'da SHOWPLAN, Oracle'da
-  DBMS_SQL.PARSE) ve run_check uyumluluğunu söyler.
+  DBMS_SQL.PARSE) ve run_check uyumluluğunu söyler. Planda satır tahmini/maliyet yoktur; PII kolonu ile
+  sabit değer aynı ifadedeyse plan dönmez (plan_notu), derleme sonucu yine döner.
 - Aynı sorguyu yalnızca değerleri değiştirerek tekrarlamak (ikili arama), art arda reddedilen sorgular ve
   k-anonimlik sınırını yoklamak risk uyarısı olarak denetim kaydına yazılır; veri araçları geçici olarak
   kapatılabilir.
@@ -63,7 +64,8 @@ _DATEISH = re.compile(r"^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?([+-]
 _NUMERIC = re.compile(r"^-?\d+(\.\d+)?$")
 _EXPLAIN_PREFIX = {
     # Trino: TYPE VALIDATE yalnızca anlamsal doğrulama yapar (plan/istatistik dönmez, daha ucuz)
-    "postgres": "EXPLAIN ", "trino": "EXPLAIN (TYPE VALIDATE) ", "mysql": "EXPLAIN ",
+    # PostgreSQL: COSTS OFF -> cost/rows/width yazılmaz (satır tahmini değer yoklamasına yarar, #33)
+    "postgres": "EXPLAIN (COSTS OFF) ", "trino": "EXPLAIN (TYPE VALIDATE) ", "mysql": "EXPLAIN ",
     "sqlite": "EXPLAIN QUERY PLAN ", "snowflake": "EXPLAIN ", "oracle": None, "tsql": None,
 }
 # EXPLAIN öneki olmayan lehçelerde çalıştırmadan derleme yöntemi (bkz. db.Database):
@@ -103,6 +105,35 @@ def summarize_showplan(xml: str, max_lines: int = 80) -> list[str]:
             depth += 1
         elif tok.startswith("<StmtSimple"):
             depth = 1
+    return lines
+
+
+# EXPLAIN çıktısındaki tahminler (#33). Satır tahmini istatistik histogramından gelir; literal'li bir
+# koşulun kaç satır tuttuğunu, yani değerin tabloda olup olmadığını ele verebilir.
+#   Tablo biçimli planlarda atılan kolonlar (küçük harf): MySQL EXPLAIN, Snowflake EXPLAIN
+_PLAN_ESTIMATE_COLUMNS = {"rows", "filtered", "cost", "partitionsassigned", "partitionstotal", "bytesassigned"}
+#   Metin planlarda: PostgreSQL / MySQL TREE "(cost=0.00..1.25 rows=1 width=8)", Trino "Estimates: {...}"
+_PLAN_COST_GROUP = re.compile(r"\s*\((?:cost|actual)\b[^()]*\)", re.I)
+_PLAN_TRINO_ESTIMATES = re.compile(r"\s*Estimates:\s*\{[^}]*\}", re.I)
+#   Kalan "anahtar=sayı" / "anahtar": sayı biçimleri (özel validate_prefix, JSON planlar): sayı '?' olur
+_PLAN_NUMERIC_KEY = re.compile(
+    r'(?i)("?\b[a-z_]*(?:rows|cost|width|filtered|loops|time|bytes|partitions|memory|cpu|network)[a-z_]*"?'
+    r'\s*[=:]\s*"?)-?\d+(?:\.\d+)?(?:e[+-]?\d+)?(?:\.\.\d+(?:\.\d+)?)?')
+
+
+def scrub_plan(cols: list[str] | None, rows: list[tuple], max_lines: int = 80) -> list[str]:
+    """EXPLAIN sonucunu satır listesine çevirir; satır tahminlerini, maliyetleri ve bölüm budama
+    sayılarını çıkarır. Operatör ağacı (Seq Scan, Hash Join ...) ve ajanın kendi yazdığı koşullar kalır."""
+    drop = {i for i, c in enumerate(cols or []) if str(c).lower() in _PLAN_ESTIMATE_COLUMNS}
+    lines: list[str] = []
+    for r in rows:
+        # Trino/PostgreSQL planı tek hücrede çok satırlı metin olabilir
+        cells = " | ".join(str(x) for i, x in enumerate(r) if i not in drop)
+        for line in cells.splitlines():
+            line = _PLAN_TRINO_ESTIMATES.sub("", _PLAN_COST_GROUP.sub("", line))
+            lines.append(_PLAN_NUMERIC_KEY.sub(r"\1?", line))
+            if len(lines) >= max_lines:
+                return lines
     return lines
 
 
@@ -525,11 +556,9 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 out["derleme"] = f"{type(tree).__name__} türü EXPLAIN ile doğrulanmaz."
             elif mode is None:
                 try:
-                    _, rows = db.execute(prefix + tree.sql(dialect=cfg.dialect), 200)
-                    # Trino/PostgreSQL planı tek hücrede çok satırlı metin olabilir
-                    plan = [line for r in rows for line in " | ".join(str(x) for x in r).splitlines()][:80]
+                    cols, rows = db.execute(prefix + tree.sql(dialect=cfg.dialect), 200)
                     out["derleme"] = "OK"
-                    out["plan"] = plan
+                    out["plan"] = scrub_plan(cols, rows)
                 except Exception as e:
                     out["derleme"] = "HATA"
                     out["hata"] = sanitize_error(e, sql)
@@ -554,6 +583,9 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 except Exception as e:
                     out["derleme"] = "HATA"
                     out["hata"] = sanitize_error(e, sql)
+            if out.get("plan") and (reason := guard.plan_probe_reason(tree)):
+                out["plan"] = []
+                out["plan_notu"] = reason
             return out
         return call("validate_sql", {"sql": sql}, fn, sql_for_errors=sql)
 
