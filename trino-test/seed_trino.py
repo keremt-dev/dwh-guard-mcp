@@ -1,7 +1,11 @@
 """Trino test ortamına sentetik veriyi yükler (admin kullanıcısıyla, memory.dwh şemasına).
 SQLite demo'su ile AYNI veri: 500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş.
 
-UYARI: Yalnızca tek kullanımlık test ortamında çalıştırın; tabloları siler ve yeniden oluşturur.
+!!! UYARI !!!  Bu betik memory.dwh şemasındaki tabloları ve view'ı SİLER ve yeniden oluşturur.
+Paylaşılan ya da müşteri Trino'sunda ÇALIŞTIRMAYIN. Yalnızca bu makinede çalışan tek kullanımlık test
+container'ı içindir (trino-test/docker-compose.yml); hedef host yerel (localhost / 127.0.0.1) değilse
+sürücüyü yüklemeden çalışmayı reddeder.
+
 Kullanım:  python trino-test/seed_trino.py [host] [port]
 """
 from __future__ import annotations
@@ -9,10 +13,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import trino
-
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 import demo_db  # noqa: E402
+from container_common import require_local_host  # noqa: E402
 
 DDL = [
     "CREATE SCHEMA IF NOT EXISTS memory.dwh",
@@ -56,6 +59,8 @@ def _run(cur, sql: str):
 
 
 def seed(host: str = "localhost", port: int = 8080, batch: int = 100) -> dict:
+    require_local_host(host)                 # sürücü içe aktarılmadan ÖNCE: yerel değilse hiçbir şey yapma
+    import trino
     musteriler, siparisler = demo_db.generate()
     conn = trino.dbapi.connect(host=host, port=port, user="admin", catalog="memory", schema="dwh")
     cur = conn.cursor()
@@ -79,4 +84,7 @@ def seed(host: str = "localhost", port: int = 8080, batch: int = 100) -> dict:
 if __name__ == "__main__":
     h = sys.argv[1] if len(sys.argv) > 1 else "localhost"
     p = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
-    print(seed(h, p))
+    try:
+        print(seed(h, p))
+    except Exception as e:  # bağlantı ayrıntılarını yazdırma; diğer kitlerle aynı biçim
+        raise SystemExit(f"HATA: {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}")
