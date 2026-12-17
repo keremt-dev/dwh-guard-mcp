@@ -63,6 +63,23 @@ class TestPostgres(GuardContract):
         assert raw_ro.execute("SELECT COUNT(*) FROM pg_namespace WHERE nspname = 'public'", 1)[1][0][0] == 1
         assert kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM pg_class"})["durum"] == "REDDEDILDI"
 
+    def test_session_functions_run_without_guard_but_are_rejected(self, kit, raw_ro):
+        """#38 Kontrol: salt-okunur kullanıcı oturum ve sunucu bilgisini sayımla yoklayabiliyor; guard kesiyor.
+        Veri kalitesinde yaygın yerleşik fonksiyonlar gerçek motorda çalışmaya devam ediyor."""
+        probes = ("SELECT COUNT(*) AS n FROM dwh.musteri WHERE version() LIKE 'PostgreSQL%'",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE current_user = session_user",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE user = current_user",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE SUBSTR(current_database(), 1, 1) <> ''")
+        for sql in probes:
+            assert raw_ro.execute(sql, 1)[1][0][0] == 500, sql
+            r = kit.check(sql)
+            assert r["durum"] == "REDDEDILDI", (sql, r)
+        ok = kit.check("SELECT MAX(date_part('year', kayit_tarihi)) AS y, "
+                       "SUM(CASE WHEN btrim(sehir) <> sehir THEN 1 ELSE 0 END) AS bosluk, "
+                       "SUM(CASE WHEN kayit_tarihi > now() THEN 1 ELSE 0 END) AS gelecek, "
+                       "SUM(num_nulls(sehir, segment)) AS bos FROM dwh.musteri")
+        assert ok["durum"] == "OK" and ok["sonuc"]["y"] > 1900, ok
+
     def test_unqualified_name_cannot_fall_back_to_another_schema(self, kit):
         """search_path'te izinli olmayan bir şema (public) varsa şemasız ad oraya düşebilir: guard olmadan
         okunuyor; guard adı dwh'ye sabitlediği için (dwh.dwh_guard_gizli) "does not exist" alıyor.

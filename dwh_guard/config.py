@@ -86,6 +86,8 @@ class Config:
     allowed_catalogs: list[str] = field(default_factory=list)   # Trino: catalog.schema.tablo
     # Oracle: run_check'te izinli nitelikli fonksiyonlar, tam adıyla (ör. dwh.pkg_dq.temizle)
     allowed_qualified_functions: list[str] = field(default_factory=list)
+    # run_check'te yerleşik izin listesine ek fonksiyonlar (kuruluma özgü; şemasız ya da tam ad, #38)
+    allowed_functions: list[str] = field(default_factory=list)
     connect_args: dict = field(default_factory=dict)            # sürücüye geçen ek bağlantı ayarları
     validate_prefix: str | None = None                          # validate_sql için EXPLAIN öneki
     pool_size: int | None = None
@@ -160,6 +162,7 @@ class Config:
             allowed_catalogs=[s.lower() for s in db.get("allowed_catalogs", []) or []],
             allowed_qualified_functions=[
                 str(f).lower() for f in db.get("allowed_qualified_functions", []) or []],
+            allowed_functions=[str(f).lower() for f in db.get("allowed_functions", []) or []],
             connect_args=db.get("connect_args", {}) or {},
             validate_prefix=db.get("validate_prefix"),
             pool_size=int(pool["size"]) if "size" in pool else None,

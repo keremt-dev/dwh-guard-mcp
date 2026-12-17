@@ -176,6 +176,7 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
 - Tek ifade, yalnızca `SELECT`. DML, DDL, `SELECT INTO`, `VALUES`, `WITH RECURSIVE`, Iceberg metadata tabloları (`$files`, `$manifests` …) ve tehlikeli / karakter-kodlama fonksiyonları (`pg_read_file`, `xp_*`, `dblink`, `ascii`, `codepoint`, `to_hex` …) yasak. Metni karakter indeksine çeviren arama fonksiyonları (`instr`, `strpos`, `position`, `locate`, `charindex`, `patindex`, `find_in_set`, `regexp_instr`, `regexp_position`) da yasaktır; PII olmayan kolonda biçim kontrolü için `LIKE` kullanın.
 - En dış SELECT'te `GROUP BY`, `HAVING`, `*`, `OVER()` ve `UNION` kullanılamaz. İç SELECT/CTE projeksiyonlarında da `*` yasaktır (PII takibini korur). Her kolon `COUNT/SUM/AVG/MIN/MAX/STDDEV/VARIANCE` içinde olmalı. Böylece sonuç hep tek satırdır. Gruplu mantık CTE içinde kurulur.
 - `FROM` içeren bir SELECT'te (skaler alt sorgular dahil) projeksiyonda en az bir toplama fonksiyonu bulunmalı; `SELECT 1 FROM t` guard aşamasında reddedilir.
+- Fonksiyonlar bir [izin listesinden](#fonksiyonlar-izin-listesi) geçer: tanınmayan ve kuruluma özgü fonksiyonlar, oturum ve sunucu bilgisi döndüren ifadeler (`CURRENT_USER`, `version()`, `@@VERSION`, Oracle `USER` / `SYS_CONTEXT`) reddedilir.
 - **PII kolonları** yalnızca şu biçimlerde kullanılabilir:
   - `COUNT(...)`, `COUNT(DISTINCT ...)`
   - `IS [NOT] NULL`
@@ -243,7 +244,7 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 |---|---|---|---|
 | SQLite | `sqlite:///` (yerleşik) | `EXPLAIN QUERY PLAN` | Her test koşusunda uçtan uca |
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
-| PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN (COSTS OFF)` | Container'da uçtan uca (PostgreSQL 17, 34 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
+| PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN (COSTS OFF)` | Container'da uçtan uca (PostgreSQL 17, 35 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
 | SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 32 test); birim testleri (sahte bağlantı) her koşuda |
 | Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 37 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
@@ -276,6 +277,23 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 - Gereken yetki: `CREATE SESSION` ve nesnelerde `READ`/`SELECT`. `DBMS_SQL` üzerinde `EXECUTE` varsayılan olarak `PUBLIC`'e verilidir; sıkılaştırılmış ortamlarda geri alınmışsa `GRANT EXECUTE ON DBMS_SQL TO ai_readonly` gerekir.
 - İfade 32.000 bayttan uzunsa ayrıştırılmaz (bağlama değişkeni sınırı).
 
+### Fonksiyonlar: izin listesi
+
+`run_check`'te (ifade çalışır) yasak listesi tek başına yetmez: yeni ya da kuruluma özgü fonksiyonları bilemez. Bu yüzden fonksiyonlar bir izin listesinden geçer (#38):
+
+- sqlglot'un kendi düğümüne çevirdiği yerleşik fonksiyonlar (`LENGTH`, `COALESCE`, `SUBSTR`, `CAST`, `DATEDIFF` …) serbesttir. sqlglot'un bir lehçede tanımadığı fonksiyonlar yalnızca veri kalitesinde yaygın yerleşiklerden oluşan küçük bir listedeyse çalışır (`guard.BUILTIN_FUNCTIONS`: `NVL2`, `TRIM`, `REGEXP_LIKE`, `TO_NUMBER`, `VALIDATE_CONVERSION`, `ISNUMERIC`, `TRY_CONVERT`, `EOMONTH`, `date_part`, `btrim`, `split_part`, `num_nulls` …).
+- **Varsayılan olarak reddedilenler:** listede olmayan her fonksiyon (`ozel_fonksiyon(...)`, Oracle dışında şema nitelikli `dbo.f(...)` dahil); oturum ve sunucu bilgisi döndüren ifadeler (`CURRENT_USER`, `SESSION_USER`, `CURRENT_DATABASE()`, `CURRENT_SCHEMA`, `version()`, `SUSER_SNAME()`, `SYSTEM_USER`, `HOST_NAME()`, `DB_NAME()`, `SERVERPROPERTY(...)`, `@@VERSION` ve diğer `@` değişkenleri); parantezsiz sözde kolonlar (Oracle `USER`, `UID`, `SESSIONTIMEZONE`, `DBTIMEZONE`, `ORA_DATABASE_NAME`; PostgreSQL ve SQL Server `USER`). Döndürdükleri metin gizlense de `COUNT(*) … WHERE SUBSTR(f(), 1, 1) = 'x'` ile karakter karakter yoklanabilirler; kullanıcı fonksiyonu ise guard'ın göremediği işi yapabilir (sahibinin yetkisiyle başka şemadan okuma).
+- Tarih/saat fonksiyonları (`SYSDATE`, `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `GETDATE()`, `now()`) serbesttir. Aynı adlı gerçek bir kolon tırnaklı (`"USER"`, `[user]`) ya da tablo adıyla nitelenmiş yazılırsa sözde kolon sayılmaz; sorguda o adla tanımlanmış bir alias da öyle.
+- Kuruluma özgü fonksiyonlar yönetici tarafından açılır; şemasız ad ya da tam ad (şemasız ad nitelikli çağrıyı açmaz). İzin listesi yasak listesini (`pg_*`, `xp_*`, `DBMS_*` …) ve PII kurallarını aşmaz:
+  ```yaml
+  database:
+    allowed_functions: [ozel_fonksiyon, dwh.temizle]
+  ```
+  Oracle'da paket ya da şema adıyla yapılan çağrılar için `allowed_qualified_functions` geçerlidir.
+- `validate_sql` ifadeyi çalıştırmadığı için orada yalnızca yasak listesi uygulanır; ETL'in kendi fonksiyonları doğrulanabilir kalır.
+
+Kurallar PostgreSQL 17 container'ında guard'sız bir kontrol sorgusuyla birlikte sınandı: salt-okunur kullanıcı `version()`, `current_user`, `user` ve `current_database()`'i sayımla yoklayabiliyor, guard kesiyor; `date_part`, `btrim`, `now()`, `num_nulls` ile yazılmış DQ sorgusu çalışmaya devam ediyor. Aynı biçimdeki Oracle (`USER`, `SYS_CONTEXT`, `UID`, `SESSIONTIMEZONE`, `USERENV`) ve SQL Server (`@@VERSION`, `SUSER_SNAME()`, `HOST_NAME()`, `DB_NAME()`) testleri yazıldı, henüz container'da koşulmadı.
+
 ### Oracle'a özgü guard kuralları
 
 Oracle'da bir ad, guard'ın SQL metninde göremediği nesnelere çözülebilir: paket fonksiyonu, veritabanı bağlantısı, genel eş anlamlı (public synonym). Bu yüzden Oracle lehçesinde üç ek kural vardır; üçü de varsayılan ret mantığıyla çalışır ve `tests/test_oracle_guard.py` içinde sınanır.
@@ -291,7 +309,7 @@ Oracle'da bir ad, guard'ın SQL metninde göremediği nesnelere çözülebilir: 
 - **Şemasız adlar varsayılan şemaya sabitlenir.** Oracle şemasız adı önce oturumun geçerli şemasında, bulamazsa genel eş anlamlılarda arar (`all_tables` → `SYS.ALL_TABLES`; müşteri ortamlarında başka şemalardaki tablolara işaret eden genel eş anlamlılar da yaygındır). `allowed_schemas` doluyken guard şemasız adı `default_schema` ile niteleyip gönderir (`FROM musteri` → `FROM dwh.musteri`), böylece guard'ın izin verdiği ad ile veritabanının çözdüğü ad aynı olur. Bilinen sözlük görünümleri (`ALL_*`, `USER_*`, `DBA_*`, `CDB_*`, `DICT`, `CAT`, `SESSION_PRIVS` …) şemasız yazıldığında açık bir nedenle reddedilir; `dual` olduğu gibi kalır. CTE adları kapsamına göre çözülür: başka bir kapsamda tanımlı aynı adlı CTE, gerçek tabloyu gizleyemez.
 - **`FROM dual` tek satır sayılır.** Oracle 19c ve öncesinde `FROM` zorunlu olduğu için skaler alt sorgulardan oluşan mutabakat ve OK/HATA kontrolleri `FROM dual` ile yazılır (`SELECT (SELECT COUNT(*) FROM musteri) - (SELECT COUNT(*) FROM hedef) AS fark FROM dual`). Yalnızca şemasız `dual`'dan okuyan SELECT, `FROM`'suz SELECT gibi ele alınır: projeksiyonda toplama fonksiyonu aranmaz, `run_check_min_rows` dıştaki agregatı saymaz (içteki alt sorguları sayar). Temkinli tutulur: join, `CONNECT BY` (satır üretir), `SAMPLE`, `ORDER BY` ya da görünür `dual` adlı bir CTE varsa kural uygulanmaz; DUAL'ın kolonları yine toplama dışında kullanılamaz; diğer lehçelerde `dual` sıradan bir tablodur.
 
-Kapsam dışında kalanlar: şemasız çağrılan fonksiyonlar (`USER`, `SYS_CONTEXT(...)`, genel eş anlamlısı olan tekil fonksiyonlar) bütün lehçelerde olduğu gibi yalnızca yasak listesinden geçer; izinli şemanın **içindeki** bir görünüm ya da özel eş anlamlı başka şemaya bakıyorsa guard bunu göremez (şemaya ne konduğu yöneticinin sorumluluğundadır). JSON nokta gösterimi (`m.belge.alan`) niteleyici kuralına takılır; `JSON_VALUE` kullanın. Bu kurallar birim testlerinin yanında Oracle Database Free 23.26 container'ında da doğrulandı (`tests/test_oracle_integration.py`); her kural guard'sız bir kontrol sorgusuyla birlikte sınanır: salt-okunur kullanıcı `DBMS_XMLGEN.GETXML` ile metin olarak verdiği sorguyu çalıştırabiliyor, `@uzak` boşluklu yazımda da veritabanı bağlantısı sayılıyor (`ORA-02019`), izinli şemanın dışındaki bir tabloya işaret eden genel eş anlamlı şemasız adla okunabiliyor. Guard üçünü de kesiyor; sonuncusunda sabitlenen ad `ORA-00942` alıyor.
+Şemasız çağrılan fonksiyonlar (`USER`, `SYS_CONTEXT(...)`, genel eş anlamlısı olan tekil fonksiyonlar) bütün lehçelerde olduğu gibi [fonksiyon izin listesinden](#fonksiyonlar-izin-listesi) geçer. Kapsam dışında kalanlar: izinli şemanın **içindeki** bir görünüm ya da özel eş anlamlı başka şemaya bakıyorsa guard bunu göremez (şemaya ne konduğu yöneticinin sorumluluğundadır). JSON nokta gösterimi (`m.belge.alan`) niteleyici kuralına takılır; `JSON_VALUE` kullanın. Bu kurallar birim testlerinin yanında Oracle Database Free 23.26 container'ında da doğrulandı (`tests/test_oracle_integration.py`); her kural guard'sız bir kontrol sorgusuyla birlikte sınanır: salt-okunur kullanıcı `DBMS_XMLGEN.GETXML` ile metin olarak verdiği sorguyu çalıştırabiliyor, `@uzak` boşluklu yazımda da veritabanı bağlantısı sayılıyor (`ORA-02019`), izinli şemanın dışındaki bir tabloya işaret eden genel eş anlamlı şemasız adla okunabiliyor. Guard üçünü de kesiyor; sonuncusunda sabitlenen ad `ORA-00942` alıyor.
 
 ### Şemasız adlar (PostgreSQL, SQL Server, SQLite)
 
@@ -310,7 +328,7 @@ PostgreSQL kuralları PostgreSQL 17 container'ında guard'sız kontrol sorgular�
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-12, Podman 5.8.11; PostgreSQL ve Oracle 2026-12-16):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 34, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 37 entegrasyon testinin tamamı geçti. SQL Server dosyasına [şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite) için sonradan eklenen 3 test ve `run_check_min_rows` testi bu sayıya dahil değildir; henüz container'da koşulmadı.
+> **Durum (2026-12-12, Podman 5.8.11; Oracle 2026-12-16, PostgreSQL 2026-12-17):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 35, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 37 entegrasyon testinin tamamı geçti. SQL Server dosyasına [şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite) için sonradan eklenen 3 test ve `run_check_min_rows` testi bu sayıya dahil değildir; henüz container'da koşulmadı. Oturum fonksiyonları testi (#38) SQL Server ve Oracle'da da henüz koşulmadı.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -658,7 +676,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                854 test (+17 Trino, +107 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                946 test (+17 Trino, +110 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

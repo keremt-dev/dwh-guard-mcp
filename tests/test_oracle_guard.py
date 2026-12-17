@@ -145,9 +145,14 @@ def test_validate_path_rejects_system_packages_but_not_etl_packages():
 
 @pytest.mark.parametrize("dialect", ["postgres", "tsql", "trino", "sqlite"])
 def test_qualified_call_rule_is_oracle_only(dialect):
-    """Diğer lehçelerde davranış değişmedi: şema nitelikli fonksiyon (ör. T-SQL'de zorunlu dbo.f) geçer."""
-    guard(dialect).check("SELECT MAX(dwh.temizle(sehir)) AS s FROM dwh.musteri")
+    """Diğer lehçelerde nitelikli kolon serbest; şema nitelikli kullanıcı fonksiyonu (ör. T-SQL'de zorunlu
+    dbo.f) #38'den beri run_check'te varsayılan olarak kapalı, database.allowed_functions ile açılır."""
     guard(dialect).check("SELECT COUNT(m.musteri_id) AS n FROM dwh.musteri m")
+    sql = "SELECT MAX(dwh.temizle(sehir)) AS s FROM dwh.musteri"
+    with pytest.raises(GuardViolation, match="allowed_functions"):
+        guard(dialect).check(sql)
+    SqlGuard(dialect, PII_PATTERNS, [], ["dwh"], "dwh", allowed_functions=["dwh.temizle"]).check(sql)
+    guard(dialect).check_explain_safety(sqlglot.parse_one(sql, read=dialect))   # validate_sql: yalnızca yasak listesi
 
 
 # ====================================================================================

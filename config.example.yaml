@@ -14,6 +14,9 @@ database:
   # Oracle: run_check'te paket/şema adıyla çağrılan fonksiyonlar (DBMS_*, UTL_*, paket.fonksiyon)
   # varsayılan olarak reddedilir; gerekenleri tam adıyla ekleyin.
   # allowed_qualified_functions: [dwh.pkg_dq.temizle]
+  # run_check'te sqlglot'un tanımadığı fonksiyonlar yalnızca yerleşik izin listesindeyse çalışır; kuruluma
+  # özgü fonksiyonları şemasız ya da tam adıyla ekleyin (yasak listesi ve PII kuralları yine geçerlidir).
+  # allowed_functions: [ozel_fonksiyon, dwh.temizle]
   # Bağlantı havuzu (isteğe bağlı, SQLite dışında geçerli):
   # pool:
   #   size: 5
