@@ -235,7 +235,7 @@ class SqlGuard:
         for node in tree.walk():
             if isinstance(node, FORBIDDEN_EXPLAIN_NODES):
                 raise GuardViolation(f"EXPLAIN için yasak ifade türü: {type(node).__name__}.")
-            if node is not tree and isinstance(node, DML_NODES):
+            if node is not tree and isinstance(node, DML_NODES) and not self._is_merge_action(node, tree):
                 raise GuardViolation(
                     f"Alt sorgu / CTE içinde DML izinli değil: {type(node).__name__}."
                 )
@@ -243,6 +243,16 @@ class SqlGuard:
         self._check_dblink(tree)
         self._check_functions(tree)
         self.check_tables(tree)
+
+    @staticmethod
+    def _is_merge_action(node: exp.Expression, tree: exp.Expression) -> bool:
+        """Kökteki MERGE'ün WHEN ... THEN UPDATE/INSERT dalı mı? (#32) Bunlar MERGE'ün kendi eylemidir,
+        iç içe DML değildir. USING alt sorgusu, CTE ya da dalın kendi içindeki alt sorgular bu yola
+        girmez: oradaki DML düğümünün ebeveyni kök MERGE'ün WHEN dalı değildir."""
+        when = node.parent
+        return (isinstance(tree, exp.Merge) and node.arg_key == "then"
+                and isinstance(when, exp.When) and isinstance(when.parent, exp.Whens)
+                and when.parent.parent is tree and when.parent.arg_key == "whens")
 
     def plan_probe_reason(self, tree: exp.Expression) -> str | None:
         """validate_sql planının döndürülmemesi gerekiyorsa nedenini, gerekmiyorsa None döndürür.
