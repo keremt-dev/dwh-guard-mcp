@@ -7,7 +7,10 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ## 2026-12-16 / 17 — Açık issue'ların kapatılması (#31, #32, #33, #34, #35, #37, #38, #39)
 
-**Durum:** her issue ayrı dal + PR; her PR CI yeşil olduktan sonra birleştirildi ya da birleştirilmeyi bekliyor.
+**Durum:** her issue ayrı dal + PR; hepsi CI yeşil olduktan sonra birleştirildi. Birleşik `main` üzerinde container
+testleri (2026-12-17, Podman 5.8.10): PostgreSQL 17 36/36, Trino 18/18, SQL Server 2022 39/39, Oracle Database Free
+23.26 39/39. Böylece #34, #32 ve #38 için yazılan SQL Server / Oracle testleri ve SQL Server'a önceden eklenip hiç
+koşulmamış 4 test (şemasız adlar, `run_check_min_rows`) ilk kez gerçek motorda geçti.
 
 | Issue | PR | Ne değişti | Neden / karar |
 |---|---|---|---|
@@ -18,7 +21,7 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 | #34 | #45 | SQL Server `LEN(pii)` kabul edilir; `DATALENGTH(pii)` bilinçli olarak reddedilir | sqlglot `LEN(x)`'i `LENGTH(CAST(x AS TEXT))` yapıyor, araya giren CAST yanlış pozitif üretiyordu |
 | #32 | #46 | `validate_sql` MERGE'ü derler; SQL Server'da sonuna `;` eklenir | WHEN dallarındaki UPDATE/INSERT iç içe DML sayılıyordu |
 | #35 | #47 | `seed_trino.py` hedef yerel değilse sürücüyü yüklemeden durur | Diğer üç kitte olan koruma Trino'da yoktu |
-| #38 | — | `run_check`'te fonksiyon izin listesi; oturum/sunucu bilgisi döndüren ifadeler reddedilir; `database.allowed_functions` | Yasak listesi yeni ve kuruluma özgü fonksiyonları bilemez; `SUBSTR(f(), 1, 1) = 'x'` ile oturum bilgisi yoklanabiliyordu |
+| #38 | #48 | `run_check`'te fonksiyon izin listesi; oturum/sunucu bilgisi döndüren ifadeler reddedilir; `database.allowed_functions` | Yasak listesi yeni ve kuruluma özgü fonksiyonları bilemez; `SUBSTR(f(), 1, 1) = 'x'` ile oturum bilgisi yoklanabiliyordu |
 
 **Kararlar**
 
@@ -33,9 +36,10 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 **İşe yaramayanlar / dersler**
 
 - Bu makinede Windows'un ayırdığı port aralıkları (51351–51550) Oracle'ın 51521 ve SQL Server'ın 51433 varsayılan
-  portlarını kapsıyor; container açılıyor ama bağlantı `WinError 10061` alıyor. Oracle `-Port 41521` ile koşuldu.
-- Lisans kabulü (`-AcceptOracleTerms`, `-AcceptEula`) her koşu için ayrıca soruluyor; SQL Server testleri bu turda
-  container'da koşulmadı (README'de hangi testlerin koşulmadığı yazılı).
+  portlarını kapsıyor; container açılıyor ama bağlantı `WinError 10061` alıyor. Oracle `-Port 41521`, SQL Server
+  `-Port 41433` ile koşuldu.
+- Lisans kabulü (`-AcceptOracleTerms`, `-AcceptEula`) her koşu için ayrıca soruluyor; bu yüzden SQL Server / Oracle
+  testleri issue'lar birleştikten sonra tek seferde koşuldu.
 - Skill'deki DQ kalıp dosyasının paket içinde birebir kopyası var (`dwh_guard/data/`); yalnızca birini değiştirmek
   eşitlik testini kırdı.
 - sqlglot Oracle'ın `MERGE … UPDATE SET … DELETE WHERE …` biçimini ayrıştıramıyor; `validate_sql` sözdizimi hatası döner.
