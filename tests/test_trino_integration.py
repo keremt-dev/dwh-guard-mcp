@@ -25,6 +25,8 @@ sys.path.insert(0, str(ROOT / "trino-test"))
 def seeded():
     if os.environ.get("TRINO_TEST_SKIP_SEED") == "1":
         return {"view": True}
+    from container_common import require_local_host
+    require_local_host(HOST)   # tohumlama tabloları siler: yalnızca yerel test container'ı (#35)
     import seed_trino
     info = seed_trino.seed(HOST, PORT)
     assert info["satirlar"] == {"musteri": 500, "siparis": info["satirlar"]["siparis"]}
@@ -177,6 +179,19 @@ def test_validate_insert_behaviour(tcfg):
                                            "durum, siparis_tarihi FROM siparis"})
     print("INSERT doğrulama sonucu:", r)
     assert r["derleme"] in ("OK", "HATA")
+
+
+def test_validate_merge_behaviour(tcfg):
+    """#32: MERGE guard'dan geçer ve yalnızca EXPLAIN (TYPE VALIDATE) arkasında gönderilir. Trino yetkiyi ve
+    konektörün MERGE desteğini analizde denetlediği için HATA da beklenebilir (bilgi amaçlı); satır sayısı
+    değişmez."""
+    count = "SELECT COUNT(*) AS n FROM siparis"
+    before = call(tcfg, "run_check", {"sql": count})["sonuc"]["n"]
+    r = call(tcfg, "validate_sql", {"sql": "MERGE INTO siparis t USING siparis s ON t.siparis_id = s.siparis_id "
+                                           "WHEN MATCHED THEN UPDATE SET durum = 'X'"})
+    print("MERGE doğrulama sonucu:", r)
+    assert r.get("ifade_turu") == "Merge" and r["derleme"] in ("OK", "HATA"), r
+    assert call(tcfg, "run_check", {"sql": count})["sonuc"]["n"] == before
 
 
 def test_view_definition(tcfg, seeded):

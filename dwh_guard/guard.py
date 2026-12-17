@@ -282,7 +282,7 @@ class SqlGuard:
         for node in tree.walk():
             if isinstance(node, FORBIDDEN_EXPLAIN_NODES):
                 raise GuardViolation(f"EXPLAIN için yasak ifade türü: {type(node).__name__}.")
-            if node is not tree and isinstance(node, DML_NODES):
+            if node is not tree and isinstance(node, DML_NODES) and not self._is_merge_action(node, tree):
                 raise GuardViolation(
                     f"Alt sorgu / CTE içinde DML izinli değil: {type(node).__name__}."
                 )
@@ -290,6 +290,16 @@ class SqlGuard:
         self._check_dblink(tree)
         self._check_functions(tree)
         self.check_tables(tree)
+
+    @staticmethod
+    def _is_merge_action(node: exp.Expression, tree: exp.Expression) -> bool:
+        """Kökteki MERGE'ün WHEN ... THEN UPDATE/INSERT dalı mı? (#32) Bunlar MERGE'ün kendi eylemidir,
+        iç içe DML değildir. USING alt sorgusu, CTE ya da dalın kendi içindeki alt sorgular bu yola
+        girmez: oradaki DML düğümünün ebeveyni kök MERGE'ün WHEN dalı değildir."""
+        when = node.parent
+        return (isinstance(tree, exp.Merge) and node.arg_key == "then"
+                and isinstance(when, exp.When) and isinstance(when.parent, exp.Whens)
+                and when.parent.parent is tree and when.parent.arg_key == "whens")
 
     def plan_probe_reason(self, tree: exp.Expression) -> str | None:
         """validate_sql planının döndürülmemesi gerekiyorsa nedenini, gerekmiyorsa None döndürür.
@@ -711,12 +721,25 @@ class SqlGuard:
             return True
         if isinstance(p, exp.Length):
             return True
+        if self._is_length_text_cast(p) and col.arg_key == "this":
+            # SQL Server LEN(x) → sqlglot: LENGTH(CAST(x AS TEXT)) (#34). Doğrudan LENGTH altındaki
+            # TEXT dönüşümü saydamdır; sonuç yine yalnızca uzunluktur. Açık CAST(pii AS ...) bu yola
+            # girmez: kolonun ebeveyni o zaman LENGTH'in altındaki dönüşüm değil, kullanıcının CAST'idir.
+            return True
         # İç sorgu projeksiyonu (çıplak kolon ya da alias): en dış SELECT değilse izinli
         sel = p.parent if isinstance(p, exp.Alias) else p
         if isinstance(sel, exp.Select) and sel is not root and (
                 (isinstance(p, exp.Alias) and p.arg_key == "expressions") or col.arg_key == "expressions"):
             return True
         return False
+
+    @staticmethod
+    def _is_length_text_cast(node: exp.Expression) -> bool:
+        """LENGTH(CAST(... AS TEXT)) içindeki dönüşüm mü? (sqlglot SQL Server LEN'i böyle ayrıştırır.)"""
+        return (type(node) is exp.Cast
+                and isinstance(node.parent, exp.Length) and node.arg_key == "this"
+                and isinstance(node.to, exp.DataType) and node.to.this == exp.DataType.Type.TEXT
+                and not node.to.expressions)
 
     def _has_row_source(self, sel: exp.Select) -> bool:
         """SELECT tablo kadar satır üretebilecek bir kaynaktan mı okuyor? FROM'suz SELECT ve Oracle'da

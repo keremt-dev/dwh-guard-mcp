@@ -143,6 +143,16 @@ class TestMssql(GuardContract):
                        "MAX(DATEDIFF(day, kayit_tarihi, GETDATE())) AS gun, COUNT_BIG(*) AS n FROM dwh.musteri")
         assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500 and ok["sonuc"]["gun"] >= 0, ok
 
+    def test_len_of_pii(self, kit):
+        """#34: LEN(pii) uzunluk kontrolüdür; sqlglot'un eklediği CAST engel olmamalı, motora LEN gitmeli."""
+        r = kit.check("SELECT MAX(LEN(tckn)) AS l, SUM(CASE WHEN LEN(tckn) = 11 THEN 1 ELSE 0 END) AS gecerli "
+                      "FROM dwh.musteri")
+        assert r["durum"] == "OK" and r["sonuc"]["l"] == 11 and r["sonuc"]["gecerli"] > 0, r
+        assert "CAST" not in r["calistirilan_sql"].upper(), r
+        for sql in ("SELECT MAX(CAST(tckn AS VARCHAR(20))) AS t FROM dwh.musteri",
+                    "SELECT MAX(DATALENGTH(tckn)) AS l FROM dwh.musteri"):
+            assert kit.check(sql)["durum"] == "REDDEDILDI", sql
+
     def test_system_objects_and_commands_rejected(self, kit):
         for sql in ("SELECT COUNT(*) FROM sys.objects",
                     "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS",

@@ -308,6 +308,20 @@ class GuardContract:
             assert r["derleme"] == "OK", (sql, r)
         assert kit.count("siparis") == before and kit.count("siparis", "durum = 'X'") == 0
 
+    def test_validate_merge_compiles_but_does_not_execute(self, kit):
+        """#32: MERGE derlenir; yazma yetkili kullanıcıyla bile çalışmaz (satır sayıları değişmez)."""
+        before, before_x = kit.count("siparis"), kit.count("siparis", "durum = 'X'")
+        sql = ("MERGE INTO dwh.siparis t USING (SELECT siparis_id, musteri_id, tutar, durum, siparis_tarihi "
+               "FROM dwh.siparis) s ON (t.siparis_id = s.siparis_id) "
+               "WHEN MATCHED THEN UPDATE SET durum = 'X' "
+               "WHEN NOT MATCHED THEN INSERT (siparis_id, musteri_id, tutar, durum, siparis_tarihi) "
+               "VALUES (s.siparis_id + 1000000, s.musteri_id, s.tutar, s.durum, s.siparis_tarihi)")
+        r = kit.call("validate_sql", {"sql": sql}, rw=True)
+        assert r["derleme"] == "OK" and r["ifade_turu"] == "Merge" and r["run_check_uyumlu"] is False, r
+        bad = kit.call("validate_sql", {"sql": sql.replace("SET durum", "SET olmayan_kolon")}, rw=True)
+        assert bad["derleme"] == "HATA", bad
+        assert kit.count("siparis") == before and kit.count("siparis", "durum = 'X'") == before_x
+
     def test_validate_never_executes_ddl(self, kit):
         """CREATE ... AS SELECT derlenir ama tablo OLUŞMAZ; DROP/TRUNCATE hiç gönderilmez."""
         ctas = kit.call("validate_sql", {"sql": "CREATE TABLE dwh.ddl_kanit AS SELECT sehir FROM dwh.musteri"},

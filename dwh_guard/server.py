@@ -567,6 +567,8 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 # ayrıştırırken çalıştırır). CREATE ... AS SELECT için yalnızca içteki sorgu derlenir.
                 target = tree.expression if create_as_select else tree
                 stmt = target.sql(dialect=cfg.dialect)
+                if mode == "showplan" and isinstance(target, exp.Merge):
+                    stmt += ";"   # SQL Server MERGE'ü noktalı virgülsüz derlemez (Msg 10713)
                 try:
                     if mode == "showplan":
                         _, rows = db.showplan_tsql(stmt)
