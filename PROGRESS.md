@@ -5,6 +5,43 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-16 / 17 — Açık issue'ların kapatılması (#31, #32, #33, #34, #35, #37, #38, #39)
+
+**Durum:** her issue ayrı dal + PR; her PR CI yeşil olduktan sonra birleştirildi ya da birleştirilmeyi bekliyor.
+
+| Issue | PR | Ne değişti | Neden / karar |
+|---|---|---|---|
+| #37 | #40 | PostgreSQL / SQL Server'da şemasız ad varsayılan şemaya sabitlenir; sistem katalogları reddedilir | Şemasız `pg_class` / `sysobjects` guard'ın izin verdiği addan başka bir nesneye çözülüyordu |
+| #33 | #42 | `validate_sql` planında satır tahmini ve maliyet yok; PII ile sabit değer aynı ifadedeyse plan dönmez | Tahmin, literal'li bir koşulun kaç satır tuttuğunu söylüyordu (değer yoklama) |
+| #31 | #43 | `run_check_min_rows` gizli sayaç adı her lehçede geçerli (`dwh_guard_cnt`), sütunlar konumla ayrılır | Oracle `_` ile başlayan adı kabul etmiyordu (ORA-00911) |
+| #39 | #44 | Oracle'da yalnızca DUAL'dan okuyan SELECT tek satır sayılır | Oracle 19c ve öncesinde mutabakat kalıbı ancak `FROM dual` ile yazılabiliyordu |
+| #34 | #45 | SQL Server `LEN(pii)` kabul edilir; `DATALENGTH(pii)` bilinçli olarak reddedilir | sqlglot `LEN(x)`'i `LENGTH(CAST(x AS TEXT))` yapıyor, araya giren CAST yanlış pozitif üretiyordu |
+| #32 | #46 | `validate_sql` MERGE'ü derler; SQL Server'da sonuna `;` eklenir | WHEN dallarındaki UPDATE/INSERT iç içe DML sayılıyordu |
+| #35 | #47 | `seed_trino.py` hedef yerel değilse sürücüyü yüklemeden durur | Diğer üç kitte olan koruma Trino'da yoktu |
+| #38 | — | `run_check`'te fonksiyon izin listesi; oturum/sunucu bilgisi döndüren ifadeler reddedilir; `database.allowed_functions` | Yasak listesi yeni ve kuruluma özgü fonksiyonları bilemez; `SUBSTR(f(), 1, 1) = 'x'` ile oturum bilgisi yoklanabiliyordu |
+
+**Kararlar**
+
+- #38'de "uyarı kipi" (reddetmeden denetim kaydına yazma) yapılmadı. Ölçüm: mevcut testlerdeki ve mock eval'deki hiçbir
+  izinli sorgu kırılmadı; DQ'da yaygın yerleşikler için 38 sorguluk kabul listesi yazıldı. Kırılan bir sorgu için çözüm
+  yerleşik eşdeğer ya da `allowed_functions`; ret nedeni anahtarın adını söyler.
+- #38 bilinçli bir davranış değişikliği içerir: Oracle dışındaki lehçelerde şema nitelikli kullanıcı fonksiyonu
+  (`dbo.f(...)`) önceden serbestti, artık `allowed_functions` ister (`test_qualified_call_rule_is_oracle_only` güncellendi).
+- Her guard değişikliğinin testi değişiklikten önceki kodla da koşuldu; PR açıklamalarında "eski kodda kaç test başarısız"
+  sayısı var (#39: 8/35, #34: 8/23, #32: 17/28, #38: issue'daki ve benzeri 45 sorgunun 43'ünü eski guard kabul ediyordu).
+
+**İşe yaramayanlar / dersler**
+
+- Bu makinede Windows'un ayırdığı port aralıkları (51351–51550) Oracle'ın 51521 ve SQL Server'ın 51433 varsayılan
+  portlarını kapsıyor; container açılıyor ama bağlantı `WinError 10061` alıyor. Oracle `-Port 41521` ile koşuldu.
+- Lisans kabulü (`-AcceptOracleTerms`, `-AcceptEula`) her koşu için ayrıca soruluyor; SQL Server testleri bu turda
+  container'da koşulmadı (README'de hangi testlerin koşulmadığı yazılı).
+- Skill'deki DQ kalıp dosyasının paket içinde birebir kopyası var (`dwh_guard/data/`); yalnızca birini değiştirmek
+  eşitlik testini kırdı.
+- sqlglot Oracle'ın `MERGE … UPDATE SET … DELETE WHERE …` biçimini ayrıştıramıyor; `validate_sql` sözdizimi hatası döner.
+
+---
+
 ## 2026-12-15 — Bitirme planının uygulanması (dal `capstone/ai-powered`)
 
 **Durum:** plan onaylandı (LLM: yerel cli-proxy-api). Adım 1–9 bitti; commit/PR kullanıcı onayını bekliyor.

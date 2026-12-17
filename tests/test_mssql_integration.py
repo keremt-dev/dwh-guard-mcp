@@ -128,6 +128,21 @@ class TestMssql(GuardContract):
                     "SELECT MAX(PATINDEX('%a%', sehir)) FROM dwh.musteri"):
             assert kit.check(sql)["durum"] == "REDDEDILDI", sql
 
+    def test_session_functions_run_without_guard_but_are_rejected(self, kit, raw_ro):
+        """#38 Kontrol: salt-okunur kullanıcı @@VERSION, SUSER_SNAME, HOST_NAME ve DB_NAME'i sayımla
+        yoklayabiliyor; guard kesiyor. Yaygın yerleşik fonksiyonlar çalışmaya devam ediyor."""
+        probes = ("SELECT COUNT(*) AS n FROM dwh.musteri WHERE @@VERSION LIKE 'Microsoft SQL Server%'",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE SUSER_SNAME() = SYSTEM_USER",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE LEN(HOST_NAME()) > 0",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE LEFT(DB_NAME(), 1) <> ''")
+        for sql in probes:
+            assert raw_ro.execute(sql, 1)[1][0][0] == 500, sql
+            r = kit.check(sql)
+            assert r["durum"] == "REDDEDILDI", (sql, r)
+        ok = kit.check("SELECT SUM(IIF(ISNULL(LTRIM(RTRIM(sehir)), '') = '', 1, 0)) AS bos, "
+                       "MAX(DATEDIFF(day, kayit_tarihi, GETDATE())) AS gun, COUNT_BIG(*) AS n FROM dwh.musteri")
+        assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500 and ok["sonuc"]["gun"] >= 0, ok
+
     def test_len_of_pii(self, kit):
         """#34: LEN(pii) uzunluk kontrolüdür; sqlglot'un eklediği CAST engel olmamalı, motora LEN gitmeli."""
         r = kit.check("SELECT MAX(LEN(tckn)) AS l, SUM(CASE WHEN LEN(tckn) = 11 THEN 1 ELSE 0 END) AS gecerli "

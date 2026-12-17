@@ -179,7 +179,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
     findings = findings or FindingStore(cfg.findings_path or str(Path(cfg.audit_log).with_name("findings.jsonl")))
     guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
-                     cfg.allowed_catalogs, cfg.allowed_qualified_functions)
+                     cfg.allowed_catalogs, cfg.allowed_qualified_functions, cfg.allowed_functions)
     server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
 
     def effective_allowed_schemas() -> list[str] | None:

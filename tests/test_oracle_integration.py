@@ -106,6 +106,24 @@ class TestOracle(GuardContract):
             r = kit.check(sql)
             assert r["durum"] == "REDDEDILDI", (sql, r)
 
+    def test_session_functions_run_without_guard_but_are_rejected(self, kit, raw_ro):
+        """#38 Kontrol: salt-okunur kullanıcı USER, SYS_CONTEXT, UID ve SESSIONTIMEZONE'u sayımla yoklayabiliyor
+        (şemasız, parantezsiz yazımlar kolon değil fonksiyon olarak çözülüyor); guard kesiyor."""
+        probes = ("SELECT COUNT(*) AS n FROM dwh.musteri WHERE USER = SYS_CONTEXT('USERENV', 'SESSION_USER')",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE SUBSTR(SYS_CONTEXT('USERENV', 'DB_NAME'), 1, 1) IS NOT NULL",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE UID > 0 AND SESSIONTIMEZONE IS NOT NULL",
+                  "SELECT COUNT(*) AS n FROM dwh.musteri WHERE USERENV('SESSIONID') IS NOT NULL")
+        for sql in probes:
+            assert raw_ro.execute(sql, 1)[1][0][0] == 500, sql
+            r = kit.check(sql)
+            assert r["durum"] == "REDDEDILDI", (sql, r)
+        ok = kit.check("SELECT SUM(CASE WHEN NVL(TRIM(sehir), '-') = '-' THEN 1 ELSE 0 END) AS bos, "
+                       "MAX(TRUNC(SYSDATE) - TRUNC(kayit_tarihi)) AS gun, "
+                       "SUM(CASE WHEN REGEXP_LIKE(sehir, '^[A-Z]') THEN 1 ELSE 0 END) AS buyuk, "
+                       "MAX(MONTHS_BETWEEN(SYSDATE, kayit_tarihi)) AS ay FROM dwh.musteri")
+        s = {k.lower(): v for k, v in ok.get("sonuc", {}).items()}
+        assert ok["durum"] == "OK" and s["gun"] >= 0 and s["ay"] >= 0, ok
+
     def test_dblink_syntax_is_a_dblink_for_oracle_and_is_rejected(self, kit, raw_ro):
         """Kontrol: Oracle iki yazımı da veritabanı bağlantısı sayıyor (bağlantı tanımlı olmadığı için
         ORA-02019); boşluklu yazım sqlglot'ta alias gibi ayrıştırılsa da guard ikisini de reddediyor."""

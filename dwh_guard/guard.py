@@ -19,6 +19,10 @@ Kurallar (özet):
      - tablo@dblink, fonksiyon@dblink yasak;
      - şema sınırı varken şemasız ad varsayılan şemayla nitelenerek gönderilir (genel eş anlamlıya
        çözülemez); şemasız sözlük görünümleri (ALL_*, USER_*, DBA_* ...) reddedilir.
+  6b. Fonksiyonlar (run_check, ifade çalışır; #38): sqlglot'un tanımadığı fonksiyon (exp.Anonymous) yalnızca
+     yerleşik izin listesinde (BUILTIN_FUNCTIONS) ya da allowed_functions'ta ise; oturum/sunucu bilgisi
+     döndüren düğümler (CURRENT_USER, VERSION(), CURRENT_DATABASE ...), @@değişkenler ve parantezsiz
+     sözde kolonlar (Oracle USER/UID/SESSIONTIMEZONE ...) reddedilir.
   7. Şemasız adlar (şema sınırı varken): PostgreSQL ve SQL Server'da da varsayılan şemayla nitelenir
      (pg_catalog / search_path / dbo'ya çözülemez). Şemasız pg_* (PostgreSQL), uyumluluk görünümleri
      ve geçici tablolar (SQL Server), sqlite_* / pragma_* (SQLite) reddedilir.
@@ -87,6 +91,45 @@ DANGEROUS_FUNC = re.compile(
     r"regexp_instr|regexp_position)$",
     re.IGNORECASE,
 )
+
+
+# ---------- Fonksiyon izin listesi (run_check; #38) ----------
+# sqlglot'un kendi düğümüne çevirdiği fonksiyonlar (Length, Coalesce, DateDiff ...) bu listeye gerekmez; burada
+# yalnızca sqlglot'un bazı lehçelerde tanımadığı (exp.Anonymous olarak bıraktığı), veri kalitesi kontrollerinde
+# yaygın YERLEŞİK fonksiyonlar vardır. Lehçeden bağımsız tek küme: aynı adlı yerleşik fonksiyon her motorda
+# zararsızdır. Oturum/sunucu bilgisi döndürenler (SYS_CONTEXT, USERENV, DB_NAME, HOST_NAME, SUSER_*, APP_NAME,
+# SERVERPROPERTY, inet_server_addr ...), bayt uzunluğu (DATALENGTH, #34) ve kuruluma özgü kullanıcı
+# fonksiyonları bilerek dışarıdadır; yönetici database.allowed_functions ile ekler.
+BUILTIN_FUNCTIONS = frozenset("""
+abs ceil ceiling floor round trunc truncate mod sign sqrt power exp ln log log10 square greatest least
+nvl nvl2 nullif coalesce isnull ifnull iif decode choose
+length len char_length character_length lengthb octet_length
+upper lower initcap trim ltrim rtrim btrim lpad rpad replace translate substr substring left right reverse
+concat concat_ws replicate repeat stuff split_part
+regexp_like regexp_replace regexp_substr regexp_count regexp_extract regexp_matches regexp_match
+to_char to_number to_date to_timestamp to_timestamp_tz validate_conversion try_convert try_parse try_cast try
+isnumeric isdate isfinite format date_format date_parse
+sysdate systimestamp current_date current_timestamp localtimestamp getdate getutcdate sysdatetime now
+add_months months_between last_day next_day eomonth extract date_part date_trunc datepart datename
+datediff datediff_big dateadd date_diff date_add age make_date datefromparts justify_days
+count_big stdev stdevp var varp stddev_samp stddev_pop var_samp var_pop variance median
+percentile_cont percentile_disc approx_distinct approx_percentile count_if bool_and bool_or every
+num_nulls num_nonnulls cardinality
+""".split())
+# Oturum, kullanıcı, veritabanı ve sunucu bilgisi döndüren sqlglot düğümleri (zaman/tarih hariç)
+_TIME_NODES = {"CurrentDate", "CurrentDatetime", "CurrentTime", "CurrentTimestamp", "CurrentTimestampLTZ"}
+SESSION_INFO_NODES = tuple(
+    getattr(exp, n) for n in dir(exp)
+    if isinstance(getattr(exp, n), type) and issubclass(getattr(exp, n), exp.Expression)
+    and ((n.startswith("Current") and n not in _TIME_NODES)
+         or n in ("SessionUser", "SessionParameter", "Parameter", "DatabaseProperty", "CatalogProperty")))
+# Parantezsiz yazılınca kolon gibi ayrıştırılan, oturum/sunucu bilgisi döndüren sözde kolonlar.
+# Yalnızca niteleyicisiz ve tırnaksız yazımda; sorguda aynı adlı bir alias tanımlıysa kolon sayılır.
+SESSION_PSEUDO_COLUMNS = {
+    "oracle": {"user", "uid", "sessiontimezone", "dbtimezone", "ora_database_name"},
+    "postgres": {"user"},
+    "tsql": {"user"},
+}
 
 
 # ---------- Oracle ----------
@@ -162,7 +205,8 @@ class SqlGuard:
     def __init__(self, dialect: str, pii_patterns: list[str], pii_columns: list[str],
                  allowed_schemas: list[str], default_schema: str | None,
                  allowed_catalogs: list[str] | None = None,
-                 allowed_qualified_functions: list[str] | None = None):
+                 allowed_qualified_functions: list[str] | None = None,
+                 allowed_functions: list[str] | None = None):
         self.dialect = dialect
         self._dialect_key = (dialect or "").lower()
         self.oracle = self._dialect_key == "oracle"
@@ -170,6 +214,8 @@ class SqlGuard:
         self.pin_unqualified = self._dialect_key in PIN_UNQUALIFIED
         # Oracle: izinli nitelikli fonksiyonlar, tam adıyla (ör. dwh.pkg_dq.temizle)
         self.allowed_qualified_functions = {f.lower() for f in (allowed_qualified_functions or [])}
+        # Yerleşik izin listesine ek (kuruluma özgü fonksiyonlar; şemasız ya da nitelikli tam ad)
+        self.allowed_functions = {f.lower() for f in (allowed_functions or [])}
         self.allowed_catalogs = {c.lower() for c in (allowed_catalogs or [])}
         self.pii_res = [re.compile(p) for p in pii_patterns]
         # Açık listedeki kolonlar (schema.tablo.kolon) -> SQL'de yalnızca ada göre eşlenir (temkinli)
@@ -217,6 +263,7 @@ class SqlGuard:
         self._check_membership_oracles(tree, pii)
         self._check_pii_usage(tree, pii)
         self._check_aggregate_select(tree, outermost=True)
+        self._check_function_allowlist(tree)     # en sonda: daha özgül ret nedenleri önce gelsin
 
         literals = {lit.this for lit in tree.find_all(exp.Literal) if lit.is_string}
         has_val = any(isinstance(a, VALUE_OUTER_AGGS) for a in tree.find_all(exp.AggFunc))
@@ -298,6 +345,45 @@ class SqlGuard:
                 raise GuardViolation(f"Fonksiyon izinli değil: {name}")
         if self.oracle:
             self._check_oracle_qualified_names(tree, strict)
+
+    def _check_function_allowlist(self, tree: exp.Expression) -> None:
+        """Yalnızca run_check (#38; validate_sql ifadeyi çalıştırmaz): yasak listesi yeni ya da kuruluma özgü fonksiyonları bilemez. sqlglot'un tanımadığı
+        fonksiyon yalnızca izin listesindeyse çalışır; oturum/sunucu bilgisi döndüren düğümler, @@değişkenler
+        ve sözde kolonlar reddedilir. Döndürdükleri metin gizlense de COUNT(*) ... WHERE SUBSTR(f(), 1, 1) = 'x'
+        ile karakter karakter yoklanabilirler; kullanıcı fonksiyonu ise guard'ın göremediği işi yapar."""
+        hint = " (Yönetici: database.allowed_functions)"
+        for node in tree.find_all(*SESSION_INFO_NODES):
+            raise GuardViolation(
+                f"Oturum ya da sunucu bilgisi döndüren ifade izinli değil: {node.sql(dialect=self.dialect)}. "
+                "run_check yalnızca tablo verisi üzerinde toplu sonuç döndürür.")
+        for f in tree.find_all(exp.Anonymous):
+            if isinstance(f.parent, exp.Dot):
+                if self.oracle:
+                    continue                      # Oracle: nitelikli çağrılar allowed_qualified_functions ile
+                top = f.parent
+                while isinstance(top.parent, exp.Dot):
+                    top = top.parent
+                name = ".".join(_part_name(c) for c in _dot_chain(top)).lower()
+                if name in self.allowed_functions or name in self.allowed_qualified_functions:
+                    continue
+                raise GuardViolation(f"Nitelikli fonksiyon çağrısı izinli değil: {name}.{hint}")
+            name = str(f.this).lower()
+            if name in BUILTIN_FUNCTIONS or name in self.allowed_functions:
+                continue
+            raise GuardViolation(
+                f"Fonksiyon izin listesinde değil: {f.this}. Oturum/sunucu bilgisi döndüren ve kuruluma özgü "
+                f"fonksiyonlar run_check'te kapalıdır; veri kalitesi için yerleşik fonksiyonları kullanın.{hint}")
+        pseudo = SESSION_PSEUDO_COLUMNS.get(self._dialect_key)
+        if pseudo:
+            aliases = {a.alias.lower() for a in tree.find_all(exp.Alias)}
+            aliases |= {c.name.lower() for ta in tree.find_all(exp.TableAlias) for c in ta.args.get("columns") or []}
+            for col in tree.find_all(exp.Column):
+                ident = col.this
+                if (not col.table and isinstance(ident, exp.Identifier) and not ident.quoted
+                        and ident.name.lower() in pseudo and ident.name.lower() not in aliases):
+                    raise GuardViolation(
+                        f"Oturum bilgisi döndüren sözde kolon izinli değil: {ident.name}. Aynı adlı gerçek bir "
+                        "kolonsa tırnak içinde ya da tablo adıyla nitelenmiş yazın.")
 
     # ---------- Oracle: nitelikli adlar ----------
     def _check_dblink(self, tree: exp.Expression) -> None:
