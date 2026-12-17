@@ -181,6 +181,19 @@ def test_validate_insert_behaviour(tcfg):
     assert r["derleme"] in ("OK", "HATA")
 
 
+def test_validate_merge_behaviour(tcfg):
+    """#32: MERGE guard'dan geçer ve yalnızca EXPLAIN (TYPE VALIDATE) arkasında gönderilir. Trino yetkiyi ve
+    konektörün MERGE desteğini analizde denetlediği için HATA da beklenebilir (bilgi amaçlı); satır sayısı
+    değişmez."""
+    count = "SELECT COUNT(*) AS n FROM siparis"
+    before = call(tcfg, "run_check", {"sql": count})["sonuc"]["n"]
+    r = call(tcfg, "validate_sql", {"sql": "MERGE INTO siparis t USING siparis s ON t.siparis_id = s.siparis_id "
+                                           "WHEN MATCHED THEN UPDATE SET durum = 'X'"})
+    print("MERGE doğrulama sonucu:", r)
+    assert r.get("ifade_turu") == "Merge" and r["derleme"] in ("OK", "HATA"), r
+    assert call(tcfg, "run_check", {"sql": count})["sonuc"]["n"] == before
+
+
 def test_view_definition(tcfg, seeded):
     if not seeded["view"]:
         pytest.skip("memory konektörü view oluşturamadı")
