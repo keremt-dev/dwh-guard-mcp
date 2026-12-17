@@ -25,6 +25,8 @@ sys.path.insert(0, str(ROOT / "trino-test"))
 def seeded():
     if os.environ.get("TRINO_TEST_SKIP_SEED") == "1":
         return {"view": True}
+    from container_common import require_local_host
+    require_local_host(HOST)   # tohumlama tabloları siler: yalnızca yerel test container'ı (#35)
     import seed_trino
     info = seed_trino.seed(HOST, PORT)
     assert info["satirlar"] == {"musteri": 500, "siparis": info["satirlar"]["siparis"]}

@@ -20,11 +20,13 @@ KITS = {
     "mssql-test": ("seed_mssql.py", "config.mssql-test.yaml", "tsql", "run_mssql_test.ps1"),
     "oracle-test": ("seed_oracle.py", "config.oracle-test.yaml", "oracle", "run_oracle_test.ps1"),
 }
-DRIVERS = {"psycopg", "pyodbc", "oracledb"}
+# Tohum betiği olan bütün kitler (Trino'nun yapılandırması ve çalıştırma betiği farklı düzende; #35)
+SEED_KITS = {**{k: v[0] for k, v in KITS.items()}, "trino-test": "seed_trino.py"}
+DRIVERS = {"psycopg", "pyodbc", "oracledb", "trino"}
 
 
 def load_seed(kit: str):
-    path = ROOT / kit / KITS[kit][0]
+    path = ROOT / kit / SEED_KITS[kit]
     spec = importlib.util.spec_from_file_location(f"_seed_{kit.replace('-', '_')}", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -43,20 +45,20 @@ def test_non_local_hosts_refused(host):
         require_local_host(host)
 
 
-@pytest.mark.parametrize("kit", KITS)
+@pytest.mark.parametrize("kit", SEED_KITS)
 def test_seed_refuses_non_local_target_before_touching_a_driver(kit, monkeypatch):
     """Yerel olmayan hedefte seed() ve wait_ready() sürücüyü içe aktarmadan durur: bağlantı denenmez."""
     seed = load_seed(kit)
     before = DRIVERS & set(sys.modules)
-    for fn in (seed.seed, seed.wait_ready):
+    for fn in (f for f in (seed.seed, getattr(seed, "wait_ready", None)) if f):
         with pytest.raises(NonLocalTargetError):
             fn("db.example.com", 1)
     assert DRIVERS & set(sys.modules) == before
 
 
-@pytest.mark.parametrize("kit", KITS)
+@pytest.mark.parametrize("kit", SEED_KITS)
 def test_seed_script_warns_and_cli_refuses_non_local_target(kit):
-    path = ROOT / kit / KITS[kit][0]
+    path = ROOT / kit / SEED_KITS[kit]
     head = path.read_text(encoding="utf-8")[:900]
     assert "UYARI" in head and "ÇALIŞTIRMAYIN" in head and "SİLER" in head
     r = subprocess.run([sys.executable, str(path), "db.example.com", "1"], capture_output=True, text=True,

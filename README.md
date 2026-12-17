@@ -180,7 +180,7 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
   - `COUNT(...)`, `COUNT(DISTINCT ...)`
   - `IS [NOT] NULL`
   - `pii_kolon = pii_kolon` ya da `pii_kolon <> pii_kolon` join'i
-  - `GROUP BY`, `PARTITION BY`, `LENGTH()`
+  - `GROUP BY`, `PARTITION BY`, `LENGTH()` (SQL Server'da `LEN()`; bayt sayan `DATALENGTH()` reddedilir, `LEN` yeterlidir)
   - iç sorgu projeksiyonu
 
   Bunlar yasaktır:
@@ -314,7 +314,7 @@ PostgreSQL kuralları PostgreSQL 17 container'ında guard'sız kontrol sorgular�
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-12, Podman 5.8.11; Oracle 2026-12-16, PostgreSQL 2026-12-17):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 35, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 37 entegrasyon testinin tamamı geçti. SQL Server dosyasına [şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite) için sonradan eklenen 3 test ve `run_check_min_rows` testi bu sayıya dahil değildir; henüz container'da koşulmadı. `MERGE` doğrulama testi (#32) SQL Server ve Oracle'da da henüz koşulmadı.
+> **Durum (2026-12-12, Podman 5.8.11; Oracle 2026-12-16, PostgreSQL 2026-12-17):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 35, SQL Server 2022 (16.0.4335.5) üzerinde 32, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 37 entegrasyon testinin tamamı geçti. SQL Server dosyasına [şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite) için sonradan eklenen 3 test, `run_check_min_rows` ve `LEN(pii)` testleri bu sayıya dahil değildir; henüz container'da koşulmadı. `MERGE` doğrulama testi (#32) SQL Server ve Oracle'da da henüz koşulmadı.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -376,7 +376,7 @@ Proje kökünden çalıştırın:
 .\trino-test\run_trino_test.ps1 -Down
 ```
 
-Betik container'ı başlatır, hazır olmasını bekler, `seed_trino.py` ile SQLite demo'suyla aynı sentetik veriyi yükler ve `tests/test_trino_integration.py` testlerini çalıştırır (18 test). Doğrulanan noktalar:
+Betik container'ı başlatır, hazır olmasını bekler, `seed_trino.py` ile SQLite demo'suyla aynı sentetik veriyi yükler ve `tests/test_trino_integration.py` testlerini çalıştırır (18 test). `seed_trino.py` `memory.dwh` tablolarını siler; diğer tohum betikleri gibi hedef `localhost` / `127.0.0.1` değilse sürücüyü yüklemeden durur, test fixture'ı da tohumlamadan önce aynı denetimi yapar. Doğrulanan noktalar:
 
 - **Maskeli TCKN üzerinde tekrar kontrolü:** hash eşitliği korunduğu için tekrar sayısı hâlâ doğru çıkar (10).
 - **İki katmanın birlikte çalışması:** guard `COUNT(email)` sorgusunu geçirir, ama Trino "Access Denied" ile reddeder. `ai_readonly` kullanıcısıyla INSERT de reddedilir.
@@ -662,7 +662,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                882 test (+18 Trino, +110 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                907 test (+18 Trino, +111 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
