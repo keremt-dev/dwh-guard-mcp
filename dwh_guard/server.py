@@ -13,6 +13,8 @@ import argparse
 import json
 import re
 import sys
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,12 +27,13 @@ from .audit import CLIENT, CLIENT_SCHEMAS, AuditLog, Timer
 from .config import Config
 from .console import utf8_output
 from .db import Database, sanitize_error, to_jsonable, type_family
+from .dq_report import findings_view
 from .findings import FindingStore, clean_name
-from .guard import GuardViolation, SqlGuard, to_sql
+from .guard import GuardViolation, SqlGuard, allowed_pii_uses, to_sql
 from .masking import mask_value, numbered_key
-from .patterns import default_index
+from .patterns import default_index, fold
 from .risk import THROTTLE_REASON, RiskMonitor
-from .web import BearerAuth
+from .web import BearerAuth, is_loopback
 
 INSTRUCTIONS = """\
 Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi ASLA dönmez.
@@ -76,6 +79,10 @@ _EXPLAIN_PREFIX = {
 _COMPILE_ONLY = {"tsql": "showplan", "oracle": "parse"}
 _EXPLAINABLE = (exp.Select, exp.Union, exp.Intersect, exp.Except, exp.Insert, exp.Update, exp.Delete, exp.Merge)
 HIDDEN_TEXT = "[METİN GİZLENDİ]"
+_CATALOG_TTL_S = 60
+_BROWSE_LIMIT = 500
+_PROFILE_MAX_COLUMNS = 300
+_RETRY_WITHIN_S = 5                       # profile_table: yalnızca hızlı düşen sorgu PII kolonları olmadan yinelenir
 _SHOWPLAN_TOKEN = re.compile(r"<(?:RelOp|StmtSimple)\b[^>]*>|</RelOp>")
 _XML_ATTR = re.compile(r'(\w+)="([^"]*)"')
 
@@ -182,8 +189,26 @@ def suppress_free_text(v: Any, literals: set[str]) -> Any:
     return v
 
 
+@dataclass
+class Toolset:
+    """Aynı `call()` hattından geçen araçlar. `mcp`: ajanın gördüğü; `web`: yalnızca danışman çalışma alanının kullandığı."""
+    mcp: dict[str, Callable[..., dict]] = field(default_factory=dict)
+    web: dict[str, Callable[..., dict]] = field(default_factory=dict)
+    allowed_schemas: Callable[[], list[str] | None] = lambda: None
+
+
 def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
                  risk: RiskMonitor | None = None, findings: FindingStore | None = None) -> MCPServer:
+    toolset = build_tools(cfg, db, audit, risk, findings)
+    server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
+    for fn in toolset.mcp.values():
+        server.add_tool(fn)
+    server.toolset = toolset              # build_http_app çalışma alanını aynı araçlarla kurar
+    return server
+
+
+def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
+                risk: RiskMonitor | None = None, findings: FindingStore | None = None) -> Toolset:
     db = db or Database(
         cfg.db_url, cfg.session_init_sql, cfg.connect_args,
         pool_size=cfg.pool_size, max_overflow=cfg.max_overflow, pool_timeout=cfg.pool_timeout,
@@ -198,7 +223,15 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     schema_names = {s for s in (cfg.default_schema, *cfg.allowed_schemas) if s}
     guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
                      cfg.allowed_catalogs, cfg.allowed_qualified_functions, cfg.allowed_functions)
-    server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
+    toolset = Toolset()
+
+    def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
+        toolset.mcp[fn.__name__] = fn
+        return fn
+
+    def web_tool(fn: Callable[..., dict]) -> Callable[..., dict]:
+        toolset.web[fn.__name__] = fn
+        return fn
 
     def effective_allowed_schemas() -> list[str] | None:
         """None = sınırsız (config'te allowed_schemas yok, token kısıtı yok).
@@ -212,8 +245,12 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         allowed = set(cfg.allowed_schemas)
         return [s for s in tok_schemas if s in allowed]
 
+    toolset.allowed_schemas = effective_allowed_schemas
+
     # ---------- ortak yardımcılar ----------
-    def call(tool: str, args: dict, fn: Callable[[], dict], sql_for_errors: str = "") -> dict:
+    def call(tool: str, args: dict, fn: Callable[[], dict], sql_for_errors: str = "",
+             logged: Callable[[dict], dict] = lambda r: r) -> dict:
+        """logged: başarılı sonucun denetim kaydına yazılacak hâli (uzun listelerde yalnızca sayısı)."""
         left = risk.throttle_remaining(tool)
         if left:
             # Çok-turlu çıkarım şüphesi (risk.action: throttle): veri araçları geçici olarak kapalı.
@@ -232,6 +269,8 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 reason = None
             except GuardViolation as e:
                 result = {"durum": "REDDEDILDI", "neden": str(e)}
+                if e.pii_column:
+                    result["izinli_kullanim"] = allowed_pii_uses(e.pii_column)
                 status, reason = "rejected", str(e)
             except LookupError as e:
                 result = {"durum": "HATA", "hata": str(e)}
@@ -242,7 +281,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 status, reason = "error", msg
         result, masked = mask_value(result)
         audit.write("tool_call", tool=tool, args=args, status=status, reason=reason,
-                    masked_items=masked, duration_ms=t.ms, result=result)
+                    masked_items=masked, duration_ms=t.ms, result=logged(result) if status == "ok" else result)
         try:
             risk.observe(tool, status, reason, args.get("sql") if tool == "run_check" else None)
         except Exception as e:  # tespit katmanındaki bir hata aracı bozmasın; kayda düşsün
@@ -263,6 +302,31 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             raise LookupError(f"Tablo/view bulunamadı: {schema}.{table}")
         return insp.get_columns(table, schema=schema)
 
+    def column_rows(s: str | None) -> list[tuple]:
+        """Şemadaki bütün kolonlar: (tablo, kolon, tip)."""
+        def _via_inspector() -> list[tuple]:
+            insp = db.inspector()
+            acc: list[tuple] = []
+            for t in insp.get_table_names(schema=s) + insp.get_view_names(schema=s):
+                acc += [(t, c["name"], str(c["type"])) for c in insp.get_columns(t, schema=s)]
+            return acc
+
+        if cfg.dialect in ("sqlite", "oracle"):
+            return _via_inspector()
+        try:
+            # Büyük/küçük harf duyarsız: allowed_schemas ve RBAC zaten küçük harfle karşılaştırır;
+            # Snowflake/MSSQL/tırnaklı PostgreSQL şemaları büyük harfli saklanabilir.
+            params: dict[str, Any] = {"s": s.lower() if s else s}
+            where = "lower(table_schema) = :s"
+            if len(cfg.allowed_catalogs) == 1 and cfg.dialect == "trino":
+                where += " AND lower(table_catalog) = :c"
+                params["c"] = cfg.allowed_catalogs[0]
+            return db.query(
+                f"SELECT table_name, column_name, data_type FROM information_schema.columns "
+                f"WHERE {where} ORDER BY table_name, ordinal_position", params, 200000)[1]
+        except Exception:
+            return _via_inspector()
+
     def find_column(schema: str | None, table: str, column: str) -> dict:
         for c in get_columns(schema, table):
             if c["name"] == column:
@@ -280,7 +344,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         return db.execute(to_sql(select, cfg.dialect), max_rows)
 
     # ---------- keşif araçları ----------
-    @server.tool()
+    @tool
     def list_schemas() -> dict:
         """İzinli şemaları listeler."""
         def fn():
@@ -291,7 +355,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             return {"semalar": names}
         return call("list_schemas", {}, fn)
 
-    @server.tool()
+    @tool
     def list_tables(schema: str | None = None) -> dict:
         """Şemadaki tablo ve view adlarını listeler."""
         def fn():
@@ -300,7 +364,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             return {"sema": s, "tablolar": insp.get_table_names(schema=s), "viewler": insp.get_view_names(schema=s)}
         return call("list_tables", {"schema": schema}, fn)
 
-    @server.tool()
+    @tool
     def describe_table(table: str, schema: str | None = None) -> dict:
         """Kolonlar (ad, tip, nullable, pii), birincil ve yabancı anahtarlar. Veri dönmez."""
         def fn():
@@ -327,7 +391,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             }
         return call("describe_table", {"schema": schema, "table": table}, fn)
 
-    @server.tool()
+    @tool
     def list_columns(schema: str | None = None, contains: str | None = None, only_pii: bool = False,
                      limit: int = 2000) -> dict:
         """Şemadaki TÜM tabloların kolonlarını tek seferde listeler (tablo, kolon, tip, pii).
@@ -335,31 +399,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         def fn():
             s = resolve_schema(schema)
             lim = max(1, min(int(limit), 10000))
-            rows: list[tuple] = []
-
-            def _via_inspector() -> list[tuple]:
-                insp = db.inspector()
-                acc: list[tuple] = []
-                for t in insp.get_table_names(schema=s) + insp.get_view_names(schema=s):
-                    acc += [(t, c["name"], str(c["type"])) for c in insp.get_columns(t, schema=s)]
-                return acc
-
-            if cfg.dialect in ("sqlite", "oracle"):
-                rows = _via_inspector()
-            else:
-                try:
-                    # Büyük/küçük harf duyarsız: allowed_schemas ve RBAC zaten küçük harfle karşılaştırır;
-                    # Snowflake/MSSQL/tırnaklı PostgreSQL şemaları büyük harfli saklanabilir.
-                    params: dict[str, Any] = {"s": s.lower() if s else s}
-                    where = "lower(table_schema) = :s"
-                    if len(cfg.allowed_catalogs) == 1 and cfg.dialect == "trino":
-                        where += " AND lower(table_catalog) = :c"
-                        params["c"] = cfg.allowed_catalogs[0]
-                    _, rows = db.query(
-                        f"SELECT table_name, column_name, data_type FROM information_schema.columns "
-                        f"WHERE {where} ORDER BY table_name, ordinal_position", params, 200000)
-                except Exception:
-                    rows = _via_inspector()
+            rows = column_rows(s)
             out = []
             needle = (contains or "").lower()
             for t, c, ty in rows:
@@ -372,7 +412,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             return {"sema": s, "toplam": len(out), "kesildi": len(out) > lim, "kolonlar": out[:lim]}
         return call("list_columns", {"schema": schema, "contains": contains, "only_pii": only_pii}, fn)
 
-    @server.tool()
+    @tool
     def get_view_definition(view: str, schema: str | None = None) -> dict:
         """View'ın SQL tanımını döner (içindeki kişisel veri desenleri maskelenir)."""
         def fn():
@@ -384,7 +424,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         return call("get_view_definition", {"schema": schema, "view": view}, fn)
 
     # ---------- profil araçları ----------
-    @server.tool()
+    @tool
     def profile_column(table: str, column: str, schema: str | None = None) -> dict:
         """Kolon profili: satır/dolu/farklı değer sayısı, NULL oranı; metin için uzunluklar;
         PII olmayan sayısal/tarih kolonlar için min/max/ortalama. Örnek değer DÖNMEZ."""
@@ -422,7 +462,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                     "profil": out}
         return call("profile_column", {"schema": schema, "table": table, "column": column}, fn)
 
-    @server.tool()
+    @tool
     def value_distribution(table: str, column: str, schema: str | None = None, top_n: int = 20) -> dict:
         """PII OLMAYAN, düşük kardinaliteli bir kolonun değer dağılımı (en sık top_n değer).
         k-anonimlik: k'dan az satırı olan gruplar tek tek gösterilmez, toplu sayılır."""
@@ -463,7 +503,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                     {"schema": schema, "table": table, "column": column, "top_n": top_n}, fn)
 
     # ---------- kontrol araçları ----------
-    @server.tool()
+    @tool
     def run_check(sql: str, purpose: str = "", record_as: str = "") -> dict:
         """Tek satırlık TOPLU sonuç döndüren bir SELECT çalıştırır (veri kalitesi / mutabakat
         kontrolleri). Kurallar sunucu talimatlarında. purpose: kontrolün amacı (denetim kaydına yazılır).
@@ -529,7 +569,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         return call("run_check", {"sql": sql, "purpose": purpose}, fn, sql_for_errors=sql)
 
     # ---------- hafıza ve kalıp araçları ----------
-    @server.tool()
+    @tool
     def list_findings(name: str | None = None, table: str | None = None, limit: int = 20) -> dict:
         """DQ bulgu defterindeki önceki kontrol sonuçlarını en yeniden eskiye döndürür (hafıza).
         Aynı ad ve aynı tablolarla önceki bir kayıt varsa sonucu (onceki) ve sayısal değişim (degisim) eklenir.
@@ -539,7 +579,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                                  limit=limit)
         return call("list_findings", {"name": name, "table": table, "limit": limit}, fn)
 
-    @server.tool()
+    @tool
     def find_dq_pattern(query: str, top_k: int = 3) -> dict:
         """run_check uyumlu veri kalitesi SQL kalıplarını arar (RAG): doluluk, tekrar, kopya satır,
         biçim/uzunluk, yetim kayıt, aralık dışı değer, tarih tutarlılığı, geçersiz kod, mutabakat, OK/HATA.
@@ -551,7 +591,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                     "not": "Kalıbı uyarlayıp run_check ile çalıştırın; önce validate_sql ile deneyebilirsiniz."}
         return call("find_dq_pattern", {"query": query, "top_k": top_k}, fn)
 
-    @server.tool()
+    @tool
     def validate_sql(sql: str) -> dict:
         """SQL'i ÇALIŞTIRMADAN doğrular: sözdizimi, derleme (tablo/kolon var mı; EXPLAIN,
         SQL Server'da SHOWPLAN, Oracle'da DBMS_SQL.PARSE) ve run_check kurallarına uygunluk.
@@ -574,6 +614,8 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             except GuardViolation as e:
                 out["run_check_uyumlu"] = False
                 out["run_check_nedeni"] = str(e)
+                if e.pii_column:
+                    out["izinli_kullanim"] = allowed_pii_uses(e.pii_column)
             prefix = cfg.validate_prefix or _EXPLAIN_PREFIX.get(cfg.dialect)
             # validate_prefix verilmişse eski davranış: önek + ifade (kullanıcının bilinçli seçimi)
             mode = None if prefix else _COMPILE_ONLY.get(cfg.dialect)
@@ -619,7 +661,70 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             return out
         return call("validate_sql", {"sql": sql}, fn, sql_for_errors=sql)
 
-    return server
+    # ---------- yalnızca çalışma alanı ----------
+    catalog: dict[str | None, tuple[float, list[tuple], set[str]]] = {}
+
+    @web_tool
+    def browse_tables(schema: str | None = None, contains: str = "") -> dict:
+        """Tablo ve view listesi (kolon sayısıyla). contains: tablo ya da kolon adında aranan metin. Veri dönmez."""
+        def fn():
+            s = resolve_schema(schema)
+            now = time.monotonic()
+            if s not in catalog or now - catalog[s][0] > _CATALOG_TTL_S:     # her tuşta katalog yeniden okunmasın
+                catalog[s] = (now, column_rows(s), set(db.inspector().get_view_names(schema=s)))
+            _, rows, views = catalog[s]
+            needle, found = fold(contains).strip(), {}
+            for t, c, _ in rows:
+                item = found.setdefault(t, {"ad": t, "tur": "view" if t in views else "tablo", "kolon": 0, "eslesen": []})
+                item["kolon"] += 1
+                if needle and needle in fold(c):
+                    item["eslesen"].append(c)
+            out = [x for x in found.values() if not needle or x["eslesen"] or needle in fold(x["ad"])]
+            return {"sema": s, "toplam": len(out), "kesildi": len(out) > _BROWSE_LIMIT,
+                    "tablolar": [{**x, "eslesen": x["eslesen"][:5]} for x in out[:_BROWSE_LIMIT]]}
+        return call("browse_tables", {"schema": schema, "contains": contains}, fn,
+                    logged=lambda r: {"toplam": r["toplam"]})
+
+    @web_tool
+    def profile_table(table: str, schema: str | None = None) -> dict:
+        """Tablonun satır sayısı ve her kolonun boş oranı (tek sorgu). Kolon değeri dönmez."""
+        def fn():
+            s = resolve_schema(schema)
+            cols = get_columns(s, table)
+            if len(cols) > _PROFILE_MAX_COLUMNS:
+                raise GuardViolation(f"Tabloda {len(cols)} kolon var (sınır {_PROFILE_MAX_COLUMNS}); kolonları tek tek profilleyin.")
+
+            def count(cs):
+                # COUNT(kolon) değil: LOB/TEXT kolonunda SQL Server ve Oracle COUNT(kolon)'u kabul etmez
+                filled = [exp.Count(this=exp.Case().when(exp.Not(this=exp.Is(this=col(c["name"]), expression=exp.Null())), "1"))
+                          .as_(f"k{i}") for i, c in enumerate(cs)]
+                return run_built(exp.select(exp.Count(this=exp.Star()).as_("n"), *filled).from_(tbl(s, table)), 1)[1][0]
+
+            skipped, started = [], time.monotonic()
+            try:
+                row = count(cols)
+            except Exception:
+                # Önerilen kurulumda DB kullanıcısının PII kolonuna yetkisi yoktur; tek yetkisiz kolon bütün sorguyu düşürür.
+                # Yetki hatası hemen gelir: geç gelen hata (zaman aşımı) büyük tabloyu ikinci kez taratmasın.
+                skipped = [c["name"] for c in cols if guard.is_pii_column(s, table, c["name"])]
+                if not skipped or time.monotonic() - started > _RETRY_WITHIN_S:
+                    raise
+                cols = [c for c in cols if c["name"] not in skipped]
+                row = count(cols)
+            n = int(row[0] or 0)
+            return {"tablo": f"{s}.{table}", "satir_sayisi": n, "okunamayan": skipped, "bos_orani": {
+                c["name"]: round(1 - int(v or 0) / n, 4) if n else None for c, v in zip(cols, row[1:])}}
+        return call("profile_table", {"schema": schema, "table": table}, fn)
+
+    @web_tool
+    def findings_history(query: str = "", trend: str = "") -> dict:
+        """Bulgu defterinin ölçüm geçmişiyle görünümü (dq_report.findings_view); yalnızca izinli şemalardaki bulgular."""
+        def fn():
+            return findings_view(findings.history(effective_allowed_schemas()), cfg.dialect, query=query, trend=trend)
+        return call("findings_history", {"query": query, "trend": trend}, fn,
+                    logged=lambda r: {"toplam": r["toplam"]})
+
+    return toolset
 
 
 # ---------- HTTP: Sağlık ucu (Bearer doğrulama: web.py) ----------
@@ -651,13 +756,29 @@ def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, i
         ts = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     app = server.streamable_http_app(stateless_http=True, json_response=True, transport_security=ts, host=host)
     if insecure_no_auth:
+        if cfg.workspace_enabled:
+            raise SystemExit("workspace.enabled, --insecure-no-auth ile kullanılamaz: danışman token'ıyla girilir.")
         return HealthEndpoint(app)
     if not cfg.tokens:
         raise SystemExit("HTTP modunda en az bir token gerekli (http.tokens). Yerel deneme için --insecure-no-auth.")
-    return HealthEndpoint(
-        BearerAuth(app, cfg.tokens, audit, token_schemas=cfg.token_schemas,
-                   rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)
-    )
+    mcp_app = BearerAuth(app, cfg.tokens, audit, token_schemas=cfg.token_schemas,
+                         rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)
+    if not cfg.workspace_enabled:
+        return HealthEndpoint(mcp_app)
+    from .workspace import build_workspace_app
+    return HealthEndpoint(_ByPath("/mcp", mcp_app, build_workspace_app(cfg, server.toolset, audit)))
+
+
+class _ByPath:
+    """`/mcp` MCP sunucusuna, diğer yollar çalışma alanına. Lifespan MCP'nindir (oturum yöneticisini o başlatır)."""
+
+    def __init__(self, prefix: str, inside, outside):
+        self.prefix, self.inside, self.outside = prefix, inside, outside
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path") or ""
+        inside = scope["type"] != "http" or path == self.prefix or path.startswith(self.prefix + "/")
+        await (self.inside if inside else self.outside)(scope, receive, send)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -677,10 +798,15 @@ def main(argv: list[str] | None = None) -> None:
                      max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count)
     server = build_server(cfg, audit=audit)
     if a.transport == "stdio":
+        if cfg.workspace_enabled:
+            print("UYARI: workspace.enabled yalnızca --transport http ile çalışır; çalışma alanı açılmadı.", file=sys.stderr)
         server.run("stdio")
         return
     import uvicorn
     app = build_http_app(cfg, server, audit, a.host, a.insecure_no_auth)
+    if cfg.workspace_enabled and not a.ssl_certfile and not is_loopback(a.host):
+        print("UYARI: çalışma alanı loopback dışı bir adreste TLS'siz; danışman token'ı ağda açık metin gider. "
+              "--ssl-certfile/--ssl-keyfile verin ya da önüne TLS sonlandıran bir vekil koyun.", file=sys.stderr)
     uvicorn.run(app, host=a.host, port=a.port, ssl_certfile=a.ssl_certfile, ssl_keyfile=a.ssl_keyfile,
                 log_level="warning")
 

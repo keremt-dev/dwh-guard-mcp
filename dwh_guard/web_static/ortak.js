@@ -99,19 +99,42 @@ export function debounce(fn, ms = 300) {
 }
 
 // ---------------- sayfa kabuğu: tek HTML, her yol bir sayfa
-export function initShell(pages, appName) {
-  const path = pages[location.pathname] ? location.pathname : "/";
-  for (const a of document.querySelectorAll(".links a")) {
-    if (a.getAttribute("href") === path) a.setAttribute("aria-current", "page");
+/** keep: sayfalar arasında yeniden yüklemeden geçilir (yazılan sorgu kaybolmaz). Döndürdüğü işlev: git(yol, bağımsız değişken) */
+export function initShell(pages, appName, { keep = false } = {}) {
+  const started = new Set();
+  function show(path, arg) {
+    for (const a of document.querySelectorAll(".links a")) {
+      if (a.getAttribute("href") === path) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
+    }
+    for (const s of document.querySelectorAll("[data-page]")) s.hidden = s.dataset.page !== path;
+    document.title = document.querySelector(`[data-page="${path}"] h1`).textContent + " · " + appName;
+    showError(null);
+    if (!started.has(path) || pages[path].length) pages[path](arg);      // bağımsız değişken alan sayfa her açılışta yenilenir
+    started.add(path);
   }
-  const section = document.querySelector(`[data-page="${path}"]`);
-  section.hidden = false;
-  document.title = section.querySelector("h1").textContent + " · " + appName;
+  const known = () => (pages[location.pathname] ? location.pathname : "/");
+  const go = (path, arg) => {
+    if (path !== location.pathname) history.pushState(null, "", path);
+    show(path, arg);
+    scrollTo(0, 0);
+  };
+  if (keep) {
+    document.querySelector(".links").addEventListener("click", (e) => {
+      const a = e.target.closest("a");
+      if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
+      e.preventDefault();
+      go(a.getAttribute("href"));
+      $("icerik").focus({ preventScroll: true });
+    });
+    addEventListener("popstate", () => show(known()));
+  }
   $("logout").addEventListener("click", async () => {
     await api("/api/logout", {}).catch(() => {});
     location.assign("/giris");
   });
-  pages[path]();
+  show(known());
+  return go;
 }
 
 // ---------------- tablo

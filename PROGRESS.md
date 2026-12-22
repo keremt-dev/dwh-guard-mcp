@@ -5,6 +5,27 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Web arayüzü 2/4: danışman çalışma alanı
+
+MCP sunucusunun sürecinde, danışman token'ıyla açılan web arayüzü: Keşif, Kontrol, Bulgular. Varsayılan kapalı
+(`workspace.enabled`).
+
+- **Karar:** araçlar `build_server` içinden `build_tools`'a ayrıldı; web aynı işlevleri çağırır, ikinci veri yolu yoktur.
+  Yalnızca web'in kullandığı üç araç (`browse_tables`, `profile_table`, `findings_history`) ajana gösterilmez.
+- **Karar:** kolonların boş oranı taslaktaki gibi kendiliğinden değil, düğmeyle hesaplanır. Büyük bir tabloda her açılış tam
+  tarama olurdu. Tek sorguda sayılır; `COUNT(kolon)` LOB kolonunda bazı motorlarda çalışmadığından `CASE` kullanılır.
+- **Karar:** denetim kaydına `source` eklendi. Alanı olmayan eski kayıt panelde "ajan" sayılır.
+- Ret yanıtına `izinli_kullanim` eklendi; ajan da görür ve sorguyu düzeltmekte kullanabilir.
+- **İşe yaramayan:** sızıntı testinin ilk hâli PII kuralı kapatılınca da geçiyordu: tek satırlık kanaryayı zaten
+  k-anonimlik gizliyordu. Kanarya 60 satıra yayıldı; kural kapatılınca test artık düşüyor.
+- **Karar:** boş oranı sorgusu düşerse kişisel veri kolonları çıkarılıp bir kez daha denenir. Önerilen kurulumda DB
+  kullanıcısının bu kolonlara yetkisi yoktur ve tek yetkisiz kolon bütün sorguyu düşürür. Geç gelen hata (zaman aşımı)
+  yeniden denenmez.
+- Koşulmadı: yeni container testi PostgreSQL (sürücü kurulu değil), SQL Server ve Oracle'da (lisans kabulü) çalıştırılmadı.
+  Trino'da geçti.
+
+---
+
 ## 2026-12-22 — Web arayüzü 1/4: izleme paneli yenilendi
 
 Onaylanan arayüz taslağının ilk aşaması. Tek sayfalık panel dört sayfaya ayrıldı: Genel bakış, Olaylar, Bulgular,

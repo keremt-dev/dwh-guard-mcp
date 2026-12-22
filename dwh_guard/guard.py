@@ -52,7 +52,16 @@ from sqlglot.tokens import TokenType
 
 
 class GuardViolation(Exception):
-    pass
+    """pii_column: ret bir PII kolonunun kullanımından kaynaklanıyorsa adı (izinli kullanımlar bununla gösterilir)."""
+
+    def __init__(self, message: str, pii_column: str | None = None):
+        super().__init__(message)
+        self.pii_column = pii_column
+
+
+def allowed_pii_uses(column: str) -> list[str]:
+    """Reddedilen PII kolonuyla run_check'te yapılabilecekler (arayüzde ve ret yanıtında gösterilir)."""
+    return [f"COUNT({column})", f"COUNT(DISTINCT {column})", f"{column} IS NULL", f"LENGTH({column})", f"GROUP BY {column}"]
 
 
 class _OracleGenerator(Oracle.Generator):
@@ -1001,14 +1010,14 @@ class SqlGuard:
                     raise GuardViolation(
                         f"PII kolonu '{col.name}' döndüren alt sorgu değer olarak kullanılamaz (skaler alt sorgu, IN, "
                         "ANY, ARRAY ...); yalnızca FROM/JOIN, CTE ya da EXISTS içinde olabilir. Ortak kayıt kontrolünü "
-                        "JOIN ya da EXISTS ile yazın.")
+                        "JOIN ya da EXISTS ile yazın.", pii_column=col.name)
                 if self._is_pii_pair(col.parent, pii):
-                    raise GuardViolation(self._forged_compare_message(col.name))
+                    raise GuardViolation(self._forged_compare_message(col.name), pii_column=col.name)
                 ctx = type(col.parent).__name__ if col.parent else "?"
                 raise GuardViolation(
                     f"PII kolonu '{col.name}' bu bağlamda kullanılamaz ({ctx}). PII kolonları yalnızca "
                     "COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon join, GROUP BY, PARTITION BY, "
-                    "LENGTH() ve iç sorgu projeksiyonunda kullanılabilir.")
+                    "LENGTH() ve iç sorgu projeksiyonunda kullanılabilir.", pii_column=col.name)
 
     @staticmethod
     def _check_order_by_position(tree: exp.Expression, pii: set[str]) -> None:

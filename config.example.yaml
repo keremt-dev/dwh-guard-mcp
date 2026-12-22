@@ -93,6 +93,11 @@ http:
   # DNS rebinding koruması için sunucunun erişildiği host adları (boşsa uyarı verir ve kapanır)
   allowed_hosts: ["dwh-guard.musteri.local:8765"]
 
+workspace:
+  # Danışman çalışma alanı: HTTP modunda MCP sunucusunun adresinde web arayüzü (`/`). Danışman kendi token'ıyla girer;
+  # bütün kurallar ajanla aynıdır.
+  enabled: false
+
 panel:
   # İzleme paneli (python -m dwh_guard.panel): yalnızca denetim kaydını ve bulgu defterini okur, DB'ye bağlanmaz.
   # Danışman token'larından FARKLI bir admin token'ı verin (en az 16 karakter).

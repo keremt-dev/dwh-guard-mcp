@@ -56,7 +56,7 @@ export function findingsPage(root, opts = {}) {
       lineChart(chart, pts, `${k}: ilk ölçümde ${fmtValue(pts[0].v)}, son ölçümde ${fmtValue(pts[pts.length - 1].v)}`);
     };
     // Yönü bilinen alan (ör. hata sayısı) grafiğin asıl konusudur
-    const first = (f.degisim.find((c) => c.yon) || {}).alan || numeric[0];
+    const first = (f.degisim.find((c) => c.yon) || f.degisim[0] || {}).alan || numeric[0];
     const select = el("select", { onchange: (e) => show(e.target.value) }, numeric.map((k) => new Option(k, k, false, k === first)));
     if (first) show(first);
     detail.replaceChildren(...[
@@ -82,5 +82,6 @@ export function findingsPage(root, opts = {}) {
   });
   q.addEventListener("input", debounce(load));
   trend.addEventListener("change", load);
-  return load();
+  load();
+  return { open(name) { if (name) { opts.select = name; selected = null; q.value = ""; trend.value = ""; } return load(); } };
 }

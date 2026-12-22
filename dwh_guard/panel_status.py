@@ -112,6 +112,11 @@ def protection_rows(config_path: str | Path) -> tuple[list[dict], str]:
         "Kolon adına göre çalışır." if patterns or columns else "Hiçbir kolon kişisel veri sayılmaz.",
         "Kişisel veri kuralı yok")
 
+    web = str(_section(raw, "workspace").get("enabled", False)).strip().lower() == "true"
+    add("Çalışma alanı", "açık" if web else "kapalı", True,
+        "Danışmanlar kendi token'larıyla tarayıcıdan da girebilir; aynı kurallar uygulanır." if web
+        else "Danışmanlar yalnızca yapay zekâ ajanıyla erişir.")
+
     size, backups = _int(aud, "max_bytes", 10 * 1024 * 1024), _int(aud, "backup_count", 5)
     if size is None or backups is None:
         add("Denetim kaydı", "okunamadı", None, "audit bölümü çözümlenemedi.")

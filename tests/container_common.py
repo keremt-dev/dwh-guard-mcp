@@ -203,6 +203,19 @@ class GuardContract:
         r = kit.call("profile_column", {"table": "musteri", "column": "dogum_tarihi"})
         assert r["pii"] and "min_deger" not in r["profil"], r
 
+    # ---------- yalnızca web araçları ----------
+    def test_web_browse_and_profile_table(self, kit):
+        """profile_table kişisel veri kolonlarından birine DB yetkisi olmasa da kalan kolonların oranını verir."""
+        web = kit._servers[False].toolset.web
+        found = {t["ad"].lower(): t for t in web["browse_tables"](contains="TCKN")["tablolar"]}
+        assert found["musteri"]["tur"] == "tablo" and found["v_aktif_musteri"]["tur"] == "view", found
+        r = web["profile_table"](table="musteri")
+        assert r.get("satir_sayisi") == 500, r
+        rates = lower_keys(r["bos_orani"])
+        assert not set(r["okunamayan"]) & set(r["bos_orani"])
+        assert rates["musteri_id"] == 0 and rates["sehir"] == 0, r
+        print("boş oranı okunamayan kolonlar:", r.get("okunamayan"))
+
     def test_distribution_and_k_anonymity(self, kit):
         r = kit.call("value_distribution", {"table": "musteri", "column": "sehir"})
         assert r["farkli_deger_sayisi"] == 5 and all(x["adet"] >= 5 for x in r["dagilim"])

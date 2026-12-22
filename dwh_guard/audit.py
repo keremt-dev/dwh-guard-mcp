@@ -18,6 +18,8 @@ CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("dwh_guard_client",
 CLIENT_SCHEMAS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "dwh_guard_client_schemas", default=None
 )
+# Çağrının geldiği yer: "ajan" (MCP) ya da "web" (danışman çalışma alanı)
+SOURCE: contextvars.ContextVar[str] = contextvars.ContextVar("dwh_guard_source", default="ajan")
 
 logger = logging.getLogger(__name__)
 _LOCK_WAIT_S = 1.0          # döndürme ve yazma milisaniyeler sürer
@@ -52,6 +54,8 @@ def _move_if_absent(src: Path, dst: Path) -> None:
 
 
 class AuditLog:
+    with_source = True
+
     def __init__(self, path: str, include_results: bool = True,
                  max_bytes: int = 10 * 1024 * 1024, backup_count: int = 5):
         self.path = Path(path)
@@ -128,6 +132,7 @@ class AuditLog:
             "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "event": event,
             "client": CLIENT.get(),
+            **({"source": SOURCE.get()} if self.with_source else {}),
             **fields,
         }
         if not self.include_results:

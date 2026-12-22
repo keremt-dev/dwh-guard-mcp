@@ -104,6 +104,7 @@ def write_config(run_dir: Path, mcp_token: str, panel_token: str, mcp_port: int,
         "findings": {"path": str(run_dir / "logs" / "findings.jsonl")},
         "http": {"tokens": [{"label": "demo-danisman", "token": mcp_token}],
                  "allowed_hosts": [f"localhost:{mcp_port}", f"127.0.0.1:{mcp_port}"]},
+        "workspace": {"enabled": True},
         "panel": {"tokens": [{"label": "demo-musteri-bt", "token": panel_token}],
                   "allowed_hosts": [f"localhost:{panel_port}", f"127.0.0.1:{panel_port}"]},
     }
@@ -201,6 +202,7 @@ def main(argv: list[str] | None = None) -> None:
     shown_host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
     print(f"""
 MCP sunucusu : http://{shown_host}:{a.mcp_port}/mcp   (Bearer {mcp_token})
+Çalışma alanı: http://{shown_host}:{a.mcp_port}/       (danışman girişi, token: {mcp_token})
 İzleme paneli: http://{shown_host}:{a.panel_port}/    (giriş token'ı: {panel_token})
 
 Claude Code'a bağlamak için:

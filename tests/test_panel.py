@@ -2,6 +2,7 @@
 import base64
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import anyio
 import pytest
@@ -563,3 +564,21 @@ def test_findings_trend_filter_and_history(tmp_path):
     csv_text = _request(app, "GET", "/api/findings/export?format=csv", _basic(ADMIN)).text
     assert "-3" in csv_text and TCKN not in csv_text
     assert _request(app, "GET", "/api/findings/export?format=xls", _basic(ADMIN)).status_code == 400
+
+
+def test_source_filter_and_legacy_records(cfg, tmp_path):
+    now = datetime.now(timezone.utc)
+    base = {"event": "tool_call", "client": "danisman-1", "tool": "run_check", "status": "ok", "args": {}, "masked_items": 0,
+            "duration_ms": 1}
+    with open(cfg.audit_log, "w", encoding="utf-8") as f:
+        for extra in ({}, {"source": "ajan"}, {"source": "web"}, {"source": f"<b>{EMAIL}</b>"}):
+            f.write(_rec(now, **base, **extra) + "\n")
+        f.write(_rec(now, event="web_auth_failed", client="yerel", remote="10.0.0.9", path="/api/login") + "\n")
+    app = build_panel_app(PanelConfig.load(_write_panel_cfg(tmp_path, cfg.audit_log)))
+    get = lambda q: _request(app, "GET", "/api/events?range=all&" + q, _basic(ADMIN))  # noqa: E731
+    assert EMAIL not in get("").text and get("").json()["toplam"] == 5
+    assert get("source=web").json()["toplam"] == 1 and get("source=ajan").json()["toplam"] == 3
+    assert get("status=auth").json()["olaylar"][0]["event"] == "web_auth_failed"
+    _request(app, "GET", "/", _basic(ADMIN))
+    logged = (Path(cfg.audit_log).parent / "panel_audit.jsonl").read_text(encoding="utf-8")
+    assert "panel_view" in logged and '"source"' not in logged           # panel olayı bir araç çağrısı değildir

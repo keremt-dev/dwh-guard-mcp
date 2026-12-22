@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dwh-guard çalışma alanı</title>
+<link rel="stylesheet" href="/ortak.css">
+</head>
+<body class="calisma">
+<a class="skip" href="#icerik">İçeriğe geç</a>
+<div class="shell">
+<nav class="nav" aria-label="Çalışma alanı">
+  <div class="brand"><strong>dwh-guard</strong><span>Çalışma alanı</span></div>
+  <div class="links">
+    <a href="/kesif">Keşif</a>
+    <a href="/">Kontrol</a>
+    <a href="/bulgular">Bulgular</a>
+  </div>
+  <div class="who"><span id="who"></span><span id="semalar"></span><button type="button" id="logout">Çıkış yap</button></div>
+</nav>
+<main id="icerik" tabindex="-1">
+  <p class="notice" id="error" role="alert" hidden></p>
+
+  <div class="page" data-page="/" hidden>
+    <header class="head"><div><h1>Veri kalitesi kontrolü</h1><p>Sorgunuz önce kurallardan geçer. Yalnızca tek satırlık toplu sonuç döner.</p></div></header>
+    <div class="cols">
+      <div class="wide stack">
+        <form class="card stack" id="kontrol">
+          <p class="notice info" id="sql-not" role="status" hidden></p>
+          <label class="field" for="sql">SQL</label>
+          <textarea id="sql" name="sql" rows="8" spellcheck="false" autocapitalize="off" aria-describedby="sql-ipucu"></textarea>
+          <p class="small muted" id="sql-ipucu">Ctrl + Enter çalıştırır.</p>
+          <div class="row end">
+            <label class="field">Amaç (denetim kaydına yazılır) <input name="purpose" maxlength="300" autocomplete="off"></label>
+            <label class="field">Bulgu adı (isteğe bağlı) <input name="record_as" maxlength="80" autocomplete="off"></label>
+          </div>
+          <div class="row">
+            <button class="btn primary" type="submit">Çalıştır</button>
+            <button class="btn" type="button" id="denetle">Yalnızca denetle</button>
+            <span class="small muted">Denetle, sorguyu çalıştırmadan derler.</span>
+          </div>
+        </form>
+        <section class="card stack" id="sonuc" aria-label="Sonuç" aria-live="polite" tabindex="-1" hidden></section>
+      </div>
+      <section class="card side stack">
+        <h2>Hazır kalıplar</h2>
+        <label class="field">Kalıp ara <input type="search" id="kalip-ara" autocomplete="off" maxlength="200" placeholder="ör. yetim kayıt"></label>
+        <div id="kaliplar" aria-live="polite"></div>
+      </section>
+    </div>
+  </div>
+
+  <div class="page" data-page="/kesif" hidden>
+    <header class="head"><div><h1>Tablo ve kolon keşfi</h1><p>Yapıyı ve toplu istatistikleri gösterir. Satır verisi hiçbir ekranda görünmez.</p></div></header>
+    <div class="cols">
+      <section class="card narrow stack" aria-label="Tablolar">
+        <label class="field" id="sema-sec" hidden>Şema <select name="schema"></select></label>
+        <label class="field">Tablo ya da kolon ara <input type="search" id="tablo-ara" autocomplete="off" maxlength="200" placeholder="ör. tarih"></label>
+        <div id="tablolar"></div>
+        <p class="small muted" id="tablo-sayi" role="status"></p>
+      </section>
+      <section class="card wide stack" id="tablo" aria-label="Tablo yapısı" aria-live="polite" hidden></section>
+      <section class="card side stack" id="kolon" aria-label="Kolon profili" aria-live="polite" tabindex="-1" hidden></section>
+    </div>
+  </div>
+
+  <div class="page" data-page="/bulgular" hidden>
+    <header class="head">
+      <div><h1>Veri kalitesi bulguları</h1><p>Aynı adla kaydedilen ölçümler birbirine bağlanır; değişim kendiliğinden hesaplanır.</p></div>
+      <div class="row"><a class="btn" data-export="csv" href="/api/findings/export?format=csv" download>CSV indir</a><a class="btn" data-export="md" href="/api/findings/export?format=md" download>Rapor indir</a></div>
+    </header>
+    <div class="cols">
+      <section class="card wide stack" aria-label="Bulgu listesi">
+        <div class="row end">
+          <label class="field grow">Bulgu ya da tablo ara <input type="search" name="q" autocomplete="off" maxlength="200"></label>
+          <label class="field fixed">Göster
+            <select name="trend"><option value="">Tümü</option><option value="kotulesen">Yalnızca kötüleşenler</option><option value="iyilesen">Yalnızca iyileşenler</option></select>
+          </label>
+        </div>
+        <div class="list"></div>
+        <p class="small muted">Hata, boş, tekrar, yetim gibi sorun sayılarındaki artış kötüleşme sayılır. Yönü adından anlaşılmayan alanlar renksiz gösterilir.</p>
+      </section>
+      <section class="card side stack detail" aria-live="polite" hidden></section>
+    </div>
+  </div>
+</main>
+</div>
+<script type="module" src="/calisma.js"></script>
+</body>
+</html>
