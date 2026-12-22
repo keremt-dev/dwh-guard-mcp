@@ -5,6 +5,27 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Motora uygun SQL: Oracle MINUS ve SQL Server ortalaması (#61, #62)
+
+**Oracle (#61).** Sunucu ajanın metnini değil sqlglot'un ürettiğini çalıştırır; sqlglot Oracle için `MINUS`'u `EXCEPT`
+yazıyordu. `EXCEPT` 19c belgelerinde yok, 21c ile geldi. Ajan kendi SQL'inde olmayan bir sözcük için hata alırdı.
+
+- Veritabanına giden metin artık tek yerden, `guard.to_sql`'den çıkar: `run_check`, `run_check_min_rows` sarmalaması,
+  profil araçları ve `validate_sql`. `MINUS` her sürümde geçerli olduğu için sürüm ayarı gerekmedi.
+- sqlglot'un Oracle sınıfı yerinde değiştirilmedi, alt sınıf kullanıldı; kütüphanenin geri kalanı etkilenmez. Testlerdeki
+  773 sorguda `MINUS` dışında çıktı farkı yok.
+
+**SQL Server (#62).** T-SQL `AVG(tamsayı)` ondalığı atar: 0/1 bayrak kolonunun ortalaması 0,97 yerine 0 görünürdü.
+`profile_column` tamsayı kolonu ve `LEN` ortalamasını `FLOAT`'a çevirerek hesaplar. `DECIMAL` ve `FLOAT` kolonlara
+dokunulmadı: `DECIMAL` ortalaması zaten ondalıklıdır, çevirmek hassasiyet kaybettirirdi.
+
+**Kapsam dışı:** ajanın `run_check`'te kendi yazdığı `AVG(tamsayı)` değiştirilmez; T-SQL'in tanımlı davranışıdır.
+
+**Ölçüm:** `tests/test_engine_sql.py` 23 test; eski davranışta 13'ü düşüyordu. Oracle ve SQL Server entegrasyon testleri
+yazıldı, container'lar çalıştırılmadı. Oracle kiti 23ai kullandığı için 19c'deki hatanın kendisi orada görünmez.
+
+---
+
 ## 2026-12-22 — Aynı adlı sonuç kolonları kaybolmaz (#60)
 
 `run_check` sonucu kolon adını anahtar yapan bir sözlüğe çevirdiği için aynı adlı kolonlardan yalnızca sonuncusu

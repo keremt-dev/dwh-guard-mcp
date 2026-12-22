@@ -46,11 +46,27 @@ from dataclasses import dataclass, field
 import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.dialect import Dialect
+from sqlglot.dialects.oracle import Oracle
 from sqlglot.tokens import TokenType
 
 
 class GuardViolation(Exception):
     pass
+
+
+class _OracleGenerator(Oracle.Generator):
+    """sqlglot Oracle'da da EXCEPT yazar; EXCEPT 21c ile geldi, MINUS her sürümde geçerlidir (#61)."""
+
+    def set_operation(self, expression: exp.SetOperation) -> str:
+        sql = super().set_operation(expression)
+        return sql.replace("EXCEPT", "MINUS", 1) if isinstance(expression, exp.Except) else sql
+
+
+def to_sql(tree: exp.Expression, dialect: str) -> str:
+    """Veritabanına GİDECEK metin. Çalıştırılan ya da derlenen her ifade buradan geçmelidir."""
+    if dialect == "oracle":
+        return _OracleGenerator(dialect=Dialect.get_or_raise(dialect)).generate(tree)
+    return tree.sql(dialect=dialect)
 
 
 def _cls(*names):
@@ -319,7 +335,7 @@ class SqlGuard:
         has_val = any(isinstance(a, VALUE_OUTER_AGGS) for a in tree.find_all(exp.AggFunc))
         has_from = self._has_row_source(tree)
         return GuardResult(
-            sql=tree.sql(dialect=self.dialect),
+            sql=to_sql(tree, self.dialect),
             string_literals=literals,
             tables=tables,
             has_value_aggs=has_val,
@@ -444,7 +460,7 @@ class SqlGuard:
         gidecek SQL'in token'ları üzerindedir: metin literal'i ve tırnaklı ad dışındaki her '@' reddedilir."""
         if not self.oracle:
             return
-        for tok in Dialect.get_or_raise(self.dialect).tokenize(tree.sql(dialect=self.dialect)):
+        for tok in Dialect.get_or_raise(self.dialect).tokenize(to_sql(tree, self.dialect)):
             if tok.token_type == TokenType.PARAMETER or (tok.token_type == TokenType.VAR and "@" in tok.text):
                 raise GuardViolation(
                     f"Veritabanı bağlantısı (@dblink) izinli değil: {tok.text}. Yalnızca bu veritabanındaki "

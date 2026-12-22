@@ -122,6 +122,15 @@ class TestMssql(GuardContract):
         assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500, ok
         assert kit.check("SELECT TOP 5 musteri_id FROM dwh.musteri")["durum"] == "REDDEDILDI"
 
+    def test_profile_average_of_integers_is_fractional(self, kit):
+        """#62: guard'sız AVG(int) ondalığı atar; profil atmaz."""
+        want = kit.check("SELECT AVG(CAST(urun_id AS FLOAT)) AS o, AVG(urun_id) AS kesik FROM dwh.urun")["sonuc"]
+        assert want["o"] != want["kesik"], want                                          # kontrol
+        assert kit.call("profile_column", {"table": "urun", "column": "urun_id"})["profil"]["ortalama"] == want["o"]
+        boy = kit.check("SELECT AVG(CAST(LEN(sehir) AS FLOAT)) AS o FROM dwh.musteri")["sonuc"]["o"]
+        p = kit.call("profile_column", {"table": "musteri", "column": "sehir"})["profil"]
+        assert p["ort_uzunluk"] == round(boy, 2) != int(boy), p
+
     def test_try_cast_and_convert(self, kit):
         r = kit.check("SELECT SUM(TRY_CAST(tutar AS FLOAT)) AS toplam, MAX(CONVERT(VARCHAR(50), durum)) AS d, "
                       "COUNT(*) AS n FROM dwh.siparis")
