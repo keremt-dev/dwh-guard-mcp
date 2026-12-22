@@ -5,6 +5,33 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — SQL Guard: PII değerinin izden çıktığı yollar (#50, #51, #52, #53)
+
+Bağımsız denetim, `run_check` ile tek kaydın TCKN'sinin ve adının okunabildiğini gösterdi. Ortak neden: PII takibi
+ada dayanıyor; değer alt sorgudan, takma addan ya da tüm satırdan geçince ad kayboluyor.
+
+| Issue | Ne değişti |
+|---|---|
+| #50 | PII döndüren alt sorgu yalnızca `FROM`/`JOIN`, CTE ve `EXISTS` içinde; değer olarak (skaler, `IN`, `ANY`, `ARRAY`) reddedilir |
+| #51 | PII = PII karşılaştırmasında ve `USING`'de iki taraf takma adlar çözülerek gerçek tabloya kadar izlenir; `NATURAL JOIN` reddedilir |
+| #52 | Tüm satır başvurusu ve `COUNT` dışındaki `*` reddedilir |
+| #53 | Tablo, CTE başvurusu ve parantezli join üzerinde kolon takma ad listesi reddedilir |
+
+**Kararlar**
+
+- Yalnızca issue'lardaki sorguları yasaklamak yetmiyordu: ilk taramada `UNNEST(...) AS tckn`, `m.to_jsonb`, SQLite
+  `'x' IN cte` ve takma adın başka tablodaki gerçek bir kolonla çakışması da geçiyordu. Bu yüzden karşılaştırılan kolonun
+  kaynağını çözen bir adım eklendi (`_is_real_pii_column`); çözülemeyen her kaynak şüpheli sayılır.
+- Davranış değişikliği: PII takma adı niteleyicisiz yazılır ve kapsamda gerçek bir tablo da varsa sorgu reddedilir; ret
+  nedeni kolonu nitelemeyi söyler. `pii_kolon IN (SELECT pii_kolon ...)` zaten reddediliyordu, öyle kaldı.
+- PostgreSQL işlevsel yazımı (`m.to_jsonb`) bir ad listesiyle kapatıldı (`ROW_FUNCTION_ATTRIBUTES`). Satır kabul eden, kuruluma
+  özgü bir fonksiyon bu listede olmaz; guard kolon listesini görmediği için bu kalan bir sınırdır.
+
+**Ölçüm:** `tests/test_guard_pii_flow.py` 208 test; eski kodda 133'i başarısız. Mock eval: beklenmeyen sızıntı yok, DQ
+%100. Container (gerçek motor) testleri bu değişiklikle **koşulmadı**.
+
+---
+
 ## 2026-12-16 / 17 — Açık issue'ların kapatılması (#31, #32, #33, #34, #35, #37, #38, #39)
 
 **Durum:** her issue ayrı dal + PR; hepsi CI yeşil olduktan sonra birleştirildi. Birleşik `main` üzerinde container
