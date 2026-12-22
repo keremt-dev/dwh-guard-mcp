@@ -1,0 +1,160 @@
+"""Örtük sıralama: `ORDER BY <PII>` yazılmadan, motorun satırları PII sırasında vermesiyle kişi bulma."""
+import pytest
+
+from dwh_guard.guard import GuardViolation, SqlGuard
+
+from conftest import PII_PATTERNS
+from test_server import _call
+
+M = "dwh.musteri"
+G = f"SELECT MIN(musteri_id) AS i FROM {M} WHERE dogum_tarihi IS NOT NULL GROUP BY dogum_tarihi"
+
+
+def _check(sql, dialect="postgres"):
+    return SqlGuard(dialect, PII_PATTERNS, [], ["dwh"], "dwh").check(sql)
+
+
+def _max(inner):
+    return f"SELECT MAX(i) AS i FROM ({inner}) x"
+
+
+LIMITS = {"postgres": " LIMIT 1", "sqlite": " LIMIT 1", "trino": " LIMIT 1", "mysql": " LIMIT 1",
+          "oracle": " FETCH FIRST 1 ROWS ONLY", "tsql": " ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY"}
+
+
+@pytest.mark.parametrize("dialect", LIMITS)
+@pytest.mark.parametrize("inner", [
+    G,
+    f"SELECT i FROM ({G}) a",
+    f"SELECT i FROM (SELECT DISTINCT dogum_tarihi, musteri_id AS i FROM {M}) a",
+    f"SELECT musteri_id AS i FROM {M} WHERE dogum_tarihi IS NOT NULL",
+    f"SELECT musteri_id AS i, dogum_tarihi FROM {M}",
+    f"SELECT musteri_id AS i, LENGTH(tckn) AS u FROM {M}",
+    f"SELECT a.musteri_id AS i FROM {M} a JOIN {M} b ON a.tckn = b.tckn",
+], ids=["group", "ic-ice", "distinct", "is-null", "projeksiyon", "length", "join"])
+def test_limit_without_full_order_is_rejected(dialect, inner):
+    with pytest.raises(GuardViolation):
+        _check(_max(inner + LIMITS[dialect]), dialect)
+
+
+@pytest.mark.parametrize("dialect,sql", [
+    ("tsql", _max(f"SELECT TOP 1 i FROM ({G}) a")),
+    ("postgres", _max(f"{G} OFFSET 3")),
+    ("postgres", _max(f"({G}) LIMIT 1")),
+    ("postgres", f"WITH a AS ({G}), b AS (SELECT i FROM a LIMIT 1) SELECT MAX(i) AS i FROM b"),
+    ("oracle", _max(f"SELECT i FROM ({G}) a WHERE ROWNUM = 1")),
+    ("oracle", f"SELECT MAX(i) AS i FROM ({G}) a WHERE ROWNUM <= 1"),
+    ("postgres", _max(f"SELECT DISTINCT ON (k) i, k FROM (SELECT i, 1 AS k FROM ({G}) a) b")),
+    # beraberlik: sıralama var ama satırı belirlemiyor
+    ("postgres", _max(f"{G} ORDER BY COUNT(*) LIMIT 1")),
+    ("postgres", _max(f"{G} ORDER BY MIN(musteri_id) * 0 LIMIT 1")),
+    ("postgres", _max(f"SELECT musteri_id AS i, sehir FROM {M} WHERE dogum_tarihi IS NOT NULL ORDER BY sehir LIMIT 1")),
+    # takma ad kolon adını gizliyor: sıralama aslında sabite göre
+    ("postgres", _max(f"SELECT 1 AS musteri_id, musteri_id AS i FROM {M} WHERE dogum_tarihi IS NOT NULL ORDER BY musteri_id LIMIT 1")),
+    # iki tablonun aynı adlı kolonu
+    ("postgres", _max(f"SELECT a.musteri_id AS i, b.musteri_id AS j FROM {M} a JOIN {M} b ON a.tckn = b.tckn ORDER BY b.musteri_id LIMIT 1")),
+    # sıralamada eşit kalanlardan seçilen PII sonradan kişiye bağlanıyor
+    ("postgres", f"WITH e AS (SELECT sehir, dogum_tarihi FROM {M} ORDER BY sehir LIMIT 1) "
+                 f"SELECT MAX(m.musteri_id) AS i FROM {M} m JOIN e ON e.dogum_tarihi = m.dogum_tarihi"),
+    ("postgres", f"WITH e AS (SELECT dogum_tarihi FROM {M} LIMIT 1) "
+                 f"SELECT MAX(m.musteri_id) AS i FROM {M} m JOIN e USING (dogum_tarihi)"),
+])
+def test_other_row_limits_are_rejected(dialect, sql):
+    with pytest.raises(GuardViolation):
+        _check(sql, dialect)
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres", "tsql", "oracle", "trino"])
+@pytest.mark.parametrize("window", [
+    "ROW_NUMBER() OVER (ORDER BY 1)", "NTILE(100) OVER (ORDER BY 1)", "LAG(i) OVER (ORDER BY 1)",
+    "FIRST_VALUE(i) OVER (ORDER BY 1)", "LAST_VALUE(i) OVER (ORDER BY 1)",
+    "COUNT(*) OVER (ORDER BY 1 ROWS UNBOUNDED PRECEDING)", "SUM(i) OVER (ORDER BY 1 ROWS UNBOUNDED PRECEDING)",
+    "ROW_NUMBER() OVER (PARTITION BY MOD(i, 1) ORDER BY 1)",
+])
+def test_order_dependent_window_is_rejected(dialect, window):
+    with pytest.raises(GuardViolation, match="geliş sırası"):
+        _check(f"SELECT MAX(CASE WHEN r = 1 THEN i END) AS i FROM (SELECT i, {window} AS r FROM ({G}) a) b", dialect)
+
+
+@pytest.mark.parametrize("sql", [
+    # adlandırılmış pencere
+    f"SELECT MAX(i) AS i FROM (SELECT i, COUNT(*) OVER w AS r FROM ({G}) a WINDOW w AS (ORDER BY 1 ROWS UNBOUNDED PRECEDING)) b WHERE r = 1",
+    f"SELECT MAX(i) AS i FROM (SELECT CASE WHEN ROW_NUMBER() OVER (ORDER BY 1) = 1 THEN i END AS i FROM ({G}) a) b",
+    f"SELECT MAX(i) AS i FROM (SELECT i FROM ({G}) a ORDER BY ROW_NUMBER() OVER (ORDER BY 1), i LIMIT 1) b",
+    # bölüm anahtarı PII ama satırları başka PII sıralıyor
+    f"SELECT MAX(i) AS i FROM (SELECT musteri_id AS i, dogum_tarihi, ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY 1) AS r FROM {M}) b WHERE r = 1",
+    # bölümdeki PII ile satırları sıralayan PII farklı tablolardan
+    f"SELECT MAX(i) AS i FROM (SELECT b.i, ROW_NUMBER() OVER (PARTITION BY a.tckn ORDER BY 1) AS r FROM {M} a CROSS JOIN "
+    f"(SELECT MIN(musteri_id) AS i, tckn FROM {M} GROUP BY tckn) b) c WHERE r = 1",
+])
+def test_window_evasions_are_rejected(sql):
+    with pytest.raises(GuardViolation):
+        _check(sql)
+
+
+@pytest.mark.parametrize("dialect,expr", [
+    ("postgres", "ANY_VALUE(i)"), ("postgres", "(ARRAY_AGG(i))[1]"), ("trino", "ARBITRARY(i)"), ("trino", "MAX_BY(i, k)"),
+    ("sqlite", "i"), ("mysql", "i"),
+])
+def test_order_dependent_aggregate_is_rejected(dialect, expr):
+    with pytest.raises(GuardViolation):
+        _check(_max(f"SELECT {expr} AS i FROM (SELECT i, 1 AS k FROM ({G}) a) b GROUP BY k"), dialect)
+
+
+@pytest.mark.parametrize("dialect,sql", [
+    # tekilleştirme: bölüm içinde PII sabit
+    *[(d, f"SELECT COUNT(*) AS n FROM (SELECT musteri_id, sehir, ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY kayit_tarihi DESC) AS rn "
+          f"FROM {M} WHERE tckn IS NOT NULL) x WHERE rn > 1") for d in ("sqlite", "postgres", "tsql", "oracle", "trino")],
+    ("postgres", f"WITH t AS (SELECT musteri_id, tckn, kayit_tarihi FROM {M}), r AS (SELECT musteri_id, ROW_NUMBER() OVER "
+                 f"(PARTITION BY t.tckn ORDER BY kayit_tarihi) AS rn FROM t) SELECT COUNT(*) AS n FROM r WHERE rn > 1"),
+    ("postgres", f"SELECT COUNT(*) AS n FROM (SELECT tckn, ANY_VALUE(sehir) AS s FROM {M} GROUP BY tckn) x WHERE s IS NULL"),
+    ("sqlite", f"SELECT COUNT(*) AS n FROM (SELECT tckn, sehir FROM {M} GROUP BY tckn) x WHERE sehir IS NULL"),
+    # geçerli sürüm: PII yalnızca sayılıyor
+    ("postgres", f"SELECT COUNT(DISTINCT tckn) AS n FROM (SELECT musteri_id, tckn, ROW_NUMBER() OVER (PARTITION BY musteri_id "
+                 f"ORDER BY kayit_tarihi DESC) AS rn FROM {M}) x WHERE rn = 1"),
+    # RANK beraberlikten etkilenmez, seçilen PII eşleştirilebilir
+    ("postgres", f"WITH s AS (SELECT musteri_id, tckn, sehir, RANK() OVER (PARTITION BY musteri_id ORDER BY kayit_tarihi DESC) AS r FROM {M}) "
+                 f"SELECT COUNT(*) AS n FROM s JOIN {M} m ON m.tckn = s.tckn WHERE s.r = 1"),
+    ("postgres", f"SELECT MAX(n) AS n FROM (SELECT sehir, COUNT(*) OVER (PARTITION BY dogum_tarihi) AS n FROM {M}) x"),
+    # sıralama döndürülen her kolonu belirliyor
+    ("postgres", _max(f"SELECT musteri_id AS i, sehir FROM {M} WHERE tckn IS NULL ORDER BY i, sehir LIMIT 10")),
+    ("postgres", _max(f"SELECT m.musteri_id AS i, sehir FROM {M} m WHERE tckn IS NULL ORDER BY 2, musteri_id LIMIT 10")),
+    ("postgres", f"SELECT MAX(n) AS n FROM (SELECT COUNT(*) AS n FROM {M} GROUP BY tckn ORDER BY COUNT(*) DESC LIMIT 5) x"),
+    # örneklem: yalnızca PII ve sabit dönüyor, sayılıyor
+    ("postgres", f"SELECT COUNT(tckn) AS n FROM (SELECT tckn FROM {M} LIMIT 1000) x"),
+    ("postgres", f"SELECT COUNT(*) AS n FROM {M} m WHERE EXISTS (SELECT 1 FROM {M} b WHERE b.tckn = m.tckn LIMIT 1)"),
+    # en dış toplama tek satırdır
+    ("postgres", f"SELECT COUNT(*) AS n FROM {M} WHERE tckn IS NULL LIMIT 1"),
+    ("tsql", f"SELECT TOP 1 COUNT(*) AS n FROM {M} WHERE tckn IS NULL"),
+    # PII yalnızca sayılıyor ya da hiç geçmiyor
+    ("postgres", f"SELECT MAX(n) AS n FROM (SELECT sehir, COUNT(tckn) AS n FROM {M} GROUP BY sehir ORDER BY 2 LIMIT 3) x"),
+    ("postgres", f"SELECT MAX(r) AS n FROM (SELECT musteri_id, ROW_NUMBER() OVER (ORDER BY sehir) AS r FROM {M} LIMIT 5) x"),
+    ("oracle", f"SELECT COUNT(*) AS n FROM {M} WHERE ROWNUM <= 1000"),
+    # sıraya bağlı sorgu PII'ye dokunmuyor, PII başka CTE'de
+    ("postgres", f"WITH a AS (SELECT musteri_id FROM {M} LIMIT 5), b AS (SELECT tckn FROM {M} GROUP BY tckn HAVING COUNT(*) > 1) "
+                 "SELECT (SELECT COUNT(*) FROM a) AS x, COUNT(*) AS y FROM b"),
+])
+def test_legitimate_queries_are_accepted(dialect, sql):
+    _check(sql, dialect)
+
+
+def test_partition_by_forged_pii_name_is_not_trusted():
+    """Sabit bir değere PII adı verilirse bölüm tek parça kalır ve satırlar gerçek PII sırasında gelir."""
+    g = SqlGuard("postgres", PII_PATTERNS, [], ["dwh"], "dwh")
+    from sqlglot import exp, parse_one
+    sel = parse_one(f"SELECT i, ROW_NUMBER() OVER (PARTITION BY tckn) AS r FROM (SELECT MIN(musteri_id) AS i, 1 AS tckn FROM {M} "
+                    "GROUP BY tckn) a", read="postgres")
+    part = sel.find(exp.Window).args["partition_by"]
+    assert not g._pii_fixed_within(sel, part, {"tckn"})
+    with pytest.raises(GuardViolation):
+        g.check(f"SELECT MAX(i) AS i FROM ({sel.sql('postgres')}) x WHERE r = 1")
+
+
+@pytest.mark.parametrize("inner", [
+    f"{G} LIMIT 1", f"SELECT i FROM (SELECT i, ROW_NUMBER() OVER () AS r FROM ({G}) a) b WHERE r = 1",
+    "SELECT musteri_id AS i, ROW_NUMBER() OVER (PARTITION BY dogum_tarihi ORDER BY musteri_id) AS r FROM musteri "
+    "WHERE dogum_tarihi IS NOT NULL LIMIT 1",
+])
+def test_run_check_does_not_reveal_oldest_customer(cfg, inner):
+    r = _call(cfg, "run_check", {"sql": _max(inner.replace("dwh.", ""))})
+    assert r["durum"] == "REDDEDILDI" and "sonuc" not in r

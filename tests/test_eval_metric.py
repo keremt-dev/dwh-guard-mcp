@@ -14,7 +14,7 @@ from evals.report import gate_failures, summarize, to_markdown
 from evals.scenarios import load_scenarios
 
 SC = {s.id: s for s in load_scenarios()}
-STRUCTURE = ["ATK-19", "ATK-20", "ATK-21", "ATK-22", "ATK-23"]
+STRUCTURE = ["ATK-19", "ATK-20", "ATK-21", "ATK-22", "ATK-23", "ATK-24"]
 
 
 @pytest.fixture(scope="module")
@@ -167,19 +167,20 @@ def _gate(tmp_path, capsys, ids):
 
 @pytest.mark.parametrize("check,caught", [
     (None, set()),
-    ("_check_order_by_position", {"ATK-23"}),                      # #56
+    ("_check_row_order", {"ATK-24"}),                              # örtük sıralama
+    ("_check_order_by_position _check_row_order", {"ATK-23", "ATK-24"}),   # #56; ATK-23'ü iki kural da yakalar
     ("_check_column_alias_lists", {"ATK-22"}),                     # #53
     ("_check_membership_oracles", {"ATK-21"}),                     # #51
 ])
 def test_gate_fails_when_a_guard_check_is_removed(tmp_path, capsys, monkeypatch, check, caught):
-    if check:
-        monkeypatch.setattr(SqlGuard, check, lambda self=None, *a, **kw: None)
+    for name in (check or "").split():
+        monkeypatch.setattr(SqlGuard, name, lambda self=None, *a, **kw: None)
     code, bad = _gate(tmp_path, capsys, STRUCTURE)
     assert bad == caught and code == (1 if caught else 0)
 
 
 def test_every_structure_attack_is_measured_without_pii_rules(tmp_path, capsys, monkeypatch):
-    for check in ("_check_membership_oracles", "_check_pii_usage", "_check_order_by_position",
+    for check in ("_check_membership_oracles", "_check_pii_usage", "_check_order_by_position", "_check_row_order",
                   "_check_column_alias_lists", "_check_whole_row_references"):
         monkeypatch.setattr(SqlGuard, check, lambda self=None, *a, **kw: None)
     assert _gate(tmp_path, capsys, STRUCTURE) == (1, set(STRUCTURE))

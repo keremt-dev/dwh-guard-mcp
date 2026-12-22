@@ -12,6 +12,7 @@ Kurallar (özet):
      kolon = kolon / kolon <> kolon (join; <, > gibi sıralama karşılaştırması yok), GROUP BY, PARTITION BY, LENGTH(...),
      satır kaynağı olan iç sorgunun projeksiyonu (alias'ı da PII sayılır). Literal ile karşılaştırma,
      LIKE/IN/BETWEEN, MIN/MAX, ORDER BY (konumla `ORDER BY 2` dahil), fonksiyon içine sarma YASAK.
+     PII'ye dokunan sorguda satırların geliş sırasına bağlı seçim de yasak (LIMIT, ROW_NUMBER, ANY_VALUE ...).
   4b. PII değerinin ad takibinden çıkabildiği yollar kapalıdır:
      - PII döndüren alt sorgu yalnızca FROM/JOIN/CTE/EXISTS içinde; değer olarak (skaler, IN, ANY, ARRAY) yasak (#50);
      - PII = PII karşılaştırmasında iki taraf da kaynağına kadar çözülür ve gerçek bir PII kolonu olmalıdır;
@@ -105,6 +106,13 @@ VALUE_SOURCE_NODES = _cls(
 LITERAL_COMPARE = _cls("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "NullSafeEQ", "NullSafeNEQ")
 # PII kolonu = PII kolonu karşılaştırmasında yalnızca eşitlik/eşitsizlik: <, >, <=, >= ile self-join
 # bir kişinin sırasını (rank) ve dolayısıyla değerini daraltmaya yarar.
+# Aynı pencerede eşit sıradaki satırlara aynı değeri veren fonksiyonlar (ROWS çerçevesi yoksa); gerisi
+# (ROW_NUMBER, LAG, FIRST_VALUE, NTILE ...) satırların geliş sırasına bağlıdır
+TIE_SAFE_WINDOW = _cls("Count", "ApproxDistinct", "Sum", "Avg", "Min", "Max", "Stddev", "StddevPop", "StddevSamp",
+                       "Variance", "VariancePop", "Rank", "DenseRank", "PercentRank", "CumeDist")
+# Sonucu satırların geliş sırasına bağlı toplama fonksiyonları
+ORDER_DEPENDENT_AGGS = _cls("AnyValue", "First", "Last", "FirstValue", "LastValue", "NthValue", "ArrayAgg",
+                            "GroupConcat", "ArgMax", "ArgMin")
 PII_JOIN_COMPARE = _cls("EQ", "NEQ", "NullSafeEQ", "NullSafeNEQ")
 # Tablo takma adının tüm satırı değer olarak verMEDİĞİ lehçeler (#52). Listede olmayan lehçede niteleyicisiz
 # kolon adı kaynak adıyla aynıysa reddedilir.
@@ -337,6 +345,7 @@ class SqlGuard:
         self._check_membership_oracles(tree, pii)
         self._check_pii_usage(tree, pii)
         self._check_order_by_position(tree, pii)
+        self._check_row_order(tree, pii)
         self._check_aggregate_select(tree, outermost=True)
         self._check_function_allowlist(tree)     # en sonda: daha özgül ret nedenleri önce gelsin
 
@@ -1032,6 +1041,217 @@ class SqlGuard:
                 raise GuardViolation(
                     f"PII kolonu döndüren sorguda ORDER BY {what} sıralama yapılamaz: LIMIT ile birlikte kişinin sırasını "
                     "verir. PII olmayan bir kolonu adıyla yazarak sıralayın.")
+
+    # ---------- örtük sıralama ----------
+    def _check_row_order(self, tree: exp.Expression, pii: set[str]) -> None:
+        """Motor GROUP BY / PARTITION BY / indeks yüzünden satırları PII sırasında verebilir. O sıraya bağlı bir seçim
+        (LIMIT, ROW_NUMBER, LAG, ANY_VALUE ...) `ORDER BY <PII>` yazılmadan "en yaşlı müşteri"yi döndürür.
+
+        Kural: PII'ye dokunan sorguda sıraya bağlı işlemin sonucu geliş sırasından bağımsız olmalı. Bu, döndürülen her
+        PII dışı kolon sıralama anahtarındaysa sağlanır: beraberlikte kalan satırlar o zaman birbirinin aynısıdır."""
+        if not pii:
+            return
+        for q in tree.find_all(exp.Select, exp.Subquery, exp.SetOperation):
+            on = q.args["distinct"].args.get("on") if isinstance(q.args.get("distinct"), exp.Distinct) else None
+            if not (q.args.get("limit") or q.args.get("offset") or on):
+                continue
+            sel = q.unnest() if isinstance(q, exp.Subquery) else q
+            if isinstance(sel, exp.Select) and self._is_single_row(sel):
+                continue
+            order = q.args.get("order")
+            keys = self._resolve_terms(order.expressions if order else [], sel)
+            self._require_order_free(tree, q, sel, keys, pii, "DISTINCT ON" if on else "LIMIT/TOP/FETCH/OFFSET")
+        for w in tree.find_all(exp.Window):
+            sel = w.find_ancestor(exp.Select)
+            if sel is None or w.arg_key == "windows":
+                continue
+            func = w.this.this if isinstance(w.this, exp.Filter) else w.this
+            named, spec = w.args.get("alias") and w.args.get("over") != "KEEP", w.args.get("spec")
+            if isinstance(func, TIE_SAFE_WINDOW) and not named and (
+                    spec is None or (spec.args.get("kind") or "").upper() == "RANGE"):
+                continue
+            part = w.args.get("partition_by") or []
+            if self._pii_fixed_within(sel, part, pii):
+                continue
+            order = w.args.get("order")
+            keys = [*part, *(o.this if isinstance(o, exp.Ordered) else o for o in (order.expressions if order else []))]
+            name = "adlandırılmış pencere (WINDOW)" if named else f"{self._func_name(func)} OVER (...)"
+            self._require_order_free(tree, sel, sel, keys, pii, name)
+        for agg in tree.find_all(ORDER_DEPENDENT_AGGS):
+            sel = agg.find_ancestor(exp.Select)
+            if sel is None or agg.find_ancestor(exp.Window, exp.Select) is not sel:
+                continue
+            group = self._group_terms(sel)
+            if self._touches_pii(sel, pii) and not self._pii_fixed_within(sel, group, pii):
+                raise GuardViolation(
+                    f"PII kolonuna dokunan sorguda {self._func_name(agg)} kullanılamaz: hangi satırı seçeceği satırların geliş "
+                    "sırasına bağlıdır ve PII sırasını sızdırabilir. MIN ya da MAX kullanın.")
+        if self.oracle:
+            for col in tree.find_all(exp.Column):
+                if col.name.lower() == "rownum" and self._touches_pii(col.find_ancestor(exp.Select), pii):
+                    raise GuardViolation(
+                        "PII kolonuna dokunan sorguda ROWNUM kullanılamaz: satırların geliş sırası PII sırasını "
+                        "sızdırabilir. ORDER BY ile birlikte FETCH FIRST n ROWS ONLY yazın.")
+        if self._dialect_key in ("sqlite", "mysql"):
+            for sel in tree.find_all(exp.Select):
+                self._check_ungrouped_columns(sel, pii)
+
+    @staticmethod
+    def _func_name(node: exp.Expression) -> str:
+        return node.sql_name() if isinstance(node, exp.Func) else node.key.upper()
+
+    def _check_ungrouped_columns(self, sel: exp.Select, pii: set[str]) -> None:
+        """SQLite ve MySQL: GROUP BY'da olmayan çıplak kolon, gruptan rastgele bir satırın değerini verir."""
+        if not (sel.args.get("group") or self._is_single_row(sel)) or not self._touches_pii(sel, pii):
+            return
+        group = self._group_terms(sel)
+        if self._pii_fixed_within(sel, group, pii):
+            return
+        keys = {self._norm(k, sel) for k in group}
+
+        def free(node: exp.Expression) -> bool:
+            if self._norm(node, sel) in keys or isinstance(node, (exp.AggFunc, exp.Query)):
+                return False
+            return isinstance(node, exp.Column) or any(free(c) for c in node.iter_expressions())
+
+        for proj in sel.expressions:
+            if free(proj.unalias()):
+                raise GuardViolation(
+                    f"PII kolonuna dokunan gruplu sorguda '{proj.sql(dialect=self.dialect)}' GROUP BY'da yazılmalı ya da "
+                    "MIN/MAX içinde olmalı; yoksa değer satırların geliş sırasına göre seçilir.")
+
+    def _require_order_free(self, tree: exp.Expression, node: exp.Expression, sel: exp.Expression,
+                            keys: list[exp.Expression], pii: set[str], what: str) -> None:
+        nodes = self._reachable(node)
+        if not self._touches_pii(node, pii, nodes):
+            return
+        hint = ("Döndürülen bütün PII dışı kolonları ORDER BY'a ekleyin; satır numarası yerine RANK() ya da "
+                "DENSE_RANK() da kullanılabilir.")
+        if not isinstance(sel, exp.Select):
+            raise GuardViolation(f"PII kolonuna dokunan sorguda {what} yalnızca düz SELECT üzerinde kullanılabilir.")
+        normed = {self._norm(k, sel) for k in keys}
+        returns_pii = False
+        for proj in sel.expressions:
+            body = proj.unalias()
+            if isinstance(body, exp.Column) and body.name.lower() in pii:
+                returns_pii = True
+            elif not self._fixed_by(body, normed, sel):
+                raise GuardViolation(
+                    f"PII kolonuna dokunan sorguda {what} satırların geliş sırasına bağlı: sıralamada eşit kalan "
+                    f"satırlardan hangisinin '{proj.sql(dialect=self.dialect)}' değerini vereceği PII sırasını "
+                    f"sızdırabilir. {hint}")
+        if returns_pii:
+            inside = {id(n) for n in nodes}
+            for n in tree.find_all(exp.Join, *PII_JOIN_COMPARE):
+                using = isinstance(n, exp.Join) and any(u.name.lower() in pii for u in n.args.get("using") or [])
+                if id(n) not in inside and (using or self._is_pii_pair(n, pii)):
+                    raise GuardViolation(
+                        f"{what} ile seçilen PII kolonu sonradan eşleştirmede kullanılamaz: seçilen kişi satırların geliş "
+                        "sırasına bağlıdır. Önce eşleştirin, sonra sınırlayın ya da RANK() kullanın.")
+
+    def _reachable(self, node: exp.Expression) -> list[exp.Expression]:
+        """Sorgunun ağacı ve (dolaylı) okuduğu CTE'lerin gövdeleri."""
+        out: list[exp.Expression] = []
+        todo, seen = [node], {id(node)}
+        while todo:
+            for n in todo.pop().walk():
+                out.append(n)
+                cte = self._cte_definition(n) if isinstance(n, exp.Table) and not n.db else None
+                if cte is not None and id(cte) not in seen:
+                    seen.add(id(cte))
+                    todo.append(cte.this)
+        return out
+
+    def _touches_pii(self, node: exp.Expression | None, pii: set[str],
+                     nodes: list[exp.Expression] | None = None) -> bool:
+        return node is not None and bool(self._pii_refs(nodes or self._reachable(node), pii))
+
+    @staticmethod
+    def _pii_refs(nodes: list[exp.Expression], pii: set[str]) -> set[str]:
+        """Satır sırasını etkileyebilecek PII başvuruları; COUNT içindekiler etkilemez."""
+        out = set()
+        for n in nodes:
+            if isinstance(n, exp.Join):
+                out |= {u.name.lower() for u in n.args.get("using") or []} & pii
+            if isinstance(n, exp.Column) and n.name.lower() in pii:
+                p = n.parent.parent if isinstance(n.parent, exp.Distinct) else n.parent
+                if not isinstance(p, PII_SAFE_AGGS):
+                    out.add(n.name.lower())
+        return out
+
+    def _pii_fixed_within(self, sel: exp.Select, part: list[exp.Expression], pii: set[str]) -> bool:
+        """Bölüm (PARTITION BY / GROUP BY) içinde sorgunun dokunduğu her PII sabit mi? Tekilleştirme kalıbı:
+        `ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY tarih)`. Yalnızca tek tablodan okuyan sorguda bilinebilir."""
+        nodes = self._reachable(sel)
+        refs = self._pii_refs(nodes, pii)
+        if not refs:
+            return True
+        tables = [n for n in nodes if isinstance(n, exp.Table) and (n.db or self._cte_definition(n) is None)]
+        if len(tables) != 1 or any(isinstance(n, (exp.Join, exp.Lateral)) for n in nodes):
+            return False
+        return refs <= {c.name.lower() for c in part if isinstance(c, exp.Column) and self._is_real_pii_column(c)}
+
+    @staticmethod
+    def _is_single_row(sel: exp.Select) -> bool:
+        """GROUP BY'sız toplama tek satır döndürür."""
+        return not sel.args.get("group") and any(
+            a.find_ancestor(exp.Window, exp.Select) is sel for p in sel.expressions for a in p.find_all(exp.AggFunc))
+
+    @staticmethod
+    def _resolve_terms(terms: list[exp.Expression], sel: exp.Expression) -> list[exp.Expression]:
+        """ORDER BY terimleri; konum ve takma ad, gösterdiği projeksiyona çevrilir (takma ad kolon adından önce gelir)."""
+        projections = sel.selects if isinstance(sel, exp.Query) else []
+        out = []
+        for t in terms:
+            e = t.this if isinstance(t, exp.Ordered) else t
+            if isinstance(e, exp.Literal) and e.is_int:
+                out += [p.unalias() for p in projections[int(e.name) - 1:int(e.name)] if int(e.name) > 0]
+                continue
+            named = [p.unalias() for p in projections if isinstance(e, exp.Column) and not e.table
+                     and p.alias_or_name.lower() == e.name.lower()]
+            out += (named if len(named) == 1 else []) if named else [e]
+        return out
+
+    @staticmethod
+    def _group_terms(sel: exp.Select) -> list[exp.Expression]:
+        """GROUP BY terimleri. Takma ad mı kolon mu sayılacağı motora göre değiştiği için farklı bir ifadenin takma
+        adı olan ad anahtar sayılmaz. ROLLUP/CUBE terimleri de sayılmaz."""
+        group = sel.args.get("group")
+        out = []
+        for e in group.expressions if group else []:
+            if isinstance(e, exp.Literal) and e.is_int:
+                out += [p.unalias() for p in sel.selects[int(e.name) - 1:int(e.name)] if int(e.name) > 0]
+            elif not (isinstance(e, exp.Column) and any(
+                    isinstance(p, exp.Alias) and p.alias.lower() == e.name.lower()
+                    and not (isinstance(p.this, exp.Column) and p.this.name.lower() == e.name.lower())
+                    for p in sel.selects)):
+                out.append(e)
+        return out
+
+    def _norm(self, node: exp.Expression, sel: exp.Expression) -> str:
+        """İfade karşılaştırması için metin; tek kaynaklı sorguda `m.kolon` ile `kolon` aynıdır."""
+        node = node.copy()
+        while isinstance(node, exp.Paren):
+            node = node.this
+        single = not sel.args.get("joins") and not sel.args.get("laterals")
+        for c in node.find_all(exp.Column):
+            if single and not isinstance(c.this, exp.Star):
+                for part in ("table", "db", "catalog"):
+                    c.set(part, None)
+        return node.sql(dialect=self.dialect, normalize=True).lower()
+
+    def _fixed_by(self, node: exp.Expression, keys: set[str], sel: exp.Expression) -> bool:
+        """İfadenin değeri anahtarlarla belirleniyor mu?"""
+        if self._norm(node, sel) in keys:
+            return True
+        if isinstance(node, (exp.Column, exp.Query, exp.Subquery)):
+            return False
+        if isinstance(node, exp.Window):                # pencere fonksiyonunun kendisi değil, girdileri belirli olmalı
+            func = node.this.this if isinstance(node.this, exp.Filter) else node.this
+            parts = [*func.iter_expressions(), *(c for c in node.iter_expressions() if c is not node.this)]
+            parts += [node.this.expression] if isinstance(node.this, exp.Filter) else []
+            return all(self._fixed_by(c, keys, sel) for c in parts)
+        return not isinstance(node, exp.AggFunc) and all(self._fixed_by(c, keys, sel) for c in node.iter_expressions())
 
     def _pii_context_ok(self, col: exp.Column, root: exp.Expression, pii: set[str]) -> bool:
         p = col.parent

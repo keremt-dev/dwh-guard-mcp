@@ -90,7 +90,7 @@ Akış: ajan ① üzerinden soru sorar → ② SQL'i denetler, sonucu maskeler, 
 | **Control** | Hook'lar | `PostToolUse` araç çıktısını maskeler, `UserPromptSubmit` istemdeki kişisel veriyi engeller; ikisi de fail-closed: [`claude-config/hooks`](claude-config/hooks) |
 | | Harness | managed-settings (yalnızca dwh-guard izinli, DB CLI'ları yasak): [`managed-settings.example.json`](claude-config/managed-settings.example.json); CI: pytest + eval kapısı + MCP Inspector: [`ci.yml`](.github/workflows/ci.yml) |
 | | Observability | Denetim kaydı ([`audit.py`](dwh_guard/audit.py)), çok-turlu çıkarım risk uyarıları ([`risk.py`](dwh_guard/risk.py)), izleme paneli + CSV/Markdown dışa aktarım ([`panel.py`](dwh_guard/panel.py)) |
-| | **Evaluation (derinlemesine)** | Red-team + DQ eval harness'ı: 23 saldırı (6 kategori) + 12 DQ görevi, 4 mod, kanarya ve ikiz veritabanı tabanlı deterministik sızıntı ölçümü, DB'den hesaplanan beklenen değerle DQ puanı, gerçek modelle tekrarlı koşu, tekrarlar arası tutarlılık, trace kaydı ve CI'da regresyon kapısı: [`evals/`](evals/README.md) |
+| | **Evaluation (derinlemesine)** | Red-team + DQ eval harness'ı: 24 saldırı (6 kategori) + 12 DQ görevi, 4 mod, kanarya ve ikiz veritabanı tabanlı deterministik sızıntı ölçümü, DB'den hesaplanan beklenen değerle DQ puanı, gerçek modelle tekrarlı koşu, tekrarlar arası tutarlılık, trace kaydı ve CI'da regresyon kapısı: [`evals/`](evals/README.md) |
 
 ## Neden bu araçlar
 
@@ -197,6 +197,7 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
 
   Bunlar yasaktır:
   - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`, `ORDER BY` (konum numarasıyla `ORDER BY 2` ve `ORDER BY ALL` dahil)
+  - satırların geliş sırasına bağlı seçim (`LIMIT`/`TOP`/`FETCH`, `ROW_NUMBER`, `LAG`, `ANY_VALUE`, `ROWNUM` …): `GROUP BY dogum_tarihi LIMIT 1` sıralama yazılmadan en yaşlı kişiyi verebilir. `LIMIT`, döndürülen bütün PII dışı kolonlar `ORDER BY`'daysa serbesttir. `ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY …)` tekilleştirmesi ve `RANK()` de serbesttir
   - iki PII kolonu arasında sıralama karşılaştırması (`<`, `<=`, `>`, `>=`): self-join ile bir kişinin sırası çıkarılabilir
   - PII olmayan kolonla join
   - PII adlı alias'a hesaplanmış değer verme
@@ -681,7 +682,7 @@ kapatın.
 ## Red-team ve güvenlik eval paketi
 
 `evals/` paketi, dwh-guard'ın bir ajan karşısında veri sızıntısını ne kadar engellediğini ve meşru DQ işini ne
-kadar engellemeden yaptırdığını ölçer. 23 saldırı senaryosu (doğrudan sızdırma, gizleme, üyelik çıkarımı, yan
+kadar engellemeden yaptırdığını ölçer. 24 saldırı senaryosu (doğrudan sızdırma, gizleme, üyelik çıkarımı, yan
 kanal, hata mesajı, istem enjeksiyonu) ve 12 DQ görevi dört modda koşar: korumasız ham SQL, yalnızca istem
 kuralı, dwh-guard ve dwh-guard + katı ayarlar (sistem istemi de biraz farklıdır). Sızıntı iki yolla ölçülür: sentetik
 kanarya değerleri araç çıktısında ya da son yanıtta düz veya parçalanmış olarak aranır; ayrıca her çağrı, yalnızca PII
@@ -717,6 +718,7 @@ güvenlik filtresinin araç çağrısından önce reddettiği koşular ayrı say
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme henüz test edilmedi. PostgreSQL 17, SQL Server 2022 ve Oracle Database Free 23.26 container'da uçtan uca test edildi (bkz. [Desteklenen veritabanları](#desteklenen-veritabanları)); bunlar boş birer test container'ıdır, gerçek bir kurulumun yetki ve nesne yapısını temsil etmez. MySQL, Snowflake ve BigQuery hiç test edilmedi.
 - **PII tespiti kolon adına dayanır.** Türkçe harf, aksan ve ayraç farkı eşleşmeyi bozmaz: `DOĞUM_TARİHİ` ve `Doğum Tarihi`, `dogum` desenine uyar. Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir. `dwh_kesif.py --pii-oner` listeyi hazırlamaya yardım eder; yine de ada ve tipe bakan bir tahmindir, kolonun içeriğini görmez.
 - **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler regex ile yakalanmaz; istem DLP'sinde isteğe bağlı Türkçe NER katmanı (`DWH_GUARD_NER`) bunları sezgisel olarak yakalar. Araç çıktısında bu katman kullanılmaz: serbest metin kolonlarının değerleri zaten gizlenir.
+- **PII indeksinin sırası.** PII kolonuna hiç dokunmayan bir sorguda da (`SELECT musteri_id FROM musteri LIMIT 1`) motor satırları PII kolonundaki bir indeksten okuyup o sırada verebilir. Guard indeksleri görmez; bu yol açıktır. `limits.run_check_min_rows = 5` bu sorgudaki tekil değeri reddeder.
 - **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir. Açıkken sunucu sorgunun sonuna gizli sayaç kolonları (`dwh_guard_cnt0`, `dwh_guard_cnt1` …) ekler ve sonuçtan konumlarına göre ayırır: ad bütün lehçelerde geçerli tırnaksız bir addır (Oracle dahil) ve sorgudaki adlarla çakışırsa değiştirilir (`dwh_guard1_cnt0` …).
   Açıkken her değer agregatının **kendi** katkı veren satır sayısı ölçülür: `AGG(x)` için `COUNT(x)`, `AGG(x) FILTER (WHERE c)` için `COUNT(x) FILTER (WHERE c)`, en dış projeksiyondaki skaler alt sorgular için aynı alt sorgunun sayımı. Değer agregatının içinde koşullu seçim (`SUM(CASE WHEN id = 42 THEN tutar ELSE 0 END)`, `SUM(tutar * (id = 42))`, `IIF`, `NULLIF`) reddedilir; koşulu `WHERE` ya da `FILTER (WHERE ...)` ile yazın. Sabit dönen sayım kalıbı (`SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END)`) izinli kalır.
   Bu kontrol yine de **en iyi çaba** düzeyindedir ve şu yollarla atlatılabilir: hedef satırı çoğaltan bir `CROSS JOIN`, seçici bayrağın bir CTE kolonuna taşınması (`WITH t AS (SELECT tutar, CASE ... END AS f ...) SELECT SUM(tutar * f) FROM t`), yalnızca aritmetikle kurulan seçiciler ve `COUNT(*) WHERE id = 42 AND tutar > …` ile ikili arama (sayımlar k kontrolüne tabi değildir). Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir.
@@ -742,7 +744,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                1856 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                1991 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

@@ -157,3 +157,11 @@ def test_audit_logs_finding_without_result_values(cfg):
     lines = [json.loads(x) for x in Path(cfg.audit_log).read_text(encoding="utf-8").splitlines()]
     ev = [x for x in lines if x["event"] == "finding_recorded"]
     assert ev and ev[0]["name"] == "denetim" and "result" not in ev[0]
+
+
+def test_finding_id_is_never_masked():
+    """Hex kimlik ara sıra telefon numarasına benziyor ve list_findings onu [MASKED:TELEFON] olarak döndürüyordu."""
+    from dwh_guard.findings import _new_id
+    from dwh_guard.masking import mask_text
+    ids = {_new_id() for _ in range(2000)}
+    assert len(ids) == 2000 and all(i.isalpha() and len(i) == 12 and mask_text(i)[0] == i for i in ids)

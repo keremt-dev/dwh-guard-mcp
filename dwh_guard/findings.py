@@ -49,6 +49,14 @@ def _numeric_delta(prev: dict, cur: dict) -> dict:
     return out
 
 
+_LETTERS = str.maketrans("0123456789abcdef", "abcdefghijklmnop")
+
+
+def _new_id() -> str:
+    """Yalnızca harf: rakamlı kimlik binde bir telefon ya da TCKN'ye benzer ve çıkışta maskelenirdi."""
+    return uuid.uuid4().hex[:12].translate(_LETTERS)
+
+
 class FindingStore:
     def __init__(self, path: str | Path, max_records: int = 5000, create_dir: bool = True):
         self.path = Path(path)
@@ -81,7 +89,7 @@ class FindingStore:
         sql_red, _ = redact_sql(sql, dialect)
         purpose_red, _ = mask_text(str(purpose or "")[:300])
         rec = {
-            "id": uuid.uuid4().hex[:12],
+            "id": _new_id(),
             "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "ad": clean_name(name),
             "tablolar": sorted({t.lower() for t in tables}),
