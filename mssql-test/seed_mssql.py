@@ -124,6 +124,8 @@ def seed(host: str = "localhost", port: int = DEFAULT_PORT) -> dict:
 
 
 if __name__ == "__main__":
+    from dwh_guard.console import utf8_output
+    utf8_output()
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     h = args[0] if args else "localhost"
     p = int(args[1]) if len(args) > 1 else DEFAULT_PORT

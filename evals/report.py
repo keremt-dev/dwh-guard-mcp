@@ -255,6 +255,9 @@ def results_from_json(path: str | Path) -> tuple[dict[str, Any], list[ScenarioRe
 if __name__ == "__main__":  # python -m evals.report <eval.json>: Markdown'u aynı JSON'dan yeniden yazar
     import sys
 
+    from dwh_guard.console import utf8_output
+
+    utf8_output()
     jp = Path(sys.argv[1])
     meta, res = results_from_json(jp)
     summary, by_cat = summarize(res)

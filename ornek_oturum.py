@@ -7,6 +7,7 @@ import anyio
 from mcp import Client
 
 from dwh_guard.config import Config
+from dwh_guard.console import utf8_output
 from dwh_guard.server import build_server
 
 ADIMLAR = [
@@ -40,4 +41,5 @@ async def main(cfg_path: str):
 
 
 if __name__ == "__main__":
+    utf8_output()
     anyio.run(main, sys.argv[1] if len(sys.argv) > 1 else "config.demo.yaml")

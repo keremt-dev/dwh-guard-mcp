@@ -27,6 +27,7 @@ from sqlalchemy import types as sqltypes
 
 from .audit import CLIENT, CLIENT_SCHEMAS, AuditLog, Timer
 from .config import Config
+from .console import utf8_output
 from .db import Database, sanitize_error, to_jsonable, type_family
 from .findings import FindingStore, clean_name
 from .guard import GuardViolation, SqlGuard, to_sql
@@ -757,6 +758,7 @@ def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, i
 
 
 def main(argv: list[str] | None = None) -> None:
+    utf8_output()
     ap = argparse.ArgumentParser(prog="dwh-guard")
     ap.add_argument("--config", required=True)
     ap.add_argument("--transport", choices=["stdio", "http"], default="stdio")

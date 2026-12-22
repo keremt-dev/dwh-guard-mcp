@@ -151,10 +151,8 @@ def to_markdown(rep: dict) -> str:
 
 
 if __name__ == "__main__":
-    import sys
-    for _s in (sys.stdout,):
-        if hasattr(_s, "reconfigure"):
-            _s.reconfigure(encoding="utf-8", errors="replace")
+    from dwh_guard.console import utf8_output
+    utf8_output()
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
     rep = run()

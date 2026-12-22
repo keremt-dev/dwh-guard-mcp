@@ -21,6 +21,7 @@ import anyio
 from mcp import Client
 
 from dwh_guard.config import Config
+from dwh_guard.console import utf8_output
 from dwh_guard.pii_suggest import ColumnMeta, LLMScorer, suggest, to_yaml
 from dwh_guard.server import build_server
 
@@ -136,9 +137,7 @@ async def main(a) -> int:
 
 
 if __name__ == "__main__":
-    for _s in (sys.stdout, sys.stderr):   # Windows konsolunda (cp1252) Türkçe çıktı
-        if hasattr(_s, "reconfigure"):
-            _s.reconfigure(encoding="utf-8", errors="replace")
+    utf8_output()
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--tablo")

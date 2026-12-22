@@ -36,6 +36,7 @@ from typing import Any
 
 from .audit import AuditLog
 from .config import _DIALECTS, _expand, _list, log_base, read_config
+from .console import utf8_output
 from .masking import mask_text
 from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
 from .server import BearerAuth
@@ -863,6 +864,7 @@ def _is_loopback(host: str) -> bool:
 
 
 def main(argv: list[str] | None = None) -> None:
+    utf8_output()
     ap = argparse.ArgumentParser(prog="dwh-guard-panel", description="dwh-guard denetim kaydı izleme paneli")
     ap.add_argument("--config", required=True)
     ap.add_argument("--host", default="127.0.0.1")
