@@ -52,7 +52,7 @@ jobs:
           grep -q REDDEDILDI reject.json
           $I --header "$H" --method tools/call --tool-name find_dq_pattern \
             --tool-arg "query=yetim sipariş" top_k=1 | tee rag.json
-          grep -q '\\"no\\": 6' rag.json
+          jq -e '.content[0].text | fromjson | .kaliplar[0].no == 6' rag.json
           if $I --header "Authorization: Bearer yanlis" --method tools/list; then exit 1; fi
       - if: failure()
         run: cat demo.log
