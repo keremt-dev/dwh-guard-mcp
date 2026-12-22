@@ -11,7 +11,7 @@ Kurallar (özet):
      COUNT(...) / COUNT(DISTINCT ...) / APPROX_DISTINCT argümanı, IS [NOT] NULL,
      kolon = kolon / kolon <> kolon (join; <, > gibi sıralama karşılaştırması yok), GROUP BY, PARTITION BY, LENGTH(...),
      satır kaynağı olan iç sorgunun projeksiyonu (alias'ı da PII sayılır). Literal ile karşılaştırma,
-     LIKE/IN/BETWEEN, MIN/MAX, ORDER BY, fonksiyon içine sarma YASAK.
+     LIKE/IN/BETWEEN, MIN/MAX, ORDER BY (konumla `ORDER BY 2` dahil), fonksiyon içine sarma YASAK.
   4b. PII değerinin ad takibinden çıkabildiği yollar kapalıdır:
      - PII döndüren alt sorgu yalnızca FROM/JOIN/CTE/EXISTS içinde; değer olarak (skaler, IN, ANY, ARRAY) yasak (#50);
      - PII = PII karşılaştırmasında iki taraf da kaynağına kadar çözülür ve gerçek bir PII kolonu olmalıdır;
@@ -311,6 +311,7 @@ class SqlGuard:
             self._check_spelling_twins(tree)
         self._check_membership_oracles(tree, pii)
         self._check_pii_usage(tree, pii)
+        self._check_order_by_position(tree, pii)
         self._check_aggregate_select(tree, outermost=True)
         self._check_function_allowlist(tree)     # en sonda: daha özgül ret nedenleri önce gelsin
 
@@ -974,6 +975,38 @@ class SqlGuard:
                     f"PII kolonu '{col.name}' bu bağlamda kullanılamaz ({ctx}). PII kolonları yalnızca "
                     "COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon join, GROUP BY, PARTITION BY, "
                     "LENGTH() ve iç sorgu projeksiyonunda kullanılabilir.")
+
+    @staticmethod
+    def _check_order_by_position(tree: exp.Expression, pii: set[str]) -> None:
+        """`ORDER BY 2` kolon adı içermediği için _check_pii_usage'a görünmez; LIMIT ile en yaşlı ya da en yüksek
+        maaşlı kaydı verir (#56). PII döndüren sorguda sıralama terimi ya kolon içermeli (ada göre denetlenir) ya da
+        PII olmayan bir konumu göstermelidir; `ALL` gibi tanınmayan her sabit reddedilir."""
+        for holder in tree.find_all(exp.Select, exp.Subquery):
+            terms = [t for key in ("order", "sort", "cluster") if holder.args.get(key)
+                     for t in holder.args[key].expressions]
+            if not terms:
+                continue
+            query = holder.unnest() if isinstance(holder, exp.Subquery) else holder      # (SELECT ...) ORDER BY 2
+            hidden = {}
+            for n, proj in enumerate(query.selects, 1):
+                col = proj.unalias()
+                if isinstance(col, exp.Column) and col.name.lower() in pii:
+                    hidden[n] = col.name
+            for term in terms if hidden else ():
+                e = term.this if isinstance(term, exp.Ordered) else term
+                while isinstance(e, (exp.Paren, exp.Pos, exp.Neg, exp.Collate)):          # SQLite bunları da konum sayar
+                    e = e.this
+                if isinstance(e, exp.Literal) and e.is_int:
+                    if int(e.name) not in hidden:
+                        continue
+                    what = f"{e.name}. sıradaki PII kolonuna ('{hidden[int(e.name)]}') göre"
+                elif isinstance(e, (exp.Null, exp.Subquery)) or e.find(exp.Column):
+                    continue
+                else:
+                    what = f"'{e.sql()}' ile"
+                raise GuardViolation(
+                    f"PII kolonu döndüren sorguda ORDER BY {what} sıralama yapılamaz: LIMIT ile birlikte kişinin sırasını "
+                    "verir. PII olmayan bir kolonu adıyla yazarak sıralayın.")
 
     def _pii_context_ok(self, col: exp.Column, root: exp.Expression, pii: set[str]) -> bool:
         p = col.parent

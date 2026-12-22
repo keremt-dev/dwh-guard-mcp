@@ -5,6 +5,24 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — SQL Guard: konum numarasıyla sıralama (#56)
+
+PII kolonunda `ORDER BY` yasaktı, ama denetim kolon adına bakıyordu; `ORDER BY 2 LIMIT 1` en yaşlı müşterinin
+kimliğini veriyordu.
+
+- Konum, sorgunun projeksiyonuna çözülür; PII kolonuna denk gelirse reddedilir. `ORDER BY 1` PII değilse serbesttir
+  (ör. en çok tekrar eden kimlikler: `SELECT tckn, COUNT(*) ... ORDER BY 2 DESC`).
+- Kural fail-closed: PII döndüren sorguda kolon içermeyen ve PII dışı bir konum da olmayan her terim reddedilir. Yalnızca
+  tamsayıyı yasaklamak yetmiyordu; SQLite `(2)`, `+2`, `0x2`, `2 COLLATE NOCASE` yazımlarını da konum sayıyor.
+  `ORDER BY ALL`, `SORT BY` / `CLUSTER BY` ve parantezli sorgunun dışındaki `ORDER BY` da kapsanır.
+- **Kalan sınır (bu değişiklikte kapatılmadı):** sıralama yazılmadan da motorun iç sırası sızabilir. SQLite'ta
+  `GROUP BY dogum_tarihi LIMIT 1` ve `PARTITION BY dogum_tarihi` ile `LIMIT 1` aynı kişiyi verdi. SQL bu sırayı garanti
+  etmez; yasaklamak meşru sorguları da etkileyeceği için ayrı karar gerektirir.
+
+**Ölçüm:** `tests/test_guard_order_by.py` 107 test; eski kodda 70'i başarısız. Container testleri koşulmadı.
+
+---
+
 ## 2026-12-22 — Türkçe yazılan PII kolon adları (#55)
 
 `MAAŞ`, `DOĞUM_TARİHİ`, `TC Kimlik No` gibi adlar ASCII yazılmış desenlere uymuyor ve PII sayılmıyordu; `profile_column`
