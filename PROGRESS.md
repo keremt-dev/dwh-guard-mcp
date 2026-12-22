@@ -5,6 +5,24 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Türkçe yazılan PII kolon adları (#55)
+
+`MAAŞ`, `DOĞUM_TARİHİ`, `TC Kimlik No` gibi adlar ASCII yazılmış desenlere uymuyor ve PII sayılmıyordu; `profile_column`
+ve `run_check` bu kolonların değerini döndürebiliyordu.
+
+- `is_pii_name` adı üç biçimde dener: ham, sadeleştirilmiş (Türkçe harf, aksan, görünmez karakter), ayraçları `_`
+  yapılmış. Desenler ve `pii.columns` de aynı biçimde sadeleştirilir; `(?i)ücret` deseni `UCRET` kolonunu da bulur.
+- **Issue'da olmayan ikinci yol:** PII izi takma adları yalnızca küçük harfe çevirerek eşliyordu.
+  `SELECT tckn AS [İx]` ve dışarıda `[ix]`, Türkçe ya da aksan duyarsız harmanlamada aynı kolondur, guard için
+  değildi. DB'nin harmanlaması bilinemediğinden, PII içeren sorguda böyle iki yazım birlikte reddedilir.
+- **Issue'daki hata:** yalın `ÜCRET` 17 ad arasında sayılmıştı, oysa örnek config `ucret`i bilerek kapsamıyor (bilet
+  ücreti olabilir). Desen genişletilmedi; Türkçe yazım artık ASCII karşılığıyla aynı sonucu veriyor.
+
+**Ölçüm:** `tests/test_pii_names_tr.py` 119 test; eski kodda 83'ü başarısız. Mock eval: beklenmeyen sızıntı yok. Gerçek
+SQL Server harmanlamasıyla denenmedi.
+
+---
+
 ## 2026-12-22 — Denetim kaydı döndürme kayıt kaybetmez (#54)
 
 Windows'ta kayıt dosyası başka bir süreçte açıkken döndürme, önce yedekleri kaydırıp sonra asıl dosyada

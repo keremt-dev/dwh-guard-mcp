@@ -30,6 +30,7 @@ database:
 pii:
   # Kolon ADINA göre (regex, büyük/küçük harf duyarsız için (?i)). Temkinli olun:
   # yanlış pozitif ajanı yalnızca yavaşlatır, yanlış negatif veri sızdırabilir.
+  # Türkçe harf ve ayraç farkı önemsizdir: "dogum_tarihi" deseni "Doğum Tarihi" kolonunu da bulur.
   column_patterns:
     # Kimlik numaraları ve doğrudan tanımlayıcılar
     - "(?i)tc_?kimlik|tckn|tc_no|kimlik_no"
