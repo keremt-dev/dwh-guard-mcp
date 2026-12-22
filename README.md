@@ -690,8 +690,8 @@ ssh -L 8767:127.0.0.1:8767 kullanici@dwh-guard-sunucusu
   eşikleri ve ortak `pii` kuralları burada yoktur; kolon adına göre işaretlenen kolonun koruması kaldırılamaz. config.yaml'daki
   bağlantı ve erişimler listede görünür ama yalnızca dosyadan değişir; aynı adda config.yaml geçerlidir.
 - **Parola hiçbir ekrana yazılmaz.** Ekran kayıt adını ve sunucuda çalıştırılacak komutu gösterir:
-  `python -m keyring set dwh-guard-crm ai_readonly`. Yalnızca `dwh-guard-` ile başlayan kasa kayıtları ve `DWH_DB_PASSWORD` ile
-  başlayan ortam değişkenleri kullanılabilir. Bir kayıt, bağlantının ilk kaydedildiği sunucuya bağlanır; başka bir sunucu adresiyle
+  `python -m keyring set dwh-guard-crm ai_readonly`. Yalnızca `dwh-guard-` ile başlayan kasa kayıtları ve `DWH_DB_PASSWORD_` ile
+  başlayan, config.yaml'da geçmeyen ortam değişkenleri kullanılabilir. Bir kayıt, bağlantının ilk kaydedildiği sunucuya bağlanır; başka bir sunucu adresiyle
   kullanılamaz, bağlantı silinse de bu eşleme kalır. Sunucunun adresi değiştiyse yeni kayıt açın.
 - **Yetki denetimi** yalnızca katalog okur, veritabanına deneme amaçlı bir şey yazmaz. Yazma yetkisi (doğrudan, rolden ya da
   PUBLIC'ten) bulunursa bağlantı **kaydedilmez**. Okunabilen kişisel veri kolonu, fazladan şema, şifresiz bağlantı ve
@@ -700,7 +700,7 @@ ssh -L 8767:127.0.0.1:8767 kullanici@dwh-guard-sunucusu
   | Motor | Yazma yetkisi | Kişisel veri kolonunu okuma |
   |---|---|---|
   | PostgreSQL | kesin; sahibinin yetkisiyle çalışan fonksiyon çağrılabiliyorsa "belirlenemedi" | kolon düzeyinde kesin |
-  | SQL Server | kesin; çalıştırılabilir yordam ya da tanınmayan yetki varsa "belirlenemedi" | kolon düzeyinde kesin |
+  | SQL Server | kesin; çalıştırılabilir yordam, tanınmayan yetki ya da aynı sunucuda başka bir veritabanına erişim varsa "belirlenemedi" | kolon düzeyinde kesin |
   | Oracle | kesin; çalıştırılabilir paket ya da etkin olmayan rol varsa "belirlenemedi" | tablo düzeyinde (Oracle'da kolon SELECT yetkisi yoktur) |
   | Trino | "belirlenemedi": erişim kuralları katalogda görünmez, Trino yöneticisiyle doğrulayın | "belirlenemedi" |
 
@@ -886,7 +886,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2332 test (+21 Trino, +127 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2367 test (+21 Trino, +127 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, yönetim, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

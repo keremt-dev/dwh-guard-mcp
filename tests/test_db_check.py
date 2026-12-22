@@ -16,7 +16,7 @@ from dwh_guard.config import Config
 from dwh_guard.db import CLIENT_TIMEOUT, Database
 
 DIALECT = {"postgresql": "postgres", "mssql": "tsql", "oracle": "oracle", "trino": "trino"}
-URL = {"postgresql": "postgresql://ai_readonly@db.ornek.local/dwh", "mssql": "mssql://ai_readonly@db.ornek.local/dwh",
+URL = {"postgresql": "postgresql://ai_readonly@db.ornek.local/dwh", "mssql": "mssql://ai_readonly@db.ornek.local/dwh?driver=ODBC+Driver+18+for+SQL+Server",
        "oracle": "oracle://ai_readonly@db.ornek.local/?service_name=dwh", "trino": "trino://ai_readonly@db.ornek.local/dwh"}
 CLEAN = {
     "postgresql": {"tls": [(True, "TLSv1.3")], "readable_schemas": [("dwh",)]},
@@ -101,6 +101,61 @@ def test_any_write_access_blocks(engine, answers):
 def test_uncertain_write_access_is_never_ok(engine, answers):
     items, state = run(engine, **answers)
     assert items["yazma"]["durum"] == dc.UNKNOWN and state == dc.WARN, items["yazma"]
+
+
+@pytest.mark.parametrize("engine, answers", [
+    ("mssql", {"database": [("CONNECT",), ("INSERT",)]}), ("oracle", {"system": [("DROP ANY TABLE",)]}), ("postgresql", {"roles": [("SUPERUSER",)]})])
+def test_later_catalog_error_does_not_hide_proven_write_access(engine, answers):
+    broken = {k: RuntimeError("zaman aşımı") for k in ("tables", "create", "sequences", "definer", "databases", "disabled_roles")}
+    items, state = run(engine, **broken, **answers)
+    assert items["yazma"]["durum"] == state == dc.BLOCK
+
+
+def test_other_databases_on_same_server_are_uncertain():
+    items, state = run("mssql", databases=[("arsiv",)])
+    assert items["yazma"]["durum"] == dc.UNKNOWN and "arsiv" in items["yazma"]["ayrinti"] and state == dc.WARN
+
+
+@pytest.mark.parametrize("engine", ["postgresql", "mssql", "oracle", "trino"])
+@pytest.mark.parametrize("seen, wanted", [([], ["dwh"]), ([], []), (["dwh"], ["dwh", "finans"])])
+def test_invisible_columns_are_not_no_personal_data(engine, seen, wanted):
+    """Yetkisiz kullanıcı ya da eşleşmeyen şema adı (ör. Türkçe harf sırası) "kişisel veri yok" diye gösterilmez."""
+    items = dc.check(Fake(engine), config(engine, allowed_schemas=wanted), cols() if seen else [])
+    assert items[4]["durum"] == dc.UNKNOWN and dc.overall(items) != dc.OK
+
+
+def test_schema_names_are_compared_without_locale():
+    assert "COLLATE" in dc._MS["columns"] and 'COLLATE "C"' in dc._PG["columns"]
+
+
+def test_user_schema_named_like_a_role_is_checked():
+    for key in ("tables", "create", "definer", "readable_schemas"):
+        assert "LIKE" not in dc._MS[key] and "'guest'" not in dc._MS[key] and "'db_datareader'" in dc._MS[key], key
+
+
+def test_oracle_any_table_and_schema_privileges():
+    assert "SELECT ANY TABLE" in dc._ORA["readable_schemas"]
+
+    def oracle23(**answers):
+        fake = Fake("oracle", columns=[("MUSTERI", "TCKN", "VARCHAR2", 0)], **answers)
+        fake.engine.dialect.server_version_info = (23, 4)
+        found = dc.columns(fake, ["dwh"])
+        return found, dc.check(fake, config("oracle"), found)
+    found, items = oracle23()
+    assert found[0].readable is False and dc.overall(items) == dc.OK
+    assert oracle23(schema_privileges=[("INSERT ANY TABLE",)])[1][1]["durum"] == dc.BLOCK
+    for answer in ([("SELECT ANY TABLE",)], RuntimeError("yok")):
+        found, items = oracle23(schema_privileges=answer)
+        assert found[0].readable is None and items[2]["durum"] == items[4]["durum"] == dc.UNKNOWN
+
+
+@pytest.mark.parametrize("query, state", [
+    ("driver=ODBC+Driver+18+for+SQL+Server", dc.OK), ("driver=ODBC+Driver+17+for+SQL+Server", dc.UNKNOWN), ("", dc.UNKNOWN),
+    ("driver=ODBC+Driver+18+for+SQL+Server&encrypt=no", dc.WARN), ("driver=ODBC+Driver+17+for+SQL+Server&Encrypt=yes", dc.OK)])
+def test_sql_server_encryption_is_not_assumed(query, state):
+    fake = Fake("mssql")
+    fake.engine.url = make_url("mssql://a@db.ornek.local/dwh?" + query)
+    assert dc._connected(fake, config("mssql"))["durum"] == state
 
 
 def test_pii_schema_and_timeout_warnings():

@@ -46,7 +46,7 @@ ENGINES = {
 # Yönetim yalnızca dwh-guard için ayrılmış parola kayıtlarını kullanabilir: makinedeki başka bir kaydın ya da ortam değişkeninin
 # değeri, sunucu adresi olarak yazılan bir makineye gönderilemesin.
 KEYRING_NAME = re.compile(r"dwh-guard-[a-z0-9][a-z0-9_-]{0,60}")
-ENV_NAME = re.compile(r"DWH_DB_PASSWORD[A-Z0-9_]{0,60}")
+ENV_NAME = re.compile(r"DWH_DB_PASSWORD_[A-Z0-9_]{1,60}")     # eksiz ad config.yaml örneğinde kullanılır
 _HOST = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,251}[A-Za-z0-9])?")
 _NAME = re.compile(r"[\w$#.@-]{1,128}")                            # veritabanı, kullanıcı: ODBC dizgisini bölen ; { } = yok
 _FILE = re.compile(r"[A-Za-z0-9_-]{1,60}\.(?:db|sqlite)")
@@ -111,7 +111,7 @@ def clean_connection(raw: Any, sqlite_dir: str = "", *, complete: bool = True) -
         if source not in ("keyring", "env"):
             raise FieldError("password", "Parola kaynağını seçin.")
         pattern, hint = (KEYRING_NAME, "dwh-guard- ile başlamalı; küçük harf, rakam, _ ve - içerebilir") if source == "keyring" \
-            else (ENV_NAME, "DWH_DB_PASSWORD ile başlamalı; büyük harf, rakam ve _ içerebilir")
+            else (ENV_NAME, "DWH_DB_PASSWORD_ ile başlamalı; büyük harf, rakam ve _ içerebilir")
         if not isinstance(record, str) or not pattern.fullmatch(record.strip()):
             raise FieldError("password", f"Parola kaydının adı {hint}.")
         out["password"] = {"source": source, "name": record.strip()}
@@ -185,6 +185,18 @@ def clean_access(raw: Any, connections: dict[str, Config]) -> Access:
 
 
 # ---------------------------------------------------------------- dosya
+def _patient(action: Callable[[], Any], seconds: float) -> Any:
+    """Windows: dosya tam o anda değiştiriliyor ya da okunuyorsa PermissionError geçicidir; kısa süre yeniden denenir."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 class ManagedFile:
     def __init__(self, path: str | Path, sqlite_dir: str = ""):
         self.path, self.sqlite_dir = Path(path), sqlite_dir
@@ -193,7 +205,7 @@ class ManagedFile:
     def read(self) -> dict:
         """Denetlenmiş içerik; dosya yoksa boş. Bozuk ya da tanınmayan içerikte FileError."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(_patient(lambda: self.path.read_text(encoding="utf-8"), 0.5))
         except FileNotFoundError:
             return json.loads(json.dumps(_EMPTY))
         except (ValueError, RecursionError) as e:
@@ -221,19 +233,12 @@ class ManagedFile:
                 json.dump(data, f, ensure_ascii=False, indent=2)
                 f.flush()
                 os.fsync(f.fileno())
-            deadline = time.monotonic() + 2
-            while True:
-                try:
-                    os.replace(tmp, self.path)
-                    return result
-                except PermissionError:              # Windows: MCP sunucusu dosyayı tam o anda okuyor olabilir
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.02)
+            _patient(lambda: os.replace(tmp, self.path), 2)
+            return result
 
     def signature(self) -> tuple | None:
         try:
-            st = self.path.stat()
+            st = _patient(self.path.stat, 0.5)
         except FileNotFoundError:
             return None
         return st.st_mtime_ns, st.st_size, st.st_ino

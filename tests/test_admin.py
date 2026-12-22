@@ -192,7 +192,7 @@ def test_four_steps_and_live_reload(path, app, tmp_path):
     listed = {s["kolon"]: s for s in pii["supheli"]}
     assert "main.musteri.tckn" not in listed and pii["isaretli"] >= 5
     assert listed["main.kisi.pasaport_no"]["sec"] and not listed["main.kisi.aciklama_metni"]["sec"]
-    again = one(app, "/api/taslak/kisisel", {"baglanti": {**CRM, "pii_columns": ["main.kisi.aciklama_metni", "main.musteri.sehir"]}, "secildi": True}).json()
+    again = one(app, "/api/taslak/kisisel", {"baglanti": {**CRM, "pii_columns": ["main.kisi.aciklama_metni", "main.musteri.sehir"]}, "karar": ["main"]}).json()
     assert {s["kolon"] for s in again["supheli"] if s["sec"]} == {"main.kisi.aciklama_metni"} and again["ek"] == ["main.musteri.sehir"]
     check = one(app, "/api/taslak/denetim", {"baglanti": CRM}).json()
     assert check["durum"] == "dikkat" and {m["durum"] for m in check["maddeler"]} <= {"uygun", "dikkat", "belirsiz"}
@@ -273,6 +273,7 @@ def test_protection_settings_and_auto_pii_cannot_be_changed(path, app, tmp_path)
     ({"password": PAROLA}, "password"), ({"password": {"source": "duz", "name": PAROLA}}, "password"),
     ({"password": {"source": "keyring", "name": "baska-uygulama"}}, "password"),
     ({"password": {"source": "env", "name": "PATH"}}, "password"),
+    ({"password": {"source": "env", "name": "DWH_DB_PASSWORD"}}, "password"),
     ({"password": {"source": "keyring", "name": "dwh-guard-a", "value": PAROLA}}, "password"),
     ({"schemas": []}, "schemas"), ({"schemas": "main"}, "schemas"), ({"default_schema": "baska"}, "default_schema"),
     ({"timeout_s": 0}, "timeout_s"), ({"timeout_s": 10**9}, "timeout_s"), ({"timeout_s": "30'; DROP"}, "timeout_s"),
@@ -384,6 +385,96 @@ def test_password_record_is_bound_to_first_server(app, tmp_path, monkeypatch):
     one(app, "/api/baglantilar/crm/kaldir", {})
     assert save(app, evil).json()["alan"] == "password"
     assert set(opened) == {"crm-db.ornek.local"}
+
+
+def test_environment_variable_of_config_yaml_cannot_be_used(tmp_path, raw, monkeypatch):
+    """config.yaml'daki URL'nin parolası, yönetimden yazılan başka bir sunucuya gönderilemez."""
+    monkeypatch.setenv("DWH_DB_PASSWORD_DWH", PAROLA)
+    raw["connections"].append({"name": "dwh", "database": {"url": "postgresql+psycopg://a:${DWH_DB_PASSWORD_DWH}@dwh.ornek/d",
+                                                          "allowed_schemas": ["dwh"], "default_schema": "dwh"}})
+    app = build_admin_app(AdminConfig.load(write(tmp_path, raw)))
+    monkeypatch.setattr(db_check, "open_db", lambda cfg: pytest.fail("parola dışarı gönderildi"))
+    for host in ("kotu.ornek", "dwh.ornek"):
+        r = one(app, "/api/taslak/semalar", {"baglanti": {**PG, "host": host, "password": {"source": "env", "name": "DWH_DB_PASSWORD_DWH"}}})
+        assert r.status_code == 400 and r.json()["alan"] == "password"
+
+
+# ---------------------------------------------------------------- düzenleme ve eski kayıtlar
+def test_old_grant_does_not_revive_on_new_connection_with_same_name(tmp_path, raw):
+    raw["connections"].append({**raw["connections"][0], "name": "arsiv"})
+    app = build_admin_app(AdminConfig.load(write(tmp_path, raw)))
+    assert grant(app, "danisman-8", {"arsiv": ["main"]}).status_code == grant(app, "danisman-9", {"arsiv": ["main"], "satis": ["main"]}).status_code == 200
+    raw["connections"].pop()
+    app = build_admin_app(AdminConfig.load(write(tmp_path, raw)))
+    assert save(app, {**CRM, "name": "arsiv"}).status_code == 200
+    assert [(a["label"], a["connections"]) for a in stored(tmp_path)["access"]] == [("danisman-9", {"satis": ["main"]})]
+    assert "danisman-8, danisman-9" in one(app, "/api/baglantilar").json()["degisiklikler"][0]["metin"]
+
+
+def test_new_schema_gets_default_selection(app):
+    r = one(app, "/api/taslak/kisisel", {"baglanti": {**CRM, "pii_columns": ["hr.p.sicil"]}, "karar": ["baska"]}).json()
+    assert r["ek"] == [] and {s["kolon"] for s in r["supheli"] if s["sec"]} >= {"main.kisi.pasaport_no"}
+
+
+def test_revoked_column_keeps_its_mark(app, tmp_path, monkeypatch):
+    """Önerilen REVOKE uygulanınca kolon katalogda görünmeyebilir; bağlantı yine kaydedilebilmeli, işaret silinmemeli."""
+    item = {**CRM, "pii_columns": ["main.kisi.pasaport_no"]}
+    save(app, item)
+    real = db_check.columns
+    monkeypatch.setattr(db_check, "columns", lambda db, s: [c for c in real(db, s) if c.name != "pasaport_no"])
+    check = one(app, "/api/taslak/denetim", {"baglanti": item, "duzenle": True}).json()
+    assert check["maddeler"][-1]["durum"] == "belirsiz" and "pasaport_no" in check["maddeler"][-1]["ayrinti"]
+    assert save(app, item, duzenle=True).status_code == 200 and stored(tmp_path)["connections"][0]["pii_columns"] == item["pii_columns"]
+    assert save(app, {**item, "name": "crm2"}).json()["alan"] == "pii_columns"        # yeni bağlantıda yazım hatası sayılır
+
+
+def test_edit_form_is_not_masked(app, tmp_path):
+    f = ManagedFile(tmp_path / "connections.json", str(tmp_path / "ek"))
+    f.edit(lambda d: d["connections"].append({**PG, "username": "ai_readonly@ornek.com.tr"}))
+    assert one(app, "/api/baglantilar/crm").json()["username"] == "ai_readonly@ornek.com.tr"
+
+
+def test_concurrent_edit_is_refused(app, tmp_path, monkeypatch):
+    save(app)
+    edits = []
+    real_change = admin.Admin._change
+    monkeypatch.setattr(admin.Admin, "_change", lambda self, text, apply: (other_admin_saves(tmp_path), edits.append(text), real_change(self, text, apply)))
+    assert save(app, {**CRM, "timeout_s": 60}, duzenle=True).status_code == 409 and edits
+    assert stored(tmp_path)["connections"][0]["timeout_s"] == 99
+
+
+def other_admin_saves(tmp_path):
+    ManagedFile(tmp_path / "connections.json", str(tmp_path / "ek")).edit(lambda d: d["connections"][0].update(timeout_s=99))
+
+
+def test_audit_path_resolves_like_other_logs(tmp_path, raw, monkeypatch):
+    raw["audit"]["path"], raw["admin"]["audit_path"] = "logs/audit.jsonl", "logs/admin_audit.jsonl"
+    assert Path(AdminConfig.load(write(tmp_path, raw)).audit_path) == tmp_path / "logs" / "admin_audit.jsonl"
+    raw["admin"].pop("audit_path")
+    assert Path(AdminConfig.load(write(tmp_path, raw)).audit_path) == tmp_path / "logs" / "admin_audit.jsonl"
+
+
+def test_saving_does_not_revoke_anyone_meanwhile(path, app, tmp_path):
+    """Windows: dosya değiştirilirken okunursa PermissionError geçicidir; erişim kapanmamalı."""
+    import threading
+    save(app)
+    token = grant(app).json()["token"]
+    cfg = Config.load(path)
+    source = build_server(cfg, audit=AuditLog(cfg.audit_log)).managed
+    f, stop, lost = ManagedFile(tmp_path / "connections.json", str(tmp_path / "ek")), threading.Event(), []
+
+    def reader():
+        while not stop.is_set():
+            if source.access.lookup(token) is None:
+                lost.append(1)
+    threads = [threading.Thread(target=reader) for _ in range(2)]
+    [t.start() for t in threads]
+    for i in range(40):
+        f.edit(lambda d: d["records"].__setitem__(f"env:DWH_DB_PASSWORD_{i}", "a.ornek"))
+    stop.set()
+    [t.join() for t in threads]
+    log = Path(cfg.audit_log)
+    assert not lost and not (log.exists() and "managed_config_error" in log.read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------- erişim
@@ -502,8 +593,6 @@ def test_file_written_while_server_reads(tmp_path):
         while not stop.is_set():
             try:
                 f.read()
-            except PermissionError:
-                pass
             except Exception as e:  # noqa: BLE001
                 errors.append(e)
     t = threading.Thread(target=reader)

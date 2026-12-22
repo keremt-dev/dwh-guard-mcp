@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .config import Config
 from .db import Database
@@ -31,7 +31,7 @@ _PG = {
           EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'MEMBER')
                   AND has_column_privilege(r.oid, c.oid, a.attnum, 'SELECT'))
         FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r','p','v','m','f') AND lower(n.nspname) = :s
+        WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r','p','v','m','f') AND lower(CAST(n.nspname AS text) COLLATE "C") = :s
         ORDER BY c.relname, a.attnum""",
     "readable_schemas": f"""SELECT DISTINCT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, pg_roles r
         WHERE {_PG_USER} AND c.relkind IN ('r','p','v','m','f') AND pg_has_role(current_user, r.oid, 'MEMBER')
@@ -42,7 +42,7 @@ _PG = {
                ('pg_write_all_data', 'pg_write_server_files', 'pg_execute_server_program', 'pg_maintain'))""",
     "tables": f"""SELECT DISTINCT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, pg_roles r
         WHERE {_PG_USER} AND pg_has_role(current_user, r.oid, 'MEMBER') AND (c.relowner = r.oid
-          OR (c.relkind IN ('r','p','v','m','f') AND (has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')
+          OR (c.relkind IN ('r','p','v','m','f') AND (has_table_privilege(r.oid, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
                                                     OR has_any_column_privilege(r.oid, c.oid, 'INSERT, UPDATE'))))
           AND c.relkind IN ('r','p','v','m','f','S')""",
     "sequences": f"""SELECT DISTINCT n.nspname || '.' || c.relname FROM (SELECT * FROM pg_class WHERE relkind = 'S') c
@@ -58,26 +58,33 @@ _PG = {
     "tls": "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
 }
 # ---------------------------------------------------------------- SQL Server
-_MS_USER = "s.name NOT IN ('sys', 'INFORMATION_SCHEMA', 'guest') AND s.name NOT LIKE 'db[_]%'"
+# Sabit rol şemaları tek tek sayılır: db_stage gibi bir kullanıcı şeması denetim dışı kalmasın
+_MS_USER = ("s.name NOT IN ('sys', 'INFORMATION_SCHEMA', 'db_owner', 'db_accessadmin', 'db_securityadmin', 'db_ddladmin', "
+            "'db_backupoperator', 'db_datareader', 'db_datawriter', 'db_denydatareader', 'db_denydatawriter')")
 _MS_OBJ = "QUOTENAME(s.name) + '.' + QUOTENAME(o.name)"
 _MS = {
     "schemas": f"""SELECT s.name, COUNT(o.object_id) FROM sys.schemas s LEFT JOIN sys.objects o ON o.schema_id = s.schema_id
-        AND o.type IN ('U', 'V') WHERE {_MS_USER} GROUP BY s.name ORDER BY s.name""",
+        AND o.type IN ('U', 'V') WHERE {_MS_USER} AND s.name <> 'guest' GROUP BY s.name ORDER BY s.name""",
     "columns": f"""SELECT o.name, c.name, t.name, HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'SELECT', c.name, 'COLUMN')
         FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id JOIN sys.schemas s ON s.schema_id = o.schema_id
-        JOIN sys.types t ON t.user_type_id = c.user_type_id WHERE o.type IN ('U', 'V') AND LOWER(s.name) = :s
+        JOIN sys.types t ON t.user_type_id = c.user_type_id WHERE o.type IN ('U', 'V') AND LOWER(s.name COLLATE Latin1_General_100_CI_AS) = :s
         ORDER BY o.name, c.column_id""",
     "readable_schemas": f"""SELECT DISTINCT s.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
-        WHERE o.type IN ('U', 'V') AND {_MS_USER} AND HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'SELECT') = 1""",
+        WHERE o.type IN ('U', 'V') AND {_MS_USER} AND (HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'SELECT') = 1 OR EXISTS (
+          SELECT 1 FROM sys.columns c WHERE c.object_id = o.object_id
+          AND HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'SELECT', c.name, 'COLUMN') = 1))""",
+    # Üç parçalı adla aynı bağlantıdan başka veritabanına yazılabilir; oradaki yetki buradan denetlenmez
+    "databases": """SELECT name FROM sys.databases WHERE HAS_DBACCESS(name) = 1 AND name <> DB_NAME()
+        AND name NOT IN ('master', 'tempdb', 'model', 'msdb')""",
     "database": "SELECT DISTINCT permission_name FROM sys.fn_my_permissions(NULL, 'DATABASE')",
     "server": "SELECT DISTINCT permission_name FROM sys.fn_my_permissions(NULL, 'SERVER')",
     "tables": f"""SELECT s.name + '.' + o.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
         WHERE o.type IN ('U', 'V') AND {_MS_USER} AND 1 IN (
           HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'INSERT'), HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'UPDATE'),
           HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'DELETE'), HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'ALTER'))
-        UNION SELECT OBJECT_SCHEMA_NAME(p.major_id) + '.' + OBJECT_NAME(p.major_id) FROM sys.database_permissions p
-        WHERE p.class = 1 AND p.minor_id > 0 AND p.state IN ('G', 'W') AND p.permission_name = 'UPDATE'
-          AND (p.grantee_principal_id = DATABASE_PRINCIPAL_ID() OR IS_MEMBER(USER_NAME(p.grantee_principal_id)) = 1)""",
+        UNION SELECT s.name + '.' + o.name FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id
+        JOIN sys.schemas s ON s.schema_id = o.schema_id WHERE o.type IN ('U', 'V') AND {_MS_USER}
+          AND HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'UPDATE', c.name, 'COLUMN') = 1""",
     "create": f"""SELECT 'şema ' + s.name FROM sys.schemas s WHERE {_MS_USER} AND 1 IN (
           HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER'), HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT'),
           HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE'), HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE'))""",
@@ -96,8 +103,11 @@ _ORA = {
                      AND p.privilege IN ('SELECT', 'READ') AND {_ORA_MINE}) THEN 1 ELSE 0 END
         FROM all_tab_columns c WHERE LOWER(c.owner) = :s ORDER BY c.table_name, c.column_id""",
     "readable_schemas": f"""SELECT DISTINCT p.table_schema FROM all_tab_privs p WHERE p.privilege IN ('SELECT', 'READ')
-        AND {_ORA_MINE} AND p.table_schema {_ORA_USER}""",
+        AND {_ORA_MINE} AND p.table_schema {_ORA_USER}
+        UNION SELECT owner FROM all_tables WHERE owner {_ORA_USER}
+          AND EXISTS (SELECT 1 FROM session_privs WHERE privilege IN ('SELECT ANY TABLE', 'READ ANY TABLE'))""",
     "system": "SELECT privilege FROM session_privs",
+    "schema_privileges": "SELECT DISTINCT privilege FROM session_schema_privs",      # Oracle 23+
     "tables": f"""SELECT DISTINCT p.table_schema || '.' || p.table_name FROM all_tab_privs p
           WHERE p.privilege IN ('INSERT', 'UPDATE', 'DELETE', 'ALTER', 'INDEX') AND {_ORA_MINE} AND p.table_schema {_ORA_USER}
         UNION SELECT DISTINCT p.table_schema || '.' || p.table_name FROM all_col_privs p
@@ -183,7 +193,25 @@ def columns(db: Database, wanted: list[str]) -> list[Column]:
             rows = [(t, c["name"], str(c["type"]), True) for t in insp.get_table_names(schema=s) + insp.get_view_names(schema=s)
                     for c in insp.get_columns(t, schema=s)]
         out += [Column(s, *r) for r in rows]
+    if any(c.readable is False for c in out) and _reads_by_schema(db):
+        out = [replace(c, readable=c.readable or None) for c in out]
     return out
+
+
+def _schema_privileges(db: Database) -> list[str] | None:
+    """Oracle 23+: `GRANT ... ANY TABLE ON SCHEMA` yetkileri (session_privs'te görünmeyebilir). None = okunamadı."""
+    if _engine(db) != "oracle" or (getattr(db.engine.dialect, "server_version_info", None) or (0,))[0] < 23:
+        return []
+    try:
+        return _names(db, "schema_privileges")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _reads_by_schema(db: Database) -> bool:
+    """Tablo yetkisi olmasa da şema yetkisiyle okuma olabilir mi (ya da bilinemiyor mu)."""
+    found = _schema_privileges(db)
+    return found is None or any(p.startswith(("SELECT ANY", "READ ANY")) for p in found)
 
 
 def is_pii(cfg: Config) -> Callable[[Column], bool]:
@@ -210,8 +238,13 @@ def _connected(db: Database, cfg: Config) -> dict:
             tls = cfg.connect_args.get("http_scheme") == "https"
         elif _engine(db) == "oracle":
             tls = db.query("SELECT SYS_CONTEXT('USERENV', 'NETWORK_PROTOCOL') FROM dual", {}, 1)[1][0][0] == "tcps"
-        elif _engine(db) == "mssql":                  # ODBC Driver 18 varsayılan olarak şifreler ve sertifikayı denetler
-            tls = db.engine.url.query.get("Encrypt", "yes").lower() not in ("no", "false", "optional")
+        elif _engine(db) == "mssql":
+            q = {k.lower(): str(v).lower() for k, v in db.engine.url.query.items()}
+            driver = re.search(r"odbc driver (\d+)", q.get("driver", ""))
+            if "encrypt" in q:
+                tls = q["encrypt"] in ("yes", "true", "mandatory", "strict")
+            elif driver and int(driver[1]) >= 18:     # 18'den beri varsayılan şifreli; önceki sürümlerde değil
+                tls = True
     except Exception:  # noqa: BLE001 (belirlenemedi olarak gösterilir)
         tls = None
     if _engine(db) == "sqlite":
@@ -252,40 +285,54 @@ def _write_access(db: Database, cfg: Config) -> dict:
                      "Trino yöneticisiyle doğrulayın.")
     found: list[str] = []
     unknown: list[str] = []
+
+    def names(key: str) -> list[str]:
+        """Bir sorgunun hatası, başka bir sorgunun bulduğu yazma yetkisini gizlemesin."""
+        try:
+            return _names(db, key)
+        except Exception as e:  # noqa: BLE001
+            unknown.append(f"katalog okunamadı ({key}: {type(e).__name__})")
+            return []
+
+    def add(label: str, key: str) -> None:
+        if values := names(key):
+            found.append(f"{label}: {_shown(values)}")
+
     if engine == "postgresql":
-        roles, tables = _names(db, "roles"), _names(db, "tables")
-        sequences, create = _names(db, "sequences"), _names(db, "create")
-        found += [f"rol: {_shown(roles)}"] if roles else []
-        found += [f"yazma yetkisi: {_shown(tables)}"] if tables else []
-        found += [f"sıra (sequence) değiştirme: {_shown(sequences)}"] if sequences else []
-        found += [f"nesne oluşturma: {_shown(create)}"] if create else []
+        add("rol", "roles")
+        add("yazma yetkisi", "tables")
+        add("sıra (sequence) değiştirme", "sequences")
+        add("nesne oluşturma", "create")
     elif engine == "mssql":
         for scope, key in (("veritabanı", "database"), ("sunucu", "server")):
-            permissions = _names(db, key)
+            permissions = names(key)
             writes, others = _permissions(permissions)
             if "EXECUTE" in permissions:
                 unknown.append("bütün yordamları çalıştırma (EXECUTE)")
             if not permissions:
                 unknown.append(f"{scope} yetkileri okunamadı")
             found += [f"{scope} yetkisi: {_shown(writes)}"] if writes else []
-            unknown += others
-        tables, create = _names(db, "tables"), _names(db, "create")
-        found += [f"yazma yetkisi: {_shown(tables)}"] if tables else []
-        found += [f"şema üzerinde yetki: {_shown(create)}"] if create else []
+            unknown += [f"tanınmayan yetki: {p}" for p in others]
+        add("yazma yetkisi", "tables")
+        add("şema üzerinde yetki", "create")
+        if others := names("databases"):
+            unknown.append(f"aynı sunucudaki başka veritabanlarına erişim: {_shown(others)}")
     else:
-        writes, unknown = _permissions(_names(db, "system"))
-        tables, disabled = _names(db, "tables"), _names(db, "disabled_roles")
+        by_schema = _schema_privileges(db)
+        if by_schema is None:
+            unknown.append("şema düzeyindeki yetkiler okunamadı")
+        writes, others = _permissions(sorted({*names("system"), *(by_schema or [])}))
         found += [f"sistem yetkisi: {_shown(writes)}"] if writes else []
-        found += [f"yazma yetkisi ya da kendi tablosu: {_shown(tables)}"] if tables else []
-        unknown += [f"etkin olmayan rol: {r}" for r in disabled]
+        unknown += [f"tanınmayan yetki: {p}" for p in others]
+        add("yazma yetkisi ya da kendi tablosu", "tables")
+        unknown += [f"etkin olmayan rol: {r}" for r in names("disabled_roles")]
     if found:
         return _item(BLOCK, "Kullanıcı yazabiliyor", f"{user}: " + "; ".join(found))
-    definer = _names(db, "definer")
+    if definer := names("definer"):
+        unknown.append(f"sahibinin yetkisiyle çalışan yordamlar: {_shown(definer)}")
     if unknown:
-        return _item(UNKNOWN, "Yazma yetkisi belirlenemedi", f"{user} için anlamı bilinmeyen yetki: {_shown(unknown)}")
-    if definer:
-        return _item(UNKNOWN, "Yazma yetkisi belirlenemedi", f"Tablolara yazma yetkisi yok; ama {user} sahibinin yetkisiyle çalışan "
-                     f"yordamları çağırabiliyor: {_shown(definer)}")
+        return _item(UNKNOWN, "Yazma yetkisi belirlenemedi", f"{user} için yazma yetkisi bulunmadı, ama şunlar kesin sonuca engel: "
+                     + "; ".join(unknown[:_SHOWN]))
     return _item(OK, "Kullanıcı yazamıyor", f"{user} için INSERT, UPDATE, DELETE ve DDL yetkisi yok")
 
 
@@ -298,6 +345,8 @@ def _schema_scope(db: Database, cfg: Config) -> dict:
                      if others else ", ".join(cfg.allowed_schemas))
     names = _names(db, "readable_schemas") if _engine(db) in _SQL else [s["ad"] for s in schemas(db)]
     others = [_plain(db, n) for n in names if n.lower() not in chosen]
+    if not others and _reads_by_schema(db):
+        return _item(UNKNOWN, "Şema yetkisi belirlenemedi", "Kullanıcının şema düzeyinde okuma yetkisi var ya da bu yetkiler okunamıyor.")
     if others:
         return _item(WARN, "Seçilmeyen şemalar da okunabiliyor", f"{_shown(others)}. dwh-guard bunları reddeder; veritabanında da "
                      "yetkiyi kaldırın.")
@@ -320,7 +369,12 @@ def _timeout(db: Database, cfg: Config) -> dict:
     return _item(UNKNOWN, "Zaman aşımı belirlenemedi", "SQLite sorgu zaman aşımı desteklemez") if engine == "sqlite" else missing
 
 
-def _pii_access(cols: list[Column], pii: Callable[[Column], bool]) -> dict:
+def _pii_access(cols: list[Column], pii: Callable[[Column], bool], wanted: list[str]) -> dict:
+    """Kolonu hiç görünmeyen şema "kişisel veri yok" demek değildir: çoğu motor yalnızca yetki verilmiş nesneleri listeler."""
+    seen = {c.schema.lower() for c in cols}
+    if empty := [s for s in wanted if s.lower() not in seen] or ([] if cols else ["izinli şemalar"]):
+        return _item(UNKNOWN, "Kişisel veri kolonları denetlenemedi", f"Hiç kolon görünmüyor: {_shown(empty)}. Şema boş olabilir ya da "
+                     "kullanıcının okuma yetkisi yoktur.")
     marked = [c for c in cols if pii(c)]
     readable = [c for c in marked if c.readable]
     if not marked:
@@ -338,12 +392,22 @@ def check(db: Database, cfg: Config, cols: list[Column]) -> list[dict]:
     """Denetim maddeleri. Bağlantı kurulamıyorsa hata yükselir; sonraki maddelerden biri okunamazsa o madde `belirsiz` olur."""
     items = [_connected(db, cfg)]
     for title, fn in (("Yazma yetkisi", lambda: _write_access(db, cfg)), ("Şema yetkisi", lambda: _schema_scope(db, cfg)),
-                      ("Zaman aşımı", lambda: _timeout(db, cfg)), ("Kişisel veri yetkisi", lambda: _pii_access(cols, is_pii(cfg)))):
+                      ("Zaman aşımı", lambda: _timeout(db, cfg)), ("Kişisel veri yetkisi", lambda: _pii_access(cols, is_pii(cfg), cfg.allowed_schemas))):
         try:
             items.append(fn())
         except Exception as e:  # noqa: BLE001 (okunamayan katalog "uygun" sayılmaz)
             items.append(_item(UNKNOWN, f"{title} belirlenemedi", f"Katalog okunamadı ({type(e).__name__})"))
     return items
+
+
+def hides_columns(db: Database) -> bool:
+    """Yetki verilmemiş kolonu ya da tabloyu listelemeyen motorlar."""
+    return _engine(db) in ("mssql", "oracle", "trino")
+
+
+def hidden_columns(names: list[str]) -> dict:
+    return _item(UNKNOWN, f"{len(names)} kişisel veri kolonu görünmüyor", f"{_shown(names)}. Okuma yetkisi kaldırılmış ya da adı değişmiş "
+                 "olabilir; koruma işareti korunur.")
 
 
 def overall(items: list[dict]) -> str:

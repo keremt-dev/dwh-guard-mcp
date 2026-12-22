@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import threading
 from collections.abc import Callable
@@ -26,7 +27,7 @@ from typing import Any
 from . import db_check
 from .access import Access, AccessTable, new_token, token_digest, token_digests
 from .audit import CLIENT, AuditLog, bound
-from .config import Config, _access, _expand, managed_path, read_config
+from .config import Config, _access, _expand, log_base, managed_path, read_config
 from .console import utf8_output
 from .db import sanitize_error
 from .managed import ENGINES, FieldError, FileError, ManagedFile, clean_access, clean_connection, location, record_key, resolve, to_config
@@ -51,6 +52,7 @@ class AdminConfig:
     cfg: Config
     access: list[Access]
     audit_path: str
+    config_env: frozenset[str] = frozenset()     # config.yaml'ın kullandığı ortam değişkenleri: yönetimden kullanılamaz
     auth_rate_limit: int = 5
     auth_rate_window_s: int = 300
 
@@ -73,8 +75,10 @@ class AdminConfig:
         others = {a.digest for a in cfg.access} | token_digests((raw.get("panel") or {}).get("tokens"))
         if any(a.digest in others for a in access):
             raise SystemExit("admin.tokens, http.tokens ya da panel.tokens ile aynı token'ı içeriyor; yönetim için ayrı token verin.")
-        audit_path = Path(cfg.audit_log).parent / str(_expand(admin.get("audit_path") or "admin_audit.jsonl"))
-        return AdminConfig(cfg, access, str(audit_path), int(admin.get("auth_rate_limit", 5)), int(admin.get("auth_rate_window_s", 300)))
+        custom = _expand(admin.get("audit_path"))            # göreli yol, audit.path ve panel.audit_path gibi çözülür
+        audit_path = log_base(Path(path).resolve().parent) / str(custom) if custom else Path(cfg.audit_log).with_name("admin_audit.jsonl")
+        used = frozenset(re.findall(r"\$\{(\w+)", json.dumps(raw, default=str)))
+        return AdminConfig(cfg, access, str(audit_path), used, int(admin.get("auth_rate_limit", 5)), int(admin.get("auth_rate_window_s", 300)))
 
 
 class _AdminAudit(AuditLog):
@@ -125,6 +129,7 @@ class Admin:
     def __init__(self, ac: AdminConfig, audit: AuditLog):
         self.cfg, self.audit = ac.cfg, audit
         self.file = ManagedFile(ac.cfg.managed_file, ac.cfg.managed_sqlite_dir)
+        self._config_env = ac.config_env
         self.sqlite = bool(ac.cfg.managed_sqlite_dir)
         self._usage = AuditReader(ac.cfg.audit_log)         # "son kullanım"; ayrıştırılmış kayıt önbellekte kalır
         self._slots = threading.Semaphore(4)                # aynı anda açılan denetim bağlantısı
@@ -230,6 +235,8 @@ class Admin:
             raise FieldError("name", "Bu adda bir bağlantı var; başka bir ad verin.")
         cfg = to_config(self.cfg, item)
         # Var olan bir parola kaydı başka bir makineye gönderilemez: yönetim oturumu ele geçse de parola dışarı çıkmasın
+        if cfg.password_env in self._config_env:
+            raise FieldError("password", "Bu ortam değişkenini config.yaml kullanıyor. Bu bağlantı için ayrı bir değişken tanımlayın.")
         if key := record_key(cfg):
             owner = {**{record_key(c): location(c) for c in all_.values()}, **data["records"]}.get(key)
             if owner is not None and str(owner).lower() != location(cfg).lower():
@@ -244,18 +251,22 @@ class Admin:
 
     def draft_pii(self, body: dict) -> dict:
         _, cfg = self._draft({**body, "baglanti": {**(body.get("baglanti") or {}), "pii_columns": []}}, complete=True)
-        chosen = {str(c).lower() for c in (body.get("baglanti") or {}).get("pii_columns") or []}
+        # Kullanıcının daha önce karar verdiği şemalarda seçimi korunur; yeni şemanın kolonlarına varsayılan uygulanır
+        decided = {str(s).lower() for s in body.get("karar") or []} if isinstance(body.get("karar"), list) else set()
+        schemas = set(cfg.allowed_schemas)
+        chosen = {c for c in (str(x).lower() for x in (body.get("baglanti") or {}).get("pii_columns") or []) if _within(c, schemas)}
         cols = self._open(cfg, lambda db, c: db_check.columns(db, c.allowed_schemas))
         marked = db_check.is_pii(cfg)
         auto = {c.qualified for c in cols if marked(c)}
         found = suggest([ColumnMeta(c.schema, c.table, c.name, c.type, regex_pii=c.qualified in auto) for c in cols])
         listed = [{"kolon": s.qualified, "neden": _REASONS.get(s.category, "Kişisel veri olabilir"), "risk": s.risk,
-                   "sec": s.qualified in chosen if body.get("secildi") is True else s.category != "serbest_metin"} for s in found]
+                   "sec": s.qualified in chosen if _within(s.qualified, decided) else s.category != "serbest_metin"} for s in found]
         extra = sorted(chosen - auto - {s["kolon"] for s in listed})
         return {"toplam": len(cols), "isaretli": len(auto), "supheli": listed, "ek": extra}
 
     def _inspect(self, body: dict) -> tuple[dict, list[dict], str]:
         item, cfg = self._draft(body, complete=True)
+        kept = set(self.connection(item["name"])["pii_columns"]) if body.get("duzenle") is True else set()
 
         def work(db, c: Config):
             names = {s["ad"].lower() for s in db_check.schemas(db)}
@@ -263,7 +274,11 @@ class Admin:
                 raise FieldError("schemas", f"Bu şemalar veritabanında görünmüyor: {', '.join(missing)}")
             items, cols = self._check(db, c)
             unknown = sorted(set(item["pii_columns"]) - {x.qualified for x in cols})
-            return items, db_check.commands(db, c, cols), unknown
+            # Yetkisi kaldırılan kolon kataloğda görünmez: işaretini silmeye zorlamak korumayı azaltırdı
+            hidden = [x for x in unknown if x in kept or db_check.hides_columns(db)]
+            if hidden:
+                items.append(db_check.hidden_columns(hidden))
+            return items, db_check.commands(db, c, cols), [x for x in unknown if x not in hidden]
         items, commands, unknown = self._open(cfg, work)
         if unknown:
             raise FieldError("pii_columns", f"Seçilen şemalarda böyle bir kolon yok: {', '.join(unknown[:5])}")
@@ -284,14 +299,22 @@ class Admin:
         if state != db_check.OK and body.get("uyariyla") is not True:
             raise Refused("Denetimde uyarı var. Kaydetmek için uyarıları onaylayın.", durum=state, maddeler=items)
         verdict, name = self._verdict(items), item["name"]
-        old = next((c for c in self.file.read()["connections"] if c["name"] == name), None)
+        before = self.file.read()
+        old = next((c for c in before["connections"] if c["name"] == name), None)
+        if (old is not None) != (body.get("duzenle") is True):
+            raise Refused("Bağlantı bu sırada değişti; sayfayı yenileyip yeniden deneyin.")
+        stale = [a["label"] for a in before["access"] if old is None and name in a["connections"]]
         text = f"{name}: " + (describe_change(old, item) if old else "bağlantı oluşturuldu")
         if state != db_check.OK:
             text += f" (uyarıyla: {verdict['neden']})"
+        if stale:
+            text += f"; aynı adlı eski bağlantının yetkileri kaldırıldı: {', '.join(stale[:10])}"
 
         def apply(d: dict) -> None:
-            if (old is None) == any(c["name"] == name for c in d["connections"]):
+            if next((c for c in d["connections"] if c["name"] == name), None) != old:
                 raise Refused("Bağlantı bu sırada değişti; sayfayı yenileyip yeniden deneyin.")
+            if old is None:                  # eski bir bağlantının yetkisi yeni veritabanına geçmesin
+                _drop_grants(d, name)
             d["connections"] = [item if c["name"] == name else c for c in d["connections"]] + ([] if old else [item])
             d["checks"][name] = verdict
             if key := record_key(cfg):
@@ -305,9 +328,7 @@ class Admin:
         def apply(d: dict) -> None:
             d["connections"] = [c for c in d["connections"] if c["name"] != name]
             d["checks"].pop(name, None)
-            for a in d["access"]:
-                a["connections"].pop(name, None)
-            d["access"] = [a for a in d["access"] if a["connections"]]
+            _drop_grants(d, name)
         self._change(f"{name}: bağlantı ve danışman yetkileri kaldırıldı", apply)
         return {"ad": name}
 
@@ -366,6 +387,16 @@ class Admin:
         return {"danisman": label}
 
 
+def _within(column: str, schemas: set[str]) -> bool:
+    return any(column.startswith(s + ".") for s in schemas)
+
+
+def _drop_grants(d: dict, name: str) -> None:
+    for a in d["access"]:
+        a["connections"].pop(name, None)
+    d["access"] = [a for a in d["access"] if a["connections"]]
+
+
 def describe_change(old: dict, new: dict) -> str:
     """Değişiklik kaydının metni; yalnızca adlar yer alır."""
     parts = []
@@ -396,17 +427,17 @@ def build_admin_app(ac: AdminConfig, port: int = 8767):
     async def page(request: Request) -> Response:
         return index
 
-    def respond(out: Any, status: int = 200) -> JSONResponse:
+    def respond(out: Any, status: int = 200, mask: bool = True) -> JSONResponse:
         # Yeni token bu yanıtta bir kez gösterilir; genel maskeleme onu gizlemesin diye ayrı eklenir
         token = out.pop("token", None) if isinstance(out, dict) else None
-        body = mask_value(out)[0]
+        body = mask_value(out)[0] if mask else out
         return JSONResponse({**body, "token": token} if token else body, status_code=status)
 
-    async def run(request: Request, work: Callable[[], Any]) -> Response:
+    async def run(request: Request, work: Callable[[], Any], mask: bool = True) -> Response:
         user: Access = request.scope["state"]["user"]
         with bound((CLIENT, user.label)):
             try:
-                return respond(await run_in_threadpool(work))
+                return respond(await run_in_threadpool(work), mask=mask)
             except FieldError as e:
                 return respond({"hata": str(e), "alan": e.field}, 400)
             except CheckFailed as e:
@@ -420,9 +451,9 @@ def build_admin_app(ac: AdminConfig, port: int = 8767):
                 audit.write("admin_error", path=request.url.path, error=type(e).__name__)
                 return respond({"hata": "İşlem yapılamadı. Bağlantı dosyası ya da değişiklik kaydı yazılamıyor olabilir."}, 500)
 
-    def get(work: Callable[..., Any]):
+    def get(work: Callable[..., Any], mask: bool = True):
         async def endpoint(request: Request) -> Response:
-            return await run(request, partial(work, **request.path_params))
+            return await run(request, partial(work, **request.path_params), mask)
         return endpoint
 
     def post(work: Callable[..., Any]):
@@ -455,7 +486,8 @@ def build_admin_app(ac: AdminConfig, port: int = 8767):
         Route("/api/me", api_me),
         Route("/api/baglantilar", get(overview), methods=["GET"]),
         Route("/api/baglantilar", post(admin.save), methods=["POST"]),
-        Route("/api/baglantilar/{name}", get(admin.connection), methods=["GET"]),
+        # Formu dolduran kayıt maskelenmez: e-posta biçimli kullanıcı adı bozulup geri kaydedilirdi
+        Route("/api/baglantilar/{name}", get(admin.connection, mask=False), methods=["GET"]),
         Route("/api/baglantilar/{name}/denetle", post(recheck), methods=["POST"]),
         Route("/api/baglantilar/{name}/kaldir", post(lambda body, name: admin.delete(name)), methods=["POST"]),
         Route("/api/taslak/semalar", post(admin.draft_schemas), methods=["POST"]),

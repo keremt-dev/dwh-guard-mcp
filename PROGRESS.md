@@ -22,6 +22,11 @@ varsayılan kapalı, yalnızca `127.0.0.1`.
 - Panel, yönetimden gelen bağlantı ve erişimleri de gösterir; SQL'deki değerleri o bağlantının lehçesiyle gizler.
 - **İşe yaramayan:** dört adımlı formda Enter tuşu ilerletmiyordu (düğmeler formun dışında); geri dönünce kolon seçimi yanlış
   bayrakla gidiyordu. İkisi de yalnızca gerçek tarayıcıda görüldü.
+- **Bağımsız inceleme (birleştirmeden önce) 19 kusur buldu, hepsi düzeltildi.** Önemlileri: config.yaml'ın kullandığı ortam değişkeni
+  yönetimden başka bir sunucuya gönderilebiliyordu; bir katalog sorgusunun hatası, başka bir sorgunun kanıtladığı yazma yetkisini
+  uyarıya düşürüyordu; hiç kolon görünmemesi "kişisel veri yok" sayılıyordu (Türkçe harf sıralamasında `LOWER('DIM')` da buna yol
+  açar); silinmiş bir bağlantının eski yetkisi aynı adlı yeni bağlantıda canlanıyordu. Ders: denetim, bulamadığı şeyi değil baktığı şeyi
+  söylemeli; bakamadığı her şey "belirlenemedi"dir.
 
 **Doğrulama:** PostgreSQL sorguları yerel PostgreSQL 17 container'ında psql ile dokuz farklı yetki durumunda (rol, kolon, sahiplik,
 sıra, DDL, SECURITY DEFINER, SUPERUSER) denendi; üretilen yetki komutları orada çalıştırılıp sonucun "uygun"a döndüğü görüldü. Trino

@@ -81,8 +81,8 @@ async function wizard() {
   const forms = [...document.querySelectorAll("[data-adim]")], [conn, schema, pii, audit] = forms;
   const titles = ["Bağlantı", "Şemalar", "Kişisel veri", "Denetim"], next = $("devam"), back = $("geri");
   const editing = new URLSearchParams(location.search).get("duzenle");
-  let step = 0, reached = 0, verdict = null;
-  let record = true, chosen = false;          // record: kayıt adı bağlantı adını izlesin; chosen: kolon seçimi yapıldı
+  let step = 0, reached = 0, verdict = null, rows = [];
+  let record = true, decided = null;          // record: kayıt adı bağlantı adını izlesin; decided: kolonlarına karar verilen şemalar
   let old = { schemas: [], default_schema: "", timeout_s: 30, pii_columns: [] };
   const f = conn.elements, kinds = Object.fromEntries(me.turler.map((t) => [t.kod, t]));
   f.type.replaceChildren(...me.turler.map((t) => new Option(t.ad, t.kod)));
@@ -100,17 +100,20 @@ async function wizard() {
     $("parola-komut").textContent = env ? f.record.value : `python -m keyring set ${f.record.value || "<kayıt adı>"} ${f.username.value.trim() || "<kullanıcı>"}`;
   }
   f.record.addEventListener("input", () => { record = false; });
-  f.source.addEventListener("change", () => { record = true; });
+  f.source.addEventListener("change", () => { record = true; sync(); });
   f.type.addEventListener("change", () => { f.port.value = kinds[f.type.value].port || ""; });
   conn.addEventListener("input", sync);
+  // Önceki adım değişince sonrakiler yeniden geçilir: yeni şemanın kolonlarına bakılmadan denetime atlanamaz
+  for (const x of [conn, schema]) x.addEventListener("input", () => { reached = step; verdict = null; buttons(); });
 
   const checked = (root) => [...root.querySelectorAll("input:checked")].map((i) => i.value);
   function data() {
     const out = { name: f.name.value.trim(), type: f.type.value, database: f.database.value.trim() };
     if (out.type !== "sqlite") Object.assign(out, { host: f.host.value.trim(), port: Number(f.port.value), username: f.username.value.trim(),
       password: { source: f.source.value, name: f.record.value.trim() } });
-    return Object.assign(out, { schemas: checked($("semalar")), default_schema: schema.elements.default_schema.value,
-      timeout_s: Number(schema.elements.timeout_s.value), pii_columns: chosen ? checked($("supheli")) : old.pii_columns });
+    const schemas = checked($("semalar")), inSchemas = (c) => schemas.some((s) => c.startsWith(s.toLowerCase() + "."));
+    return Object.assign(out, { schemas, default_schema: schema.elements.default_schema.value,
+      timeout_s: Number(schema.elements.timeout_s.value), pii_columns: (decided ? checked($("supheli")) : old.pii_columns).filter(inSchemas) });
   }
   const send = (path, extra) => api(path, { baglanti: data(), duzenle: Boolean(editing), ...extra });
 
@@ -130,19 +133,18 @@ async function wizard() {
       options();
     },
     async () => {
-      const d = await send("/api/taslak/kisisel", { secildi: chosen || Boolean(editing) });
+      const d = await send("/api/taslak/kisisel", { karar: decided || old.schemas });
       $("kisisel-ozet").textContent = `Kolon adına göre ${nf.format(d.isaretli)} kolon kişisel veri olarak işaretlendi.` +
         (d.supheli.length ? " Aşağıdakiler kurallara uymuyor ama şüpheli; siz karar verin." : " Başka şüpheli kolon bulunmadı.");
       const risk = { yuksek: "yüksek", orta: "orta", dusuk: "düşük" };
       extras([...d.supheli.map((s) => ({ ...s, neden: `${s.neden} (${risk[s.risk]})` })), ...d.ek.map((k) => ({ kolon: k, neden: "Elle eklendi", sec: true }))]);
-      chosen = true;
+      decided = checked($("semalar")).map((s) => s.toLowerCase());
     },
     async () => {
       $("maddeler").replaceChildren(el("p", { class: "muted", text: "Denetleniyor…" }));
       try { drawVerdict(await send("/api/taslak/denetim")); } catch (err) { $("maddeler").replaceChildren(); verdict = null; throw err; }
     },
   ];
-  let rows = [];
   function extras(list) {
     rows = list;
     $("supheli").replaceChildren(rows.length ? table([{ t: "Kolon" }, { t: "Neden şüpheli" }, { t: "Kişisel veri say" }], rows.map((s) => [
@@ -207,7 +209,7 @@ async function wizard() {
   async function save() {
     await busy(async () => {
       try {
-        const d = await api("/api/baglantilar", { baglanti: data(), duzenle: Boolean(editing), uyariyla: verdict !== "uygun" });
+        const d = await api("/api/baglantilar", { baglanti: data(), duzenle: Boolean(editing), uyariyla: verdict !== null && verdict !== "uygun" });
         location.assign("/?kaydedildi=" + encodeURIComponent(d.ad));
       } catch (err) {
         if (err.body && err.body.maddeler) drawVerdict(err.body);
@@ -217,7 +219,7 @@ async function wizard() {
   }
   next.addEventListener("click", () => (step < 3 ? go(step + 1) : save()));
   back.addEventListener("click", () => go(step - 1));
-  $("yeniden").addEventListener("click", () => busy(enter[3]));
+  $("yeniden").addEventListener("click", async () => { await busy(enter[3]); buttons(); });
   $("komut-goster").addEventListener("click", (e) => {
     const open = ($("komutlar").hidden = !$("komutlar").hidden) === false;
     e.target.setAttribute("aria-expanded", String(open));
