@@ -25,7 +25,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"C:/ProgramData/ClaudeCode/hooks/check_user_prompt.py\""
+            "command": "python \"C:/ProgramData/ClaudeCode/hooks/check_user_prompt.py\"",
+            "onFailure": "block"
           }
         ]
       }

@@ -5,6 +5,27 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Hook'larda maskesiz geçen hata yolu kalmadı (#63)
+
+Claude Code 0 ve 2 dışındaki çıkış kodunu engelleyici saymaz: çöken hook, çıktıyı maskesiz ve istemi taranmadan
+geçirir. Hook'lar yalnızca `ImportError` ve bozuk JSON'u yakalıyordu; yarım kopyalanmış `masking.py` ya da
+`NER_BUDGET_MS=abc` çıkış 1 veriyordu.
+
+- İki betik de tek bir dış `except BaseException` altında çalışır; modül yüklemesi de içindedir. Çıktı hook'u gizler,
+  istem hook'u çıkış 2 verir. Hata mesajına yalnızca hatanın türü yazılır, girdiden parça girmez.
+- **Issue'da olmayan yollar:** hata ayıklama günlüğü yazılamayınca çöküyordu (kısıtlı klasörlerde olası); JSON nesnesi
+  olmayan ya da çok derin girdi çöküyordu; `tool_response` ya da `prompt` alanı yoksa sessizce geçiyordu; `prompt`
+  doluyken `user_prompt` hiç taranmıyordu; `masking.py` içindeki `SystemExit(0)` temiz çıkış sayılıyordu.
+- **Beklenmeyen girdi neden engelleniyor:** alan adı yeni bir Claude Code sürümünde değişirse hook hiçbir şey görmez.
+  Sessizce geçmek yerine herkesin fark edeceği biçimde durması seçildi.
+- **Betiğin içinden kapatılamayan yol:** Python bulunamaz ya da süre aşılırsa. İstem hook'u için örnek ayara
+  `"onFailure": "block"` eklendi; `PostToolUse` için eşdeğeri yok, README'ye kurulum denemesi yazıldı.
+
+**Ölçüm:** `tests/test_hook_fail_closed.py` 38 test; eski kodda 28'i düşüyordu. `onFailure` belgeden alındı, çalışan
+bir Claude Code oturumunda denenmedi.
+
+---
+
 ## 2026-12-22 — Motora uygun SQL: Oracle MINUS ve SQL Server ortalaması (#61, #62)
 
 **Oracle (#61).** Sunucu ajanın metnini değil sqlglot'un ürettiğini çalıştırır; sqlglot Oracle için `MINUS`'u `EXCEPT`
