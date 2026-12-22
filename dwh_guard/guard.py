@@ -40,6 +40,7 @@ birlikte derinlemesine savunma sağlar.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 import sqlglot
@@ -217,6 +218,33 @@ class GuardResult:
     tree: exp.Select | None = None
 
 
+def _strip_marks(s: str) -> str:
+    """Harf işaretlerini kaldırır: ş -> s, İ -> I, ı -> i, é -> e. Görünmez karakterler de atılır."""
+    return "".join(c for c in unicodedata.normalize("NFKD", s.replace("ı", "i")) if unicodedata.category(c)[0] not in "MC")
+
+
+def fold_name(name: str) -> str:
+    """Adın yazım farklarından arınmış biçimi (Türkçe harf, aksan, büyük/küçük harf, uçtaki boşluk)."""
+    return _strip_marks(name).lower().strip()
+
+
+def _pii_name_forms(name: str) -> set[str]:
+    """PII karşılaştırmasında denenen biçimler: ham, sadeleştirilmiş ve ayraçları `_` yapılmış."""
+    folded = fold_name(name)
+    return {name.lower(), folded, re.sub(r"[^a-z0-9]+", "_", folded).strip("_")}
+
+
+def _compile_pii_pattern(pattern: str) -> list[re.Pattern]:
+    """Deseni yazıldığı gibi ve Türkçe harfleri sadeleştirilmiş olarak derler ("(?i)ücret" UCRET'i de bulsun)."""
+    res = [re.compile(pattern)]
+    if (folded := _strip_marks(pattern)) != pattern:
+        try:
+            res.append(re.compile(folded))
+        except re.error:                             # ör. [z-ş] sadeleşince geçersiz aralık olur
+            pass
+    return res
+
+
 class SqlGuard:
     def __init__(self, dialect: str, pii_patterns: list[str], pii_columns: list[str],
                  allowed_schemas: list[str], default_schema: str | None,
@@ -233,9 +261,9 @@ class SqlGuard:
         # Yerleşik izin listesine ek (kuruluma özgü fonksiyonlar; şemasız ya da nitelikli tam ad)
         self.allowed_functions = {f.lower() for f in (allowed_functions or [])}
         self.allowed_catalogs = {c.lower() for c in (allowed_catalogs or [])}
-        self.pii_res = [re.compile(p) for p in pii_patterns]
+        self.pii_res = [r for p in pii_patterns for r in _compile_pii_pattern(p)]
         # Açık listedeki kolonlar (schema.tablo.kolon) -> SQL'de yalnızca ada göre eşlenir (temkinli)
-        self.pii_names = {c.split(".")[-1].lower() for c in pii_columns}
+        self.pii_names = {f for c in pii_columns for f in _pii_name_forms(c.split(".")[-1]) if f}
         self.pii_qualified = {c.lower() for c in pii_columns}
         self.allowed_schemas = {s.lower() for s in allowed_schemas}
         self.default_schema = (default_schema or "").lower() or None
@@ -243,8 +271,9 @@ class SqlGuard:
 
     # ---------- PII sınıflandırma ----------
     def is_pii_name(self, name: str) -> bool:
-        n = name.lower()
-        return n in self.pii_names or any(r.search(n) for r in self.pii_res)
+        """Ad PII listesinde ya da desenlerinde mi? `MAAŞ`, `Doğum Tarihi` gibi yazımlar ASCII karşılığıyla aynı
+        sayılır (#55); biçimlerden birinin eşleşmesi yeter."""
+        return any(n in self.pii_names or any(r.search(n) for r in self.pii_res) for n in _pii_name_forms(name))
 
     def is_pii_column(self, schema: str | None, table: str, column: str) -> bool:
         q = f"{(schema or '').lower()}.{table.lower()}.{column.lower()}"
@@ -278,6 +307,8 @@ class SqlGuard:
         self._check_whole_row_references(tree)
         self._check_column_alias_lists(tree)
         pii = self._collect_pii_names(tree)
+        if pii:
+            self._check_spelling_twins(tree)
         self._check_membership_oracles(tree, pii)
         self._check_pii_usage(tree, pii)
         self._check_aggregate_select(tree, outermost=True)
@@ -656,6 +687,18 @@ class SqlGuard:
         return None
 
     _check_tables = check_tables
+
+    @staticmethod
+    def _check_spelling_twins(tree: exp.Expression) -> None:
+        """PII izi adla sürülür. DB'nin harmanlaması `[İx]` ile `[ix]`i aynı kolon sayabilir, guard saymaz; değer
+        ikinci yazımla izden çıkar. Hangi harmanlamanın geçerli olduğu bilinemediği için ikisi birlikte reddedilir."""
+        seen: dict[str, str] = {}
+        for i in tree.find_all(exp.Identifier):
+            other = seen.setdefault(fold_name(i.name), i.name)
+            if other.lower() != i.name.lower():
+                raise GuardViolation(
+                    f"'{other}' ve '{i.name}' adları yalnızca Türkçe harf, aksan ya da boşlukla ayrılıyor; PII içeren "
+                    "sorguda aynı ad tek yazımla kullanılmalı, farklı adlara farklı takma ad verilmeli.")
 
     def _collect_pii_names(self, tree: exp.Expression) -> set[str]:
         """PII kolon adları + PII kolonuna verilen alias'lar (sabit noktaya kadar).
