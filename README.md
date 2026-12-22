@@ -182,7 +182,7 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
   - `IS [NOT] NULL`
   - `pii_kolon = pii_kolon` ya da `pii_kolon <> pii_kolon` join'i
   - `GROUP BY`, `PARTITION BY`, `LENGTH()` (SQL Server'da `LEN()`; bayt sayan `DATALENGTH()` reddedilir, `LEN` yeterlidir)
-  - iç sorgu projeksiyonu
+  - iç sorgu projeksiyonu; yalnızca sorgu satır kaynağıysa (`FROM`/`JOIN`, CTE) ya da `EXISTS` içindeyse
 
   Bunlar yasaktır:
   - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`, `ORDER BY`
@@ -190,8 +190,12 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
   - PII olmayan kolonla join
   - PII adlı alias'a hesaplanmış değer verme
   - PII içeren sorguda `UNION`
+  - PII döndüren alt sorgunun değer olarak kullanılması: skaler alt sorgu, `IN (SELECT tckn …)`, `ANY`, `ARRAY(…)`
+  - karşılaştırmanın bir tarafının gerçek bir PII kolonuna inmediği join (iki taraf takma adlar çözülerek denetlenir); `NATURAL JOIN`
+  - tüm satır başvurusu (PostgreSQL `m::text`, `(m).kolon`, `m.to_jsonb`) ve `COUNT` dışında `*` (`JSON_OBJECT(*)`, `CONTAINS(*, …)`)
+  - tablo üzerinde kolon takma ad listesi (`FROM musteri AS m(a, b)`); hangi kolonun PII olduğu izlenemez
 
-  Bu sonuncular "bu TCKN tabloda var mı?" türü üyelik testlerini engellemek içindir.
+  Bunlar, değerin parça parça okunmasını ve "bu TCKN tabloda var mı?" türü üyelik testlerini engellemek içindir.
 - Sonuçta DB'den gelen **metin** `[METİN GİZLENDİ]` olur. Sayılar, tarihler ve SQL'de ajanın kendi yazdığı literal'ler (`'OK'`/`'HATA'`) döner.
 
 Örnek: TCKN tekrar kontrolü → `{"tekrar_eden_tckn": 10}`
@@ -680,7 +684,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                999 test (+18 Trino, +114 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                1207 test (+18 Trino, +114 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

@@ -35,6 +35,7 @@ yazmadan önce oradaki en yakın kalıbı uyarlamak, reddedilip yeniden denemekt
 | En dış SELECT `GROUP BY` / `HAVING` içeremez | Gruplamayı CTE'ye taşı, dışarıda `COUNT/SUM` ile özetle |
 | `*` kullanılamaz | Kolonları açıkça yaz (`COUNT(*)` serbest) |
 | PII kolonu bu bağlamda kullanılamaz | PII'yi yalnızca `COUNT`, `COUNT(DISTINCT)`, `IS NULL`, `LENGTH`, `GROUP BY`, `PARTITION BY`, PII = PII (ya da `<>`) join içinde kullan; PII'ler arasında `<`/`>` yok |
+| PII döndüren alt sorgu değer olarak kullanılamaz (`x IN (SELECT tckn ...)`) | Ortak ya da yetim kaydı `JOIN` / `EXISTS` ile yaz: `WHERE NOT EXISTS (SELECT 1 FROM m WHERE m.tckn = s.tckn)` |
 | Alt sorguda PII adına benzeyen alias (CTE'de `COUNT(*) AS tckn_sayisi`) | Alias'ı değiştir: `kayit_sayisi`. Alias PII desenine uyarsa hesaplanmış değer PII sanılır |
 | FROM içeriyor ama projeksiyonda toplama fonksiyonu yok | Sonucu `COUNT/SUM/...` ile özetle; yalnızca skaler alt sorgulardan oluşan kontrolde dış `FROM`'u kaldır. Oracle 19c ve öncesinde `FROM` zorunludur: `FROM dual` yaz (tek satır sayılır) |
 | Fonksiyon izin listesinde değil / oturum ya da sunucu bilgisi (`ozel_fonksiyon`, `USER`, `version()`, `@@VERSION`) | Yerleşik bir eşdeğerle yaz (`NVL`, `TRIM`, `REGEXP_LIKE`, `TRY_CONVERT` …). Oturum, kullanıcı ve sunucu bilgisi kontrol konusu değildir; kuruluma özgü fonksiyon gerekiyorsa yöneticinin `allowed_functions`'a eklemesi gerekir |

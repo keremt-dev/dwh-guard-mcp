@@ -9,9 +9,15 @@ Kurallar (özet):
   3. Projeksiyondaki skaler alt sorgular da aynı kurallarla doğrulanır.
   4. PII kolonları (ad deseni veya açık liste) yalnızca şu bağlamlarda kullanılabilir:
      COUNT(...) / COUNT(DISTINCT ...) / APPROX_DISTINCT argümanı, IS [NOT] NULL,
-     kolon = kolon / kolon <> kolon (join; <, > gibi sıralama karşılaştırması yok), GROUP BY, PARTITION BY / ORDER BY, LENGTH(...),
-     iç sorgu projeksiyonu (alias'ı da PII sayılır). Literal ile karşılaştırma,
-     LIKE/IN/BETWEEN, MIN/MAX, fonksiyon içine sarma YASAK.
+     kolon = kolon / kolon <> kolon (join; <, > gibi sıralama karşılaştırması yok), GROUP BY, PARTITION BY, LENGTH(...),
+     satır kaynağı olan iç sorgunun projeksiyonu (alias'ı da PII sayılır). Literal ile karşılaştırma,
+     LIKE/IN/BETWEEN, MIN/MAX, ORDER BY, fonksiyon içine sarma YASAK.
+  4b. PII değerinin ad takibinden çıkabildiği yollar kapalıdır:
+     - PII döndüren alt sorgu yalnızca FROM/JOIN/CTE/EXISTS içinde; değer olarak (skaler, IN, ANY, ARRAY) yasak (#50);
+     - PII = PII karşılaştırmasında iki taraf da kaynağına kadar çözülür ve gerçek bir PII kolonu olmalıdır;
+       NATURAL JOIN yasak (#51);
+     - tüm satır başvurusu (PostgreSQL m::text, (m).kolon, m.to_jsonb) ve COUNT dışında '*' yasak (#52);
+     - tablo, CTE başvurusu ve parantezli join üzerinde kolon takma ad listesi (t AS m(a, b)) yasak (#53).
   5. Yalnızca izinli şemalardaki tablolar; tehlikeli fonksiyonlar yasak.
   6. Oracle'a özgü (ad çözümlemesi guard'ın göremediği nesnelere kayabildiği için varsayılan ret):
      - paket/şema nitelikli fonksiyon çağrısı (DBMS_*, UTL_*, kullanıcı paketi) yalnızca
@@ -77,6 +83,16 @@ LITERAL_COMPARE = _cls("EQ", "NEQ", "GT", "GTE", "LT", "LTE", "NullSafeEQ", "Nul
 # PII kolonu = PII kolonu karşılaştırmasında yalnızca eşitlik/eşitsizlik: <, >, <=, >= ile self-join
 # bir kişinin sırasını (rank) ve dolayısıyla değerini daraltmaya yarar.
 PII_JOIN_COMPARE = _cls("EQ", "NEQ", "NullSafeEQ", "NullSafeNEQ")
+# Tablo takma adının tüm satırı değer olarak verMEDİĞİ lehçeler (#52). Listede olmayan lehçede niteleyicisiz
+# kolon adı kaynak adıyla aynıysa reddedilir.
+NO_WHOLE_ROW_REFERENCE = {"oracle", "tsql", "trino", "mysql", "sqlite"}
+# PostgreSQL işlevsel yazım: `m.to_jsonb`, `m` satırında böyle bir kolon yoksa to_jsonb(m) çağrısıdır (#52).
+# Satır (record) kabul eden yerleşik fonksiyonlar; json_data gibi gerçek kolon adları etkilenmesin diye tam ad.
+ROW_FUNCTION_ATTRIBUTES = frozenset("""
+to_json to_jsonb row_to_json json_build_array json_build_object jsonb_build_array jsonb_build_object
+json_agg jsonb_agg json_agg_strict jsonb_agg_strict array_agg any_value min max concat quote_literal quote_nullable
+record_out record_send hash_record hstore
+""".split())
 # Değer agregatı içinde "koşullu seçim" yapan düğümler (run_check_min_rows için)
 CONDITIONAL_NODES = _cls("Case", "If", "Nullif", "Predicate", "Connector", "Not")
 DANGEROUS_FUNC = re.compile(
@@ -259,6 +275,8 @@ class SqlGuard:
         if tree.find(exp.Values):
             raise GuardViolation("VALUES ifadesi izinli değil.")
         self._check_no_select_star(tree)
+        self._check_whole_row_references(tree)
+        self._check_column_alias_lists(tree)
         pii = self._collect_pii_names(tree)
         self._check_membership_oracles(tree, pii)
         self._check_pii_usage(tree, pii)
@@ -607,9 +625,13 @@ class SqlGuard:
         props = node.args.get("properties")
         return bool(props and props.find(exp.TemporaryProperty))
 
+    @classmethod
+    def _is_cte_reference(cls, t: exp.Table) -> bool:
+        return cls._cte_definition(t) is not None
+
     @staticmethod
-    def _is_cte_reference(t: exp.Table) -> bool:
-        """Şemasız tablo adı, bu noktadan GÖRÜNEN bir CTE mi?
+    def _cte_definition(t: exp.Table) -> exp.CTE | None:
+        """Şemasız tablo adı, bu noktadan GÖRÜNEN bir CTE ise o CTE.
 
         Görünenler: tablonun içinde bulunduğu sorguların WITH listeleri ve (tablo bir CTE gövdesindeyse)
         aynı WITH'te o CTE'den ÖNCE tanımlananlar. Ağacın başka bir yerinde tanımlı aynı adlı CTE sayılmaz;
@@ -623,14 +645,15 @@ class SqlGuard:
                     if cte is child:
                         break
                     if cte.alias_or_name.lower() == name:
-                        return True
+                        return cte
             else:
                 w = node.args.get("with_")
-                if isinstance(w, exp.With) and child is not w and any(
-                        c.alias_or_name.lower() == name for c in w.expressions):
-                    return True
+                if isinstance(w, exp.With) and child is not w:
+                    for cte in w.expressions:
+                        if cte.alias_or_name.lower() == name:
+                            return cte
             child, node = node, node.parent
-        return False
+        return None
 
     _check_tables = check_tables
 
@@ -665,6 +688,191 @@ class SqlGuard:
                             changed = True
         return pii
 
+    # ---------- kaynak çözümü: bir kolon gerçekten hangi değeri taşıyor? ----------
+    @staticmethod
+    def _query_role(query: exp.Expression) -> str:
+        """Alt sorgunun kullanıldığı yer: 'satir' (CTE, FROM/JOIN), 'lateral', 'exists' ya da 'deger'."""
+        node = query
+        while (isinstance(node.parent, (exp.Subquery, exp.SetOperation))
+               and node.arg_key in ("this", "expression")):
+            node = node.parent
+        p = node.parent
+        if isinstance(p, exp.Lateral):
+            return "lateral"
+        if isinstance(p, (exp.CTE, exp.From, exp.Join)) and node.arg_key == "this":
+            return "satir"
+        return "exists" if isinstance(p, exp.Exists) else "deger"
+
+    def _row_sources(self, sel: exp.Select) -> list[exp.Expression]:
+        """SELECT'in satır kaynakları; parantezli join'lerin içindeki kaynaklar dahil."""
+        out: list[exp.Expression] = []
+        todo = self._select_sources(sel)
+        while todo:
+            src = todo.pop()
+            out.append(src)
+            todo += [j.this for j in src.args.get("joins") or []]
+            if isinstance(src, exp.Subquery) and not isinstance(src.this, exp.Query):
+                todo.append(src.this)               # FROM (a JOIN b ON ...)
+            elif isinstance(src, exp.Subquery) and isinstance(src.this, exp.Subquery):
+                todo.append(src.this)               # FROM ((SELECT ...) a JOIN (SELECT ...) b ON ...)
+        return out
+
+    def _visible_scopes(self, node: exp.Expression) -> list[list[exp.Expression]]:
+        """Bu noktadan görünen satır kaynakları, içten dışa. Türetilmiş tablo ve CTE gövdesi dışarıyı
+        görmez; ilişkili alt sorgu ve LATERAL görür."""
+        out = []
+        sel = node.find_ancestor(exp.Select)
+        while sel is not None:
+            out.append(self._row_sources(sel))
+            if self._query_role(sel) == "satir":
+                break
+            sel = sel.find_ancestor(exp.Select)
+        return out
+
+    def _source_outputs(self, src: exp.Expression) -> list[tuple[str | None, exp.Expression]] | None:
+        """Türetilmiş kaynağın (alt sorgu, CTE, LATERAL) kolonları: (ad, ifade). Ad None: motor adlandırır,
+        guard bilemez. Dönüş None: kaynak çözülemiyor (gerçek tablo, UNNEST, PIVOT, UNION ...)."""
+        if src.args.get("pivots"):
+            return None
+        cte = self._cte_definition(src) if isinstance(src, exp.Table) and not src.db else None
+        holder = cte if cte is not None else src
+        if not isinstance(holder, (exp.CTE, exp.Subquery, exp.Lateral)):
+            return None
+        query, cols = holder.this, self._alias_columns(holder)
+        while isinstance(query, exp.Subquery):
+            if query.args.get("joins") or query.args.get("pivots"):
+                return None
+            query, cols = query.this, cols or self._alias_columns(query)
+        if not isinstance(query, exp.Select):
+            return None
+        out: list[tuple[str | None, exp.Expression]] = []
+        for i, proj in enumerate(query.expressions):
+            body = proj.this if isinstance(proj, exp.Alias) else proj
+            if i < len(cols):
+                name = cols[i]
+            elif isinstance(proj, (exp.Alias, exp.Column)):
+                name = proj.alias_or_name.lower()
+            else:
+                name = None
+            out.append((name, body))
+        return out
+
+    @staticmethod
+    def _alias_columns(node: exp.Expression) -> list[str]:
+        ta = node.args.get("alias")
+        return [c.name.lower() for c in ta.args.get("columns") or []] if isinstance(ta, exp.TableAlias) else []
+
+    def _source_pii_state(self, src: exp.Expression, name: str) -> str:
+        """Kaynağın `name` kolonu: 'pii' (gerçek PII kolonu), 'yok' (böyle bir kolonu yok) ya da
+        'belirsiz' (ajanın ürettiği bir değer ya da PII olmayan bir kolon olabilir)."""
+        outputs = self._source_outputs(src)
+        if outputs is None:
+            real = isinstance(src, exp.Table) and not src.args.get("pivots") and (
+                bool(src.db) or not self._is_cte_reference(src))
+            return "pii" if real and self.is_pii_name(name) else "belirsiz"
+        bodies = [body for n, body in outputs if n == name]
+        if any(not (isinstance(b, exp.Column) and self._is_real_pii_column(b)) for b in bodies):
+            return "belirsiz"
+        if bodies:
+            return "pii"
+        return "belirsiz" if any(n is None for n, _ in outputs) else "yok"
+
+    def _is_real_pii_column(self, col: exp.Column) -> bool:
+        """Kolon, takma adlar çözülünce gerçek bir tablonun PII kolonuna mı iniyor? Şüphede False."""
+        name = col.name.lower()
+        quals = [p.name.lower() for p in col.parts[:-1]]
+        scopes = self._visible_scopes(col)
+        if quals:
+            quals = quals[-2:]                      # katalog.şema.tablo.kolon -> şema.tablo
+            for sources in scopes:
+                states = [self._source_pii_state(s, name) for s in sources if self._source_matches(s, quals)]
+                if states:
+                    return all(st == "pii" for st in states)
+            return False
+        # Niteleyicisiz ad hangi kaynağa çözülecek bilinemez: hiçbir görünür kaynak şüpheli olmamalı
+        states = [self._source_pii_state(s, name) for sources in scopes for s in sources]
+        return "pii" in states and "belirsiz" not in states
+
+    def _check_whole_row_references(self, tree: exp.Expression) -> None:
+        """Satırın tamamını tek değer olarak veren yazımlar kolon adı içermez, PII denetimine takılmaz (#52)."""
+        for star in tree.find_all(exp.Star):
+            holder = star.parent if isinstance(star.parent, exp.Column) else star
+            p = holder.parent.parent if isinstance(holder.parent, exp.Distinct) else holder.parent
+            if not isinstance(p, PII_SAFE_AGGS):
+                raise GuardViolation(
+                    "'*' yalnızca COUNT(*) içinde kullanılabilir; fonksiyona ya da dönüşüme verilen '*' satırın "
+                    "bütün kolonlarını (PII dahil) taşır. Kolonları açıkça yazın.")
+        for inx in tree.find_all(exp.In):
+            if inx.args.get("field") is not None:      # SQLite: x IN tablo
+                raise GuardViolation("IN <tablo> biçimi izinli değil; IN (SELECT kolon FROM ...) yazın.")
+        for dot in tree.find_all(exp.Dot):
+            if isinstance(dot.expression, exp.Identifier) and self.is_pii_name(dot.expression.name):
+                raise GuardViolation(
+                    f"Tüm satır ya da bileşik değer üzerinden PII alanı okunamaz: {dot.sql(dialect=self.dialect)}")
+        if self._dialect_key in NO_WHOLE_ROW_REFERENCE:
+            return
+        for col in tree.find_all(exp.Column):
+            if isinstance(col.this, exp.Star):
+                continue
+            if col.table:
+                if (self._dialect_key in ("postgres", "redshift") and col.name.lower() in ROW_FUNCTION_ATTRIBUTES
+                        and not self._derived_source_has(col)):
+                    raise GuardViolation(
+                        f"Tüm satır başvurusu izinli değil: {col.sql(dialect=self.dialect)}. PostgreSQL bunu "
+                        f"{col.name}({col.table}) çağrısı olarak yorumlayabilir.")
+                continue
+            if self._names_whole_row(col):
+                raise GuardViolation(
+                    f"Tüm satır başvurusu izinli değil: '{col.name}' hem tablo adı/alias'ı hem kolon gibi "
+                    "kullanılıyor. Kolonu kaynağıyla niteleyin (alias.kolon) ya da başka bir alias verin.")
+
+    def _derived_source_has(self, col: exp.Column) -> bool:
+        """Nitelikli kolon, türetilmiş kaynağın gerçekten ürettiği bir kolon mu? Adsız `MAX(x)` projeksiyonuna
+        PostgreSQL 'max' adını verir."""
+        name = col.name.lower()
+        quals = [p.name.lower() for p in col.parts[:-1]][-2:]
+        for sources in self._visible_scopes(col):
+            matched = [s for s in sources if self._source_matches(s, quals)]
+            if matched:
+                return all(any((n or (_part_name(b).lower() if isinstance(b, exp.Func) else None)) == name
+                               for n, b in self._source_outputs(s) or []) for s in matched)
+        return False
+
+    def _names_whole_row(self, col: exp.Column) -> bool:
+        p = col.parent
+        if isinstance(p, (*PII_SAFE_AGGS, exp.Group)) or (
+                isinstance(p, exp.Is) and isinstance(p.expression, exp.Null)):
+            return False                            # COUNT(m), m IS NULL: değer taşımaz
+        name = col.name.lower()
+        for sources in self._visible_scopes(col):
+            if any(n == name for s in sources for n, _ in self._source_outputs(s) or []):
+                return False                        # aynı adlı gerçek bir kolon var; motor onu seçer
+            for s in sources:
+                derived = isinstance(s.this, exp.Query) if isinstance(s, exp.Lateral) else True
+                if (isinstance(s, (exp.Table, exp.Subquery, exp.Lateral)) and derived
+                        and s.alias_or_name.lower() == name):
+                    return True
+        return False
+
+    @staticmethod
+    def _check_column_alias_lists(tree: exp.Expression) -> None:
+        """`t AS m(a, b)` kolonları konumla yeniden adlandırır; t'nin kolonları SQL'de yazmadığı için hangi
+        adın PII olduğu görülemez (#53). Yalnızca kolonları görünen SELECT'te, CTE'de ve UNNEST'te izinli."""
+        for ta in tree.find_all(exp.TableAlias):
+            if not ta.args.get("columns"):
+                continue
+            src = ta.parent
+            query = src.this if isinstance(src, (exp.CTE, exp.Subquery, exp.Lateral)) else None
+            while isinstance(query, exp.Subquery) and not query.args.get("joins"):
+                query = query.this
+            if isinstance(src, exp.Unnest) or isinstance(query, (exp.Select, exp.SetOperation)):
+                continue
+            if isinstance(src, exp.Lateral) and not isinstance(query, exp.Subquery):
+                continue                            # LATERAL <fonksiyon>: tablo kolonu taşımaz
+            raise GuardViolation(
+                "Tablo, CTE başvurusu ya da parantezli join üzerinde kolon takma ad listesi izinli değil "
+                "(hangi kolonun PII olduğu izlenemez). Kolonları alt sorguda adlarıyla seçin.")
+
     def _check_membership_oracles(self, tree: exp.Expression, pii: set[str]) -> None:
         """"Bu TCKN tabloda var mı?" türü üyelik sorgularını engeller: ajanın yazdığı bir
         değerin PII adı altında sorguya sokulup gerçek PII kolonuyla karşılaştırılması."""
@@ -687,12 +895,37 @@ class SqlGuard:
                 if self.is_pii_name(col.name):
                     raise GuardViolation(
                         f"Kolon alias listesinde PII adı '{col.name}' kullanılamaz.")
+        for j in tree.find_all(exp.Join):
+            if (j.args.get("method") or "").upper() == "NATURAL":
+                raise GuardViolation(
+                    "NATURAL JOIN izinli değil (hangi kolonların eşleştiği görülemez); ON ile yazın.")
+            for ident in j.args.get("using") or []:
+                name = ident.name.lower()
+                if name not in pii and not self.is_pii_name(name):
+                    continue
+                states = [self._source_pii_state(s, name) for s in (self._visible_scopes(j) or [[]])[0]]
+                if (self._source_pii_state(j.this, name) != "pii" or states.count("pii") < 2
+                        or "belirsiz" in states):
+                    raise GuardViolation(self._forged_compare_message(ident.name))
+
+    @staticmethod
+    def _forged_compare_message(name: str) -> str:
+        return (f"'{name}' karşılaştırması izinli değil: iki tarafın da gerçek bir PII kolonu olduğu doğrulanamadı "
+                "(ajanın ürettiği bir değerle üyelik testi yapılabilir). Kolonları alias ile niteleyin; PII "
+                "kolonuna, başka bir kolonda ya da ifadede kullanılmayan bir takma ad verin.")
 
     def _check_pii_usage(self, tree: exp.Expression, pii: set[str]) -> None:
         for col in tree.find_all(exp.Column):
             if col.name.lower() not in pii:
                 continue
             if not self._pii_context_ok(col, tree, pii):
+                if self._is_inner_projection(col, tree):
+                    raise GuardViolation(
+                        f"PII kolonu '{col.name}' döndüren alt sorgu değer olarak kullanılamaz (skaler alt sorgu, IN, "
+                        "ANY, ARRAY ...); yalnızca FROM/JOIN, CTE ya da EXISTS içinde olabilir. Ortak kayıt kontrolünü "
+                        "JOIN ya da EXISTS ile yazın.")
+                if self._is_pii_pair(col.parent, pii):
+                    raise GuardViolation(self._forged_compare_message(col.name))
                 ctx = type(col.parent).__name__ if col.parent else "?"
                 raise GuardViolation(
                     f"PII kolonu '{col.name}' bu bağlamda kullanılamaz ({ctx}). PII kolonları yalnızca "
@@ -711,10 +944,9 @@ class SqlGuard:
             # Yalnızca PII kolonu = PII kolonu (ör. a.tckn = b.tckn). Karşı taraf PII olmayan
             # bir kolon olursa, ajanın ürettiği bir değerle üyelik testi yapılabilir.
             # Sıralama operatörleri (<, >, <=, >=) self-join ile sıra/rank sızdırır.
-            return (isinstance(p, PII_JOIN_COMPARE)
-                    and isinstance(p.this, exp.Column) and isinstance(p.expression, exp.Column)
-                    and p.this.name.lower() in pii
-                    and p.expression.name.lower() in pii)
+            # Adın PII kümesinde olması yetmez: ajan kendi değerine aynı takma adı verebilir (#51).
+            return (self._is_pii_pair(p, pii) and self._is_real_pii_column(p.this)
+                    and self._is_real_pii_column(p.expression))
         if isinstance(p, exp.Group):
             return True
         if isinstance(p, exp.Window) and col.arg_key == "partition_by":
@@ -726,12 +958,25 @@ class SqlGuard:
             # TEXT dönüşümü saydamdır; sonuç yine yalnızca uzunluktur. Açık CAST(pii AS ...) bu yola
             # girmez: kolonun ebeveyni o zaman LENGTH'in altındaki dönüşüm değil, kullanıcının CAST'idir.
             return True
-        # İç sorgu projeksiyonu (çıplak kolon ya da alias): en dış SELECT değilse izinli
-        sel = p.parent if isinstance(p, exp.Alias) else p
-        if isinstance(sel, exp.Select) and sel is not root and (
-                (isinstance(p, exp.Alias) and p.arg_key == "expressions") or col.arg_key == "expressions"):
-            return True
+        # İç sorgu projeksiyonu (çıplak kolon ya da alias): yalnızca sonucu satır kaynağı olan sorguda. Değer
+        # olarak kullanılan alt sorguda (skaler, IN, ANY, ARRAY) kolon adı kaybolur, takip biter (#50).
+        if self._is_inner_projection(col, root):
+            return self._query_role(col.find_ancestor(exp.Select)) != "deger"
         return False
+
+    @staticmethod
+    def _is_inner_projection(col: exp.Column, root: exp.Expression) -> bool:
+        p = col.parent
+        sel = p.parent if isinstance(p, exp.Alias) else p
+        return isinstance(sel, exp.Select) and sel is not root and (
+            (isinstance(p, exp.Alias) and p.arg_key == "expressions") or col.arg_key == "expressions")
+
+    @staticmethod
+    def _is_pii_pair(node: exp.Expression | None, pii: set[str]) -> bool:
+        """PII adlı kolon = / <> PII adlı kolon mu? (yalnızca ada bakar)"""
+        return (isinstance(node, PII_JOIN_COMPARE)
+                and isinstance(node.this, exp.Column) and isinstance(node.expression, exp.Column)
+                and node.this.name.lower() in pii and node.expression.name.lower() in pii)
 
     @staticmethod
     def _is_length_text_cast(node: exp.Expression) -> bool:
