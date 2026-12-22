@@ -5,6 +5,19 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Bulgu defteri token şema sınırına uyar (#58)
+
+`list_findings` "önceki" kaydı yetki süzgecinden önce ve yalnızca ada göre arıyordu. Başka şemada aynı adlı bir bulgu
+varsa (`satir sayisi` gibi genel adlar), sınırlı token onun toplu sonucunu `onceki` ve `degisim` alanlarında görüyordu.
+
+- Yetki süzgeci artık önce uygulanır; önceki kayıt ad + tablo kümesiyle eşlenir. Farklı tabloların farkı zaten anlamsızdı.
+- Davranış değişikliği: aynı adla ama farklı tabloyla kaydedilen bulgular, sınırsız token'da da artık karşılaştırılmaz.
+- Şeması okunamayan (elle düzenlenmiş ya da bozuk) kayıt sınırlı token'a gösterilmez.
+
+**Ölçüm:** `tests/test_findings.py`'ye 4 test eklendi, 4'ü de eski kodda başarısız.
+
+---
+
 ## 2026-12-22 — DB hata mesajındaki serbest metin (#57)
 
 `CAST(aciklama AS INT)` hatasında sürücü hücrenin metnini mesaja yazar. Temizleyici tırnak çiftlerini tek tek gizliyordu;
