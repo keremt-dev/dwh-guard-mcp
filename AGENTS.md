@@ -12,7 +12,7 @@ sonuçları döner; ham satır, kişisel veri (PII) ve DB'den gelen serbest meti
 
 | Klasör | İçerik |
 |---|---|
-| `dwh_guard/` | `server.py` (MCP araçları, HTTP/Bearer), `guard.py` (SQL kuralları), `masking.py`, `risk.py`, `audit.py`, `findings.py` (DQ bulgu hafızası), `patterns.py` (DQ kalıp araması), `panel.py` + `panel_static/` (izleme paneli), `web.py` + `web_static/` (web girişi, oturum, ortak ön yüz), `demo.py` (tek komutluk demo) |
+| `dwh_guard/` | `server.py` (MCP araçları, HTTP/Bearer), `guard.py` (SQL kuralları), `masking.py`, `risk.py`, `audit.py`, `findings.py` (DQ bulgu hafızası), `patterns.py` (DQ kalıp araması), `panel.py` + `panel_static/` (izleme paneli), `workspace.py` + `workspace_static/` (danışman çalışma alanı), `web.py` + `web_static/` (web girişi, oturum, ortak ön yüz), `demo.py` (tek komutluk demo) |
 | `claude-config/` | Claude Code hook'ları, Skill, managed-settings ve MCP örnekleri |
 | `evals/` | Red-team + DQ eval harness'ı; resmi sonuçlar `evals/published/` |
 | `tests/` | pytest; DB container'ı gerektirenler ortam yoksa atlanır |
@@ -59,7 +59,8 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
 **Güvenlik değişmezleri — bozulursa iş bitmemiş sayılır**
 
 1. Hiçbir araç ham satır, PII değeri ya da DB'den gelen serbest metin döndürmez. Yeni bir MCP aracı
-   `server.py` içindeki `call()` üzerinden geçmelidir (maskeleme + denetim kaydı + risk gözlemi).
+   `server.py` içindeki `call()` üzerinden geçmelidir (maskeleme + denetim kaydı + risk gözlemi). Web arayüzü için ikinci
+   bir veri yolu yazılmaz: yalnızca web'in kullandığı araç da `build_tools` içinde `@web_tool` ile tanımlanır.
 2. Yeni araç ya da yeni çıktı alanı için **sızıntı testi** yazılır: sentetik kanarya değerleri
    (`tests/demo_db.py`, `evals/`) çıktıda görünmemelidir.
 3. Hook'lar kapalı başarısızlıkla (fail-closed) çalışır; hata durumunda çıktı maskesiz geçmemelidir.

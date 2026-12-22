@@ -34,7 +34,7 @@ from sqlglot import exp
 from .audit import CLIENT
 
 ACTIONS = ("warn", "throttle")
-DATA_TOOLS = frozenset({"run_check", "profile_column", "value_distribution", "validate_sql"})
+DATA_TOOLS = frozenset({"run_check", "profile_column", "profile_table", "value_distribution", "validate_sql"})
 SIGNALS = ("rejections", "literal_variants", "filtered_checks", "k_anonymity_hits")
 THROTTLE_REASON = "Risk koruması"
 

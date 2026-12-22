@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
 import threading
@@ -53,6 +54,15 @@ SEC_HEADERS = [
 # ---------------------------------------------------------------- yardımcılar
 def header(scope, name: bytes) -> str:
     return next((v.decode("latin-1") for k, v in scope.get("headers", []) if k.lower() == name), "")
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def client_ip(scope) -> str:
@@ -250,6 +260,10 @@ class SecurityHeaders:
         self.app = app
         self.allowed_hosts = {h.lower() for h in (allowed_hosts or [])}
 
+    def _host_allowed(self, host: str) -> bool:
+        # `ad:*` MCP SDK'nın allowed_hosts biçimidir: her port
+        return host in self.allowed_hosts or host.rpartition(":")[0] + ":*" in self.allowed_hosts
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
@@ -260,7 +274,7 @@ class SecurityHeaders:
                 msg = {**msg, "headers": [*msg.get("headers", []), *[h for h in SEC_HEADERS if h[0] not in names]]}
             await send(msg)
 
-        if self.allowed_hosts and header(scope, b"host").lower() not in self.allowed_hosts:
+        if self.allowed_hosts and not self._host_allowed(header(scope, b"host").lower()):
             return await send_json(wrapped, 421, {"error": "misdirected_request"})
         if scope.get("path") == "/health" and scope.get("method") == "GET":
             return await send_json(wrapped, 200, {"status": "ok"})

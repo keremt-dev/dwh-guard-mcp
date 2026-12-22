@@ -7,8 +7,10 @@ const STATUS = { ok: ["good", "Çalıştı"], rejected: ["warn", "Reddedildi"], 
 const AUTH = {
   auth_failed: "Danışman girişi başarısız", auth_rate_limited: "Danışman girişi engellendi (hız sınırı)",
   panel_auth_failed: "Panel girişi başarısız", panel_auth_rate_limited: "Panel girişi engellendi (hız sınırı)",
-  panel_origin_rejected: "Başka siteden gelen istek reddedildi",
+  panel_origin_rejected: "Başka siteden gelen istek reddedildi", web_origin_rejected: "Başka siteden gelen istek reddedildi",
+  web_auth_failed: "Çalışma alanı girişi başarısız", web_auth_rate_limited: "Çalışma alanı girişi engellendi (hız sınırı)",
 };
+const SOURCE = { ajan: "Ajan", web: "Web" };
 const SIGNAL = {
   rejections: "Art arda ret", literal_variants: "Aynı kalıp, farklı değerler",
   filtered_checks: "Aynı tabloya çok sayıda filtreli kontrol", k_anonymity_hits: "Küçük grup sınırı",
@@ -118,23 +120,24 @@ function events() {
 
   function params() {
     const p = range.params();
-    for (const k of ["client", "tool", "status", "q"]) if (form.elements[k].value.trim()) p.set(k, form.elements[k].value.trim());
+    for (const k of ["client", "tool", "status", "source", "q"]) if (form.elements[k].value.trim()) p.set(k, form.elements[k].value.trim());
     return p;
   }
   function show(i, focus) {
     current = i;
     const e = rows[i];
-    box.replaceChildren(rows.length ? table([{ t: "Zaman", cls: "nowrap" }, { t: "Araç" }, { t: "Durum" }, { t: "Neden" }, { t: "Danışman" }],
+    box.replaceChildren(rows.length ? table([{ t: "Zaman", cls: "nowrap" }, { t: "Araç" }, { t: "Durum" }, { t: "Neden" }, { t: "Danışman" }, { t: "Kaynak" }],
       rows.map((r, j) => {
         const d = describe(r);
         return { selected: j === i, cells: [
           el("button", { type: "button", class: "linkbtn", text: fmtTime(r.ts), "aria-pressed": String(j === i), "aria-label": `${fmtTime(r.ts)} olayının ayrıntısı`, onclick: () => show(j, true) }),
-          el("span", { class: "mono", text: d.tool }), pill(d.kind, d.status), el("span", { class: "clamp", text: d.reason }), r.event === "tool_call" || r.event === "risk_alert" ? r.client : "—"] };
+          el("span", { class: "mono", text: d.tool }), pill(d.kind, d.status), el("span", { class: "clamp", text: d.reason }), r.source ? r.client : "—", SOURCE[r.source] || "—"] };
       }), "Olaylar") : empty("Bu süzgeçte olay yok."));
     detail.hidden = !e;
     if (!e) return;
     const d = describe(e), args = e.args || {};
-    const facts = [["Araç", d.tool], ["Danışman", e.event.includes("auth") || e.event.includes("origin") ? "bilinmiyor" : e.client]];
+    const facts = [["Araç", d.tool], ["Danışman", e.source ? e.client : "bilinmiyor"]];
+    if (e.source) facts.push(["Kaynak", e.source === "web" ? "Web (çalışma alanı)" : "Yapay zekâ ajanı"]);
     if (e.event === "risk_alert") facts.push(["Tablolar", (e.tables || []).join(", ") || "—"], ["Pencere", `${nf.format(e.window_s ?? 0)} saniye`], ["Davranış", e.action === "throttle" ? "veri araçları durduruldu" : "yalnızca uyarı"]);
     else if (e.event === "tool_call") {
       facts.push(["Amaç / hedef", args.purpose || target(e) || "—"], ["Süre", e.duration_ms === null ? "—" : nf.format(e.duration_ms) + " ms"], ["Maskelenen öğe", nf.format(e.masked_items)]);
@@ -181,7 +184,7 @@ function events() {
   }
   form.addEventListener("submit", (e) => { e.preventDefault(); reload(); });
   form.elements.q.addEventListener("input", debounce(reload));
-  for (const k of ["client", "tool", "status"]) form.elements[k].addEventListener("change", reload);
+  for (const k of ["client", "tool", "status", "source"]) form.elements[k].addEventListener("change", reload);
   $("onceki").addEventListener("click", () => { page -= 1; load(); });
   $("sonraki").addEventListener("click", () => { page += 1; load(); });
   load();

@@ -207,3 +207,14 @@ def test_view_definition(tcfg, seeded):
     c = call(tcfg, "run_check", {"sql": "SELECT COUNT(*) AS n, MAX(LENGTH(tckn)) AS l FROM v_aktif_musteri"})
     # SECURITY INVOKER: maske view üzerinden de geçerli -> uzunluk 64
     assert c["sonuc"]["l"] == 64, c
+
+
+def test_web_browse_and_profile_table(tcfg):
+    """Çalışma alanının araçları; yetkisiz kişisel veri kolonu kalan kolonların boş oranını engellemez."""
+    from dwh_guard.audit import AuditLog
+    from dwh_guard.server import build_server
+    web = build_server(tcfg, audit=AuditLog(tcfg.audit_log)).toolset.web
+    assert "musteri" in {t["ad"] for t in web["browse_tables"](contains="TCKN")["tablolar"]}
+    r = web["profile_table"](table="musteri")
+    print("profile_table:", r)
+    assert r.get("satir_sayisi") == 500 and r["bos_orani"]["sehir"] == 0, r

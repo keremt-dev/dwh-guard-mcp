@@ -45,6 +45,7 @@ _KEYS: dict[str, Any] = {
     "findings": {"path": None},
     "http": {"tokens": [{"label": None, "token": None, "allowed_schemas": None}], "allowed_hosts": None,
              "auth_rate_limit": None, "auth_rate_window_s": None},
+    "workspace": {"enabled": None},
     "panel": {"tokens": [{"label": None, "token": None}], "allowed_hosts": None, "auth_rate_limit": None,
               "auth_rate_window_s": None, "recent_limit": None, "audit_path": None},
 }
@@ -197,6 +198,7 @@ class Config:
     max_overflow: int | None = None
     pool_timeout: int | None = None
     risk: RiskConfig = field(default_factory=RiskConfig)   # çok-turlu çıkarım koruması
+    workspace_enabled: bool = False        # danışman çalışma alanı (web); HTTP modunda aynı adreste açılır
     findings_path: str = ""                                # DQ bulgu defteri (boşsa denetim kaydının yanında)
 
     @staticmethod
@@ -285,5 +287,6 @@ class Config:
             max_overflow=int(pool["max_overflow"]) if "max_overflow" in pool else None,
             pool_timeout=int(pool["timeout"]) if "timeout" in pool else None,
             risk=RiskConfig.from_dict(raw.get("risk")),
+            workspace_enabled=_bool(raw.get("workspace") or {}, "enabled", "workspace", False),
             findings_path=fnd_path,
         )

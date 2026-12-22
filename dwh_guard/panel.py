@@ -42,12 +42,13 @@ from .panel_status import access_rows, attention, protection_rows
 from .patterns import fold
 from .redact import redact_sql, redact_text, sql_literals
 from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
-from .web import SecurityHeaders, StaticFile, WebAuth, match_token
+from .web import SecurityHeaders, StaticFile, WebAuth, is_loopback, match_token
 
 STATIC_DIR = Path(__file__).resolve().parent / "panel_static"
 TOOL_STATUSES = ("ok", "rejected", "error")
 AUTH_EVENTS = ("auth_failed", "auth_rate_limited", "panel_auth_failed", "panel_auth_rate_limited",
-               "panel_origin_rejected")
+               "panel_origin_rejected", "web_auth_failed", "web_auth_rate_limited", "web_origin_rejected")
+SOURCES = ("ajan", "web")                # eski kayıtlarda kaynak yok; o zaman yalnızca ajan vardı
 PAGES = ("/", "/olaylar", "/bulgular", "/koruma")
 _RISK_KEY = re.compile(r"[0-9a-f]{12}")
 _TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_$]{0,63}){0,2}")
@@ -59,6 +60,8 @@ _SEARCH_LABELS = {
     "auth_failed": "danışman girişi başarısız", "auth_rate_limited": "danışman girişi engellendi (hız sınırı)",
     "panel_auth_failed": "panel girişi başarısız", "panel_auth_rate_limited": "panel girişi engellendi (hız sınırı)",
     "panel_origin_rejected": "başka siteden gelen istek reddedildi",
+    "web_auth_failed": "çalışma alanı girişi başarısız", "web_auth_rate_limited": "çalışma alanı girişi engellendi (hız sınırı)",
+    "web_origin_rejected": "başka siteden gelen istek reddedildi",
 }
 _MAX_LINE = 1024 * 1024       # bundan uzun satır (bozuk/kötü niyetli) atlanır
 
@@ -157,6 +160,8 @@ def sanitize_event(rec: dict, dialect: str | None = None) -> dict | None:
     client, _ = mask_text(str(rec.get("client") or "?")[:128])
     out: dict[str, Any] = {"ts": ts.isoformat(timespec="milliseconds"), "_t": ts.timestamp(),
                            "event": event, "client": client}
+    if event in ("tool_call", "risk_alert"):
+        out["source"] = rec.get("source") if rec.get("source") in SOURCES else "ajan"
     if event == "tool_call":
         status = rec.get("status") if rec.get("status") in TOOL_STATUSES else "error"
         out["tool"] = re.sub(r"[^A-Za-z0-9_]", "", str(rec.get("tool") or "?"))[:64] or "?"
@@ -311,7 +316,8 @@ def _bucket_seconds(span_s: float) -> int:
 
 def select_events(events: list[dict], *, range_: str = "24h", since: str | None = None,
                   until: str | None = None, client: str | None = None, tool: str | None = None,
-                  status: str | None = None, query: str | None = None, now: datetime | None = None
+                  status: str | None = None, source: str | None = None, query: str | None = None,
+                  now: datetime | None = None
                   ) -> tuple[datetime | None, datetime | None, list[dict], list[dict]]:
     """Zaman aralığı ve filtreler: (başlangıç, bitiş, aralıktaki olaylar, filtreye uyanlar).
     `status`: ok / rejected / error, `auth` (yalnızca giriş olayları) ya da `risk` (yalnızca risk uyarıları).
@@ -328,7 +334,7 @@ def select_events(events: list[dict], *, range_: str = "24h", since: str | None 
     words = fold(query or "").split()
 
     def match(e: dict) -> bool:
-        if client and e.get("client") != client:
+        if client and e.get("client") != client or source and e.get("source") != source:
             return False
         if words and not all(w in _haystack(e) for w in words):
             return False
@@ -369,11 +375,11 @@ def _public(e: dict) -> dict:
 
 def summarize(events: list[dict], *, range_: str = "24h", since: str | None = None,
               until: str | None = None, client: str | None = None, tool: str | None = None,
-              status: str | None = None, query: str | None = None, limit: int = 200,
+              status: str | None = None, source: str | None = None, query: str | None = None, limit: int = 200,
               now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     t_from, t_to, in_range, sel = select_events(events, range_=range_, since=since, until=until,
-                                                client=client, tool=tool, status=status, query=query, now=now)
+                                                client=client, tool=tool, status=status, source=source, query=query, now=now)
     clients = sorted({e["client"] for e in in_range if e["event"] in ("tool_call", "risk_alert")})
     tools = sorted({e["tool"] for e in in_range if e["event"] == "tool_call"})
     calls = [e for e in sel if e["event"] == "tool_call"]
@@ -477,7 +483,7 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
 
 # ---------------------------------------------------------------- dışa aktarım
 _EXPORT_MAX_ROWS = 100_000
-_CSV_COLUMNS = ("zaman", "olay", "danisman", "arac", "durum", "durduruldu", "sinyal", "adet", "esik", "aksiyon",
+_CSV_COLUMNS = ("zaman", "olay", "danisman", "kaynak", "arac", "durum", "durduruldu", "sinyal", "adet", "esik", "aksiyon",
                 "tablolar", "neden", "amac", "sql", "maskelenen", "sure_ms", "ip", "yol")
 
 
@@ -486,7 +492,8 @@ def export_csv(sel: list[dict]) -> str:
     rows = []
     for e in sel[-_EXPORT_MAX_ROWS:]:
         args = e.get("args") or {}
-        rows.append({"zaman": e["ts"], "olay": e["event"], "danisman": e.get("client"), "arac": e.get("tool"),
+        rows.append({"zaman": e["ts"], "olay": e["event"], "danisman": e.get("client"),
+                     "kaynak": e.get("source"), "arac": e.get("tool"),
                      "durum": e.get("status"), "durduruldu": "evet" if e.get("throttled") else "",
                      "sinyal": e.get("signal"), "adet": e.get("count"), "esik": e.get("threshold"),
                      "aksiyon": e.get("action"), "tablolar": " ".join(e.get("tables") or []),
@@ -542,6 +549,7 @@ class _PanelAuditLog(AuditLog):
     devam eder; giriş/başarısız deneme kaydedilemediği bir kez stderr'e yazılır."""
 
     _warned = False
+    with_source = False                      # panel olayları bir araç çağrısı değildir
 
     def write(self, event: str, **fields: Any) -> None:
         try:
@@ -573,7 +581,7 @@ def build_panel_app(cfg: PanelConfig):
     def filters_of(request: Request) -> dict[str, str | None]:
         q = request.query_params
         return {"range_": q.get("range") or "24h", **{k: q.get(k) or None for k in (
-            "since", "until", "client", "tool", "status")}, "query": (q.get("q") or "")[:200] or None}
+            "since", "until", "client", "tool", "status", "source")}, "query": (q.get("q") or "")[:200] or None}
 
     def number(request: Request, name: str, default: int, top: int) -> int:
         try:
@@ -668,15 +676,6 @@ def build_panel_app(cfg: PanelConfig):
     return SecurityHeaders(auth, allowed_hosts=cfg.allowed_hosts)
 
 
-def _is_loopback(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def main(argv: list[str] | None = None) -> None:
     utf8_output()
     ap = argparse.ArgumentParser(prog="dwh-guard-panel", description="dwh-guard denetim kaydı izleme paneli")
@@ -687,10 +686,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--ssl-keyfile")
     a = ap.parse_args(argv)
     cfg = PanelConfig.load(a.config)
-    if not _is_loopback(a.host) and not a.ssl_certfile:
+    if not is_loopback(a.host) and not a.ssl_certfile:
         print("UYARI: panel loopback dışı bir adrese TLS'siz bağlanıyor; admin token ağda açık metin "
               "gider. --ssl-certfile/--ssl-keyfile verin ya da 127.0.0.1'de bırakın.", file=sys.stderr)
-    if not _is_loopback(a.host) and not cfg.allowed_hosts:
+    if not is_loopback(a.host) and not cfg.allowed_hosts:
         print("UYARI: panel.allowed_hosts boş; Host başlığı denetlenmiyor.", file=sys.stderr)
     import uvicorn
     uvicorn.run(build_panel_app(cfg), host=a.host, port=a.port, ssl_certfile=a.ssl_certfile,

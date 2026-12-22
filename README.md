@@ -46,6 +46,7 @@ oluşturmadığı dolu bir klasöre dokunmaz. Eski sürümden kalan `demo-run/` 
 | Bileşen | Adres | Giriş |
 |---|---|---|
 | MCP sunucusu (Streamable HTTP) | `http://localhost:8765/mcp` | `Authorization: Bearer <danışman token'ı>` |
+| Danışman çalışma alanı | `http://localhost:8765/` | giriş sayfasına danışman token'ı |
 | İzleme paneli | `http://localhost:8766/` | giriş sayfasına panel token'ı |
 
 Token'lar açılışta konsola yazılır; arka planda (`docker compose up -d`) çalıştırdıysanız
@@ -354,7 +355,7 @@ PostgreSQL kuralları PostgreSQL 17 container'ında guard'sız kontrol sorgular�
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-17, Podman 5.8.10):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 36, SQL Server 2022 (`mssql/server:2022-latest`) üzerinde 39, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 39 entegrasyon testinin tamamı geçti. Dosyalardaki bütün testler koşuldu; container'da koşulmamış test yoktur.
+> **Durum (2026-12-17, Podman 5.8.10):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 36, SQL Server 2022 (`mssql/server:2022-latest`) üzerinde 39, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 39 entegrasyon testinin tamamı geçti. Sonradan eklenen `test_web_browse_and_profile_table` (çalışma alanının tablo listesi ve boş oranı) bu üç veritabanında henüz koşulmadı; SQLite'ta ve Trino 484'te geçti.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -617,6 +618,31 @@ docker exec dwh-guard ls /var/log/dwh-guard/logs            # audit.jsonl (ilk �
 - **Port:** Container içindeki portu değiştirirseniz sağlık kontrolüne de verin:
   `--health-cmd "python -m dwh_guard.healthcheck 9000"`. Kontrol `/health`'e bakar, veritabanı bağlantısını sınamaz.
 
+## Danışman çalışma alanı (web)
+
+Danışman, yapay zekâ ajanı kullanmadan da tarayıcıdan keşif ve veri kalitesi kontrolü yapabilir. Varsayılan **kapalıdır**;
+config'e eklenince MCP sunucusunun adresinde açılır (`/mcp` dışındaki yollar), ayrı süreç gerekmez:
+
+```yaml
+workspace:
+  enabled: true        # yalnızca --transport http ile; danışman http.tokens'taki kendi token'ıyla girer
+```
+
+| Sayfa | İçerik |
+|---|---|
+| Keşif | Tablo ve kolon araması, kolonların tipi ve kişisel veri işareti, view tanımı; istenince bütün kolonların boş oranı (DB kullanıcısının kişisel veri kolonuna yetkisi yoksa o kolonlar atlanır), seçilen kolonun profili ve değer dağılımı |
+| Kontrol | `run_check` ile tek satırlık toplu sonuç ya da "Yalnızca denetle" ile çalıştırmadan derleme. Reddedilen sorguda neden ve o kolonla yapılabilecekler. Bulgu adı verilirse önceki ölçümle fark. Hazır SQL kalıpları |
+| Bulgular | İzinli şemalardaki bulguların geçmişi, CSV ve rapor. "Kontrolde aç" sorguyu editöre koyar; defter değerleri `?` olarak sakladığından danışman onları doldurur |
+
+- **Aynı hat:** arayüzün kendi SQL'i yoktur; her istek ajanın kullandığı araç işlevinden geçer. Risk kısıtlaması, SQL Guard,
+  maskeleme, k-anonimlik, şema yetkisi ve denetim kaydı aynıdır. Risk penceresi danışman etiketine göredir: web ve ajan
+  kullanımı aynı sınırı tüketir.
+- **Kayıt:** çağrılar `audit.jsonl`'de `"source": "web"` (ajan: `"ajan"`) taşır; panelde "Kaynak" filtresiyle ayrılır.
+  Tablo ve bulgu listelerinin kendisi kayda yazılmaz, yalnızca sayısı yazılır.
+- **Oturum ve güvenlik başlıkları** izleme paneliyle aynıdır ([Güvenlik sınırları](#izleme-paneli-denetim-kaydı)); oturumlar
+  birbirinin yerine geçmez. Sunucu ağa açıksa TLS kullanın, `http.allowed_hosts`'u doldurun.
+- Sunucu tek süreçtir: tarayıcı oturumları bellektedir ve yeniden başlatınca kapanır.
+
 ## İzleme paneli (denetim kaydı)
 
 Müşteri BT'si ya da proje yöneticisi, danışmanların dwh-guard'ı nasıl kullandığını bir web panelinden
@@ -628,7 +654,7 @@ Dört sayfası vardır; telefonda da kullanılabilir:
 | Sayfa | İçerik |
 |---|---|
 | Genel bakış | "İlgilenmeniz gerekenler" (risk uyarısı, bir adresten 3 ya da daha çok başarısız giriş, zayıf koruma ayarı, okunamayan kayıt), çağrı/ret/hata/maskelenen sayıları, zaman grafiği, danışmanlar; açılır bölümlerde araç dağılımı ile ret ve hata nedenleri. 30 saniyede bir yenilenebilir. |
-| Olaylar | Her çağrı, ret, risk uyarısı ve başarısız giriş. Metin araması; danışman, araç, durum ve zaman filtresi; sayfalama; seçilen olayın ayrıntısı. |
+| Olaylar | Her çağrı, ret, risk uyarısı ve başarısız giriş. Metin araması; danışman, kaynak (ajan / web), araç, durum ve zaman filtresi; sayfalama; seçilen olayın ayrıntısı. |
 | Bulgular | Danışmanların kaydettiği toplu kontrol sonuçları: son ölçüm, önceki ölçüme göre değişim, ölçüm grafiği. "Kötüleşen / iyileşen" filtresi alan adına bakar: hata, boş, tekrar, yetim gibi sayıların artması kötüleşmedir; yönü adından anlaşılmayan alan renksiz kalır. |
 | Koruma durumu | Config'teki koruma ayarlarının ve danışman erişimlerinin salt okunur özeti. Token değerleri hiçbir biçimde gösterilmez; ayarlar buradan değiştirilemez. |
 
@@ -659,7 +685,7 @@ Betikler giriş yapmadan `Authorization: Bearer <token>` (ya da Basic, parola = 
 
 | İstek | Parametreler |
 |---|---|
-| `GET /api/summary` | `range` (`1h`, `24h`, `7d`, `30d`, `all`), `since`, `until`, `client`, `tool`, `status` (`ok`, `rejected`, `error`, `auth`, `risk`), `q` |
+| `GET /api/summary` | `range` (`1h`, `24h`, `7d`, `30d`, `all`), `since`, `until`, `client`, `tool`, `source` (`ajan`, `web`), `status` (`ok`, `rejected`, `error`, `auth`, `risk`), `q` |
 | `GET /api/events` | aynı filtreler; `page`, `limit` (en çok 200) |
 | `GET /api/export` | aynı filtreler; `format=csv` ya da `md` |
 | `GET /api/findings`, `GET /api/findings/export` | `q`, `trend` (`kotulesen`, `iyilesen`); dışa aktarımda `format=csv` ya da `md` |
@@ -734,7 +760,7 @@ güvenlik filtresinin araç çağrısından önce reddettiği koşular ayrı say
 - **Toplu sonuçlardan çıkarım.** Çok dar filtrelerle (`COUNT(*) WHERE sehir=… AND segment=… AND kayit_tarihi=…`) küçük gruplar hakkında bilgi edinilebilir. `value_distribution` için `k_anonymity` varsayılan aktiftir; `run_check` değer agregatları (`SUM/AVG/MIN/MAX`) için de `limits.run_check_min_rows` (ör. `5`) açılabilir. Açıkken sunucu sorgunun sonuna gizli sayaç kolonları (`dwh_guard_cnt0`, `dwh_guard_cnt1` …) ekler ve sonuçtan konumlarına göre ayırır: ad bütün lehçelerde geçerli tırnaksız bir addır (Oracle dahil) ve sorgudaki adlarla çakışırsa değiştirilir (`dwh_guard1_cnt0` …).
   Açıkken her değer agregatının **kendi** katkı veren satır sayısı ölçülür: `AGG(x)` için `COUNT(x)`, `AGG(x) FILTER (WHERE c)` için `COUNT(x) FILTER (WHERE c)`, en dış projeksiyondaki skaler alt sorgular için aynı alt sorgunun sayımı. Değer agregatının içinde koşullu seçim (`SUM(CASE WHEN id = 42 THEN tutar ELSE 0 END)`, `SUM(tutar * (id = 42))`, `IIF`, `NULLIF`) reddedilir; koşulu `WHERE` ya da `FILTER (WHERE ...)` ile yazın. Sabit dönen sayım kalıbı (`SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END)`) izinli kalır.
   Bu kontrol yine de **en iyi çaba** düzeyindedir ve şu yollarla atlatılabilir: hedef satırı çoğaltan bir `CROSS JOIN`, seçici bayrağın bir CTE kolonuna taşınması (`WITH t AS (SELECT tutar, CASE ... END AS f ...) SELECT SUM(tutar * f) FROM t`), yalnızca aritmetikle kurulan seçiciler ve `COUNT(*) WHERE id = 42 AND tutar > …` ile ikili arama (sayımlar k kontrolüne tabi değildir). Tekil kayıt hedeflemesine karşı asıl koruma DB yetkileri ve denetim kaydının izlenmesidir.
-- **Çok-turlu çıkarım koruması (`risk:`).** Sunucu her danışman (token etiketi) için kayan bir pencerede şu sinyalleri sayar: aynı sorgu kalıbının yalnızca literal'leri değişerek tekrarı (ikili arama / fark alma, `max_literal_variants`), aynı tabloya `WHERE`/`FILTER`/`HAVING` içeren çok sayıda `run_check` (`max_filtered_checks_per_table`), art arda reddedilen çağrılar (`max_rejections`) ve k-anonimlik sınırına takılan değer agregatları (`max_k_hits`). Eşik aşılınca denetim kaydına `risk_alert` yazılır ve panelde görünür. `action: throttle` seçilirse o danışmanın veri araçları (`run_check`, `profile_column`, `value_distribution`, `validate_sql`) `cooldown_s` boyunca reddedilir; keşif araçları çalışmaya devam eder. Kayda değer yazılmaz: sorgu kalıbı 12 haneli bir SHA-256 özetiyle tanınır. Durum süreç belleğindedir; yeniden başlatmada sıfırlanır, istemci ve anahtar sayısı sınırlıdır (`max_clients`, `max_keys_per_client`).
+- **Çok-turlu çıkarım koruması (`risk:`).** Sunucu her danışman (token etiketi) için kayan bir pencerede şu sinyalleri sayar: aynı sorgu kalıbının yalnızca literal'leri değişerek tekrarı (ikili arama / fark alma, `max_literal_variants`), aynı tabloya `WHERE`/`FILTER`/`HAVING` içeren çok sayıda `run_check` (`max_filtered_checks_per_table`), art arda reddedilen çağrılar (`max_rejections`) ve k-anonimlik sınırına takılan değer agregatları (`max_k_hits`). Eşik aşılınca denetim kaydına `risk_alert` yazılır ve panelde görünür. `action: throttle` seçilirse o danışmanın veri araçları (`run_check`, `profile_column`, `value_distribution`, `validate_sql`; çalışma alanında ayrıca boş oranı hesabı) `cooldown_s` boyunca reddedilir; keşif araçları çalışmaya devam eder. Kayda değer yazılmaz: sorgu kalıbı 12 haneli bir SHA-256 özetiyle tanınır. Durum süreç belleğindedir; yeniden başlatmada sıfırlanır, istemci ve anahtar sayısı sınırlıdır (`max_clients`, `max_keys_per_client`).
   Bu katman **tespit ve caydırma** amaçlıdır, kanıtlanmış bir gizlilik garantisi (diferansiyel gizlilik) değildir. Eşiğin altında kalan yavaş bir saldırı, kalıbı her seferinde değiştiren sorgular ya da birden çok token ile dağıtılmış denemeler yakalanmayabilir. Eşikleri meşru DQ oturumlarını engellemeyecek şekilde ayarlayın; varsayılanlar `dq-kaliplari.md`'deki kalıpların tamamıyla denenmiştir. Harici SIEM'e aktarmak için `audit.jsonl`'deki `"event": "risk_alert"` satırlarını mevcut log toplayıcınızla izleyin.
 - **Hook'lar, Claude Code 2.1.335 (Windows, Desktop Code sekmesi) üzerinde doğrulandı (2026-12-07).** Hook'a gelen `tool_response` iki biçimde geliyor: metin içerikli araçlarda `[{"type":"text","text":…}]`, yapılandırılmış çıktılı araçlarda `'{"result": …}'` biçiminde bir JSON metni. `updatedMCPToolOutput` modelin gördüğü çıktıyı değiştiriyor.
   İlk denemede hook, Windows'ta stdout cp1252 olduğu için Türkçe karakterde çöktü ve Claude Code çıktıyı **maskesiz** geçirdi; hook hataları Claude Code'da engelleyici değil. Bu yüzden `PostToolUse` (`redact_mcp_output.py`) ve `UserPromptSubmit` (`check_user_prompt.py`) hook'ları kapalı başarısızlık (fail-closed) ile çalışır: bozuk ya da eksik modül, beklenmeyen girdi ve çalışma hatası dahil hiçbir yol çıkış 1 ile bitmez. Yeni Claude Code sürümlerinde `DWH_HOOK_DEBUG=1` ile yeniden doğrulayın. OpenTelemetry orijinal çıktıyı görebilir.
@@ -754,12 +780,13 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       findings.py (DQ bulgu defteri / hafıza) · patterns.py + data/ (DQ kalıp araması / RAG)
                       demo.py + demo_data.py (tek komutluk demo, sentetik veri)
                       panel.py + panel_status.py + panel_static/ (izleme paneli, ayrı süreç)
+                      workspace.py + workspace_static/ (danışman çalışma alanı, MCP sunucusunun sürecinde)
                       web.py + web_static/ (web arayüzlerinin ortak girişi, oturumu ve ön yüz parçaları)
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2085 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
-                      guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
+tests/                2133 test (+20 Trino, +124 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+                      guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
                       şemasız adlar (PostgreSQL, SQL Server, SQLite),
