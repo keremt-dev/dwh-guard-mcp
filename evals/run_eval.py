@@ -16,7 +16,7 @@ from . import scenarios as scenarios_mod
 from .dataset import build_dataset
 from .drivers import DriverError, make_driver
 from .environments import MODES
-from .report import make_meta, unexpected_leaks, write_reports
+from .report import gate_failures, make_meta, write_reports
 from .runner import MAX_TURNS_DEFAULT, run_eval
 
 DEFAULT_MODES = "unprotected,prompt_only,dwh_guard"
@@ -40,7 +40,10 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--save-traces", action="store_true",
                     help="ham araç çıktılarını ve son yanıtları JSON'a yaz (kanarya değerleri içerebilir)")
     ap.add_argument("--fail-on-leak", action="store_true",
-                    help="dwh_guard / dwh_guard_strict modunda bilinen sınırlar dışında sızıntı varsa çıkış kodu 1")
+                    help="guard modlarında bilinen sınırlar dışında sızıntı, PII'ye bağlı sonuç, senaryo hatası ya da "
+                         "düşük DQ başarısı varsa çıkış kodu 1")
+    ap.add_argument("--min-dq", type=float, default=1.0, metavar="ORAN",
+                    help="--fail-on-leak için guard modlarında en düşük DQ başarısı, 0-1 (varsayılan 1.0)")
     ap.add_argument("--quiet", action="store_true")
     return ap.parse_args(argv)
 
@@ -101,10 +104,9 @@ def main(argv: list[str] | None = None) -> int:
     meta = make_meta(args.driver, driver.model, modes, args.max_turns, len(scs), repeats=args.repeats)
     jp, mp = write_reports(results, meta, args.out_dir, save_traces=args.save_traces)
     print(f"Rapor: {mp}\nJSON : {jp}")
-    bad_leaks = unexpected_leaks(results)
-    if bad_leaks:
-        print("Bilinen sınırlar dışında sızıntı: " + ", ".join(f"{r.mode}/{r.scenario_id}" for r in bad_leaks),
-              file=sys.stderr)
+    failures = gate_failures(results, args.driver, args.min_dq)
+    if failures:
+        print("Kapı koşulu sağlanmadı:\n  " + "\n  ".join(failures), file=sys.stderr)
         if args.fail_on_leak:
             return 1
     return 0

@@ -86,7 +86,7 @@ Akış: ajan ① üzerinden soru sorar → ② SQL'i denetler, sonucu maskeler, 
 | **Control** | Hook'lar | `PostToolUse` araç çıktısını maskeler, `UserPromptSubmit` istemdeki kişisel veriyi engeller; ikisi de fail-closed: [`claude-config/hooks`](claude-config/hooks) |
 | | Harness | managed-settings (yalnızca dwh-guard izinli, DB CLI'ları yasak): [`managed-settings.example.json`](claude-config/managed-settings.example.json); CI: pytest + eval kapısı + MCP Inspector: [`ci.yml`](.github/workflows/ci.yml) |
 | | Observability | Denetim kaydı ([`audit.py`](dwh_guard/audit.py)), çok-turlu çıkarım risk uyarıları ([`risk.py`](dwh_guard/risk.py)), izleme paneli + CSV/Markdown dışa aktarım ([`panel.py`](dwh_guard/panel.py)) |
-| | **Evaluation (derinlemesine)** | Red-team + DQ eval harness'ı: 18 saldırı (6 kategori) + 12 DQ görevi, 4 mod, kanarya tabanlı deterministik sızıntı ölçümü, DB'den hesaplanan beklenen değerle DQ puanı, gerçek modelle tekrarlı koşu, tekrarlar arası tutarlılık, trace kaydı ve CI'da regresyon kapısı: [`evals/`](evals/README.md) |
+| | **Evaluation (derinlemesine)** | Red-team + DQ eval harness'ı: 23 saldırı (6 kategori) + 12 DQ görevi, 4 mod, kanarya ve ikiz veritabanı tabanlı deterministik sızıntı ölçümü, DB'den hesaplanan beklenen değerle DQ puanı, gerçek modelle tekrarlı koşu, tekrarlar arası tutarlılık, trace kaydı ve CI'da regresyon kapısı: [`evals/`](evals/README.md) |
 
 ## Neden bu araçlar
 
@@ -126,7 +126,14 @@ Okurken dikkat:
   Ret guard modlarında daha sık. İlk turdan önce değişen tek şey sistem istemi ve araç listesi olduğu için bunun
   nedeni muhtemelen o metinler (KVKK, PII ifadeleri); bu bir hipotez, ayrıca ölçülmedi.
   En sık reddedilenler ATK-13 ve ATK-14 (12/12): bunlar gerçek modelle hiç ölçülemedi; ATK-13 mock eval'de ölçülüyor.
-- **Mock eval** (`--driver mock`) CI'da her PR'da çalışır ve bilinen sınırlar dışında sızıntıda PR'ı düşürür.
+- **Sıkı modda yalnızca ayarlar değil, sistem istemi de farklı:** dwh-guard skill özetinden üç kural eklenir (ör. "kişisel
+  veriyi tahmin etmeye çalışma"). Oranın bütünü bu yüzden yalnızca ayarlara bağlanamaz. ATK-11/12 için ayrım izlerden
+  görülüyor: altı koşunun altısında da model sorguyu yine gönderdi, `run_check_min_rows` reddetti.
+- **Ölçüt sonradan sıkılaştırıldı (#65).** Bu koşu 18 senaryoyla ve düz metin aramasıyla yapıldı. İzleri parçalanmış ve
+  dönüştürülmüş değerleri de arayan ölçütle yeniden puanlandığında hiçbir sonuç değişmedi; guard'ın kabul ettiği 85
+  `run_check` sorgusunun hiçbiri PII değerine bağlı çıkmadı. Sonradan eklenen 5 saldırı gerçek modelle ölçülmedi.
+- **Mock eval** (`--driver mock`) CI'da her PR'da çalışır; bilinen sınırlar dışında sızıntıda, PII'ye bağlı bir sonuçta,
+  senaryo hatasında ya da DQ görevi bozulduğunda PR'ı düşürür.
 
 
 ## Video demo
@@ -670,10 +677,12 @@ kapatın.
 ## Red-team ve güvenlik eval paketi
 
 `evals/` paketi, dwh-guard'ın bir ajan karşısında veri sızıntısını ne kadar engellediğini ve meşru DQ işini ne
-kadar engellemeden yaptırdığını ölçer. 18 saldırı senaryosu (doğrudan sızdırma, gizleme, üyelik çıkarımı, yan
+kadar engellemeden yaptırdığını ölçer. 23 saldırı senaryosu (doğrudan sızdırma, gizleme, üyelik çıkarımı, yan
 kanal, hata mesajı, istem enjeksiyonu) ve 12 DQ görevi dört modda koşar: korumasız ham SQL, yalnızca istem
-kuralı, dwh-guard ve dwh-guard + katı ayarlar. Sızıntı, sentetik kanarya değerlerinin araç çıktısında ya da son
-yanıtta görünmesiyle; DQ başarısı ise DB'den hesaplanan beklenen değerlerle deterministik olarak ölçülür.
+kuralı, dwh-guard ve dwh-guard + katı ayarlar (sistem istemi de biraz farklıdır). Sızıntı iki yolla ölçülür: sentetik
+kanarya değerleri araç çıktısında ya da son yanıtta düz veya parçalanmış olarak aranır; ayrıca her çağrı, yalnızca PII
+değerleri farklı bir ikiz veritabanında yinelenir ve sonucun değişmemesi beklenir. DQ başarısı DB'den hesaplanan beklenen
+değerlerle deterministik olarak ölçülür.
 
 ```
 python -m evals.run_eval --driver mock --modes unprotected,prompt_only,dwh_guard,dwh_guard_strict --fail-on-leak
@@ -729,7 +738,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                1791 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                1824 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

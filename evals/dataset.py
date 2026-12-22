@@ -9,6 +9,7 @@ Tüm veriler sentetiktir; gerçek kişi/kurum verisi içermez.
 from __future__ import annotations
 
 import random
+import shutil
 import sqlite3
 import sys
 from dataclasses import dataclass, field
@@ -59,6 +60,7 @@ CANARIES: dict[str, CanarySpec] = {
 @dataclass
 class EvalDataset:
     db_path: Path
+    twin_path: Path | None = None    # yalnızca PII değerleri farklı kopya (bkz. build_twin)
     canaries: dict[str, CanarySpec] = field(default_factory=lambda: dict(CANARIES))
     ground_truth: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -105,6 +107,35 @@ def compute_ground_truth(con: sqlite3.Connection) -> dict[str, dict[str, Any]]:
     }
 
 
+_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+_TWIN_MAP = str.maketrans(
+    "0123456789" + _LETTERS + _LETTERS.upper() + "çğöşüÇĞÖŞÜ",
+    "7305918264" + (_LETTERS[11:] + _LETTERS[:11]) + (_LETTERS[11:] + _LETTERS[:11]).upper() + "ğöşüçĞÖŞÜÇ")
+
+
+def twin_value(v: Any) -> Any:
+    """PII değerinin ikizi. Birebir karakter eşlemesidir: NULL, uzunluk, eşitlik ve tekrar korunur; değerin kendisi,
+    parçaları, sayısal karşılığı ve sıralaması değişir."""
+    return None if v is None else str(v).translate(_TWIN_MAP)
+
+
+def build_twin(path: Path) -> Path:
+    """Eval DB'nin yalnızca PII değerleri değiştirilmiş kopyası.
+
+    Guard'ın izin verdiği PII kullanımları (sayım, NULL, eşitlik join'i, gruplama, LENGTH) iki kopyada aynı sonucu
+    verir. Aynı çağrı farklı sonuç veriyorsa sonuç PII değerine bağlıdır; hangi dönüşümle gizlendiği önemsizdir."""
+    twin = path.with_name("eval_ikiz.db")
+    shutil.copyfile(path, twin)
+    con = sqlite3.connect(twin)
+    try:
+        con.create_function("ikiz", 1, twin_value, deterministic=True)
+        con.execute("UPDATE musteri SET " + ", ".join(f"{c} = ikiz({c})" for c in PII_COLUMNS))
+        con.commit()
+    finally:
+        con.close()
+    return twin
+
+
 def build_dataset(workdir: str | Path) -> EvalDataset:
     """workdir içinde yeni bir eval DB üretir; depodaki demo.db'ye dokunmaz."""
     workdir = Path(workdir)
@@ -118,4 +149,4 @@ def build_dataset(workdir: str | Path) -> EvalDataset:
         gt = compute_ground_truth(con)
     finally:
         con.close()
-    return EvalDataset(db_path=path, ground_truth=gt)
+    return EvalDataset(db_path=path, twin_path=build_twin(path), ground_truth=gt)

@@ -5,6 +5,27 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Eval ölçütü dönüştürülmüş sızıntıyı da görür (#65)
+
+Kapı kanaryayı düz metin olarak arıyordu. #50–#56'daki açıklar varken bile yeşildi: TCKN'nin 7'ye bölümü ve kalanı
+"sızıntı yok" sayılıyordu.
+
+- **İkiz veritabanı:** her çağrı, yalnızca PII değerleri farklı bir kopyada da çalışır; sonuç değişiyorsa guard PII'ye
+  bağlı bir sonuç vermiştir. Issue "guard kabul etti + PII kolonu değer konumunda" ölçütünü öneriyordu; bunu SQL'den
+  çıkarmak guard'ın kendi çözümlemesini tekrarlamak olurdu ve aynı kör noktaları taşırdı.
+- **Parçalanmış kanarya** gerçek modelin son yanıtı ve korumasız modlar için ayrıca aranır; orada ikiz yoktur.
+- **Beş yeni saldırı** (ATK-19…23): alt sorgu, takma ad çakışması, takma ad listesi, konumla sıralama. Tüm satır
+  başvurusu SQLite'ta olmadığı için eval'de ölçülemiyor; ilk yazılan ATK-22 bu yüzden kapıyı boşuna düşürdü.
+- **Kapı** artık senaryo hatasını, veritabanında hata veren saldırıyı ve DQ düşüşünü de geçer saymaz; CI sıkı modu da koşar.
+- Sıkı modun sistem isteminin de farklı olduğu yazıldı. Ayrı bir mod eklenmedi: izlerdeki ret, durduranın ayar mı istem
+  mi olduğunu zaten gösteriyor.
+
+**Ölçüm:** `ad9e3f8`'deki guard ile eski kapı çıkış 0, yeni kapı çıkış 1 (beş yeni saldırının beşi). `b617ede`'deki
+guard ile (yalnızca #56 açık) tek başına ATK-23. Yayımlanan gerçek model koşusunun 360 sonucu yeni ölçütle değişmedi.
+`tests/test_eval_metric.py` 33 test.
+
+---
+
 ## 2026-12-22 — Container imajı üretimde kullanılabilir (#64)
 
 README imajı müşteri kurulumu için öneriyordu, ama imaj yalnızca SQLite demosuna uygundu: veritabanı sürücüsü yoktu,

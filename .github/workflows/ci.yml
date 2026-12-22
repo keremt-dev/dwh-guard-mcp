@@ -19,7 +19,7 @@ jobs:
       - name: pytest
         run: python -m pytest -q tests
       - name: Eval kapısı (mock sürücü; bilinen sınırlar dışında sızıntı = hata)
-        run: python -m evals.run_eval --driver mock --fail-on-leak --quiet
+        run: python -m evals.run_eval --driver mock --fail-on-leak --quiet --modes unprotected,prompt_only,dwh_guard,dwh_guard_strict
       - name: Tek komutluk demo (sunucusuz)
         run: python -m dwh_guard.demo --no-serve --quiet
 
