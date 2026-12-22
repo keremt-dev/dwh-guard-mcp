@@ -5,6 +5,25 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Hatalı config ile sunucu başlamaz (#59)
+
+`alowed_schemas` ya da `colum_patterns` gibi tek harflik bir hata şema sınırını ya da bütün PII kurallarını kapatıyor,
+sunucu uyarı vermeden açılıyordu. Yalnızca `risk` bölümü tanımadığı anahtarı reddediyordu.
+
+- Bütün bölümlerde tanınmayan anahtar hatadır; mesaj bütün hataları birlikte, en yakın doğru adla yazar. Değerler
+  mesaja girmez. Panel aynı dosyayı okuduğu için aynı denetimden geçer.
+- Boş `allowed_schemas` ve hiç PII kuralı olmaması hatadır. Bilinçli kullanım için ayrı anahtarlar eklendi
+  (`allow_all_schemas`, `allow_no_pii_rules`); boş liste "sınırsız" anlamına gelmesin istendi.
+- Token'da `allowed_schemas: []` artık hiçbir şema demek; önceden sınırsız sayılıyordu.
+- **Issue'da olmayan üç sessiz hata daha:** YAML'da iki kez yazılan anahtarın ilki kayboluyordu (ör. ikinci
+  `column_patterns`); tırnaklı `include_results: "false"` açık sayılıyordu; `allowed_schemas: dwh` harf harf bölünüyordu.
+
+**Davranış değişikliği:** eski bir config artık başlamayabilir. Mesaj hangi anahtarın düzeltileceğini söyler.
+
+**Ölçüm:** `tests/test_config_validation.py` 58 test (depodaki bütün örnek config'lerin yüklenmesi dahil).
+
+---
+
 ## 2026-12-22 — Bulgu defteri token şema sınırına uyar (#58)
 
 `list_findings` "önceki" kaydı yetki süzgecinden önce ve yalnızca ada göre arıyordu. Başka şemada aynı adlı bir bulgu

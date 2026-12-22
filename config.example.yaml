@@ -1,5 +1,5 @@
 # dwh-guard yapılandırması. ${DEGISKEN} ifadeleri ortam değişkenlerinden okunur;
-# DB şifresi ve tokenlar dosyaya yazılmamalı.
+# DB şifresi ve tokenlar dosyaya yazılmamalı. Tanınmayan ya da iki kez yazılmış anahtarda sunucu başlamaz.
 
 database:
   # SQLAlchemy URL. Örnekler:
@@ -8,7 +8,8 @@ database:
   #   mssql+pyodbc://ai_readonly:${DWH_DB_PASSWORD}@dsn  (pip install pyodbc)
   url: ${DWH_DB_URL}
   # sqlglot_dialect: postgres          # URL'den çıkarılamazsa elle verin
-  allowed_schemas: [dwh, stg]           # ajan yalnızca bu şemaları görür
+  allowed_schemas: [dwh, stg]           # ajan yalnızca bu şemaları görür; boşsa sunucu başlamaz
+  # allow_all_schemas: true             # yalnızca bilinçliyse: DB kullanıcısının gördüğü her şema açılır
   default_schema: dwh                   # şemanın gerçek adı: Oracle, PostgreSQL ve SQL Server'da
                                         # şemasız adlar bu şemayla nitelenip gönderilir
   # Oracle: run_check'te paket/şema adıyla çağrılan fonksiyonlar (DBMS_*, UTL_*, paket.fonksiyon)
@@ -84,7 +85,7 @@ http:
   tokens:
     - label: danisman-1
       token: ${DWH_GUARD_TOKEN_1}
-      # allowed_schemas: [dwh]
+      # allowed_schemas: [dwh]          # [] = hiçbir şema
   # Başarısız 401 denemelerinde IP bazlı hız sınırlama (brute-force koruması)
   auth_rate_limit: 10
   auth_rate_window_s: 60

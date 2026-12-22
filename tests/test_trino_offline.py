@@ -80,12 +80,13 @@ def test_url_credentials_are_url_encoded(tmp_path, monkeypatch):
     monkeypatch.setenv("T_PASS", "S3cr&t!@:/#%")
     p = tmp_path / "c.yaml"
     p.write_text("database:\n  url: trino://${T_USER}:${T_PASS}@h:30094/iceberg/dwh\n"
-                 "  allowed_schemas: [dwh]\naudit: {path: a.jsonl}\n", encoding="utf-8")
+                 "  allowed_schemas: [dwh]\npii: {column_patterns: [tckn]}\naudit: {path: a.jsonl}\n", encoding="utf-8")
     u = make_url(Config.load(p).db_url)
     assert u.username == "ornek-kullanici" and u.password == "S3cr&t!@:/#%" and u.host == "h"
     # URL'nin tamamı tek değişkense kodlanmaz
     monkeypatch.setenv("T_URL", "sqlite:///x.db")
-    p.write_text("database:\n  url: ${T_URL}\naudit: {path: a.jsonl}\n", encoding="utf-8")
+    p.write_text("database:\n  url: ${T_URL}\n  allowed_schemas: [main]\npii: {column_patterns: [tckn]}\n"
+                 "audit: {path: a.jsonl}\n", encoding="utf-8")
     assert Config.load(p).db_url.endswith("x.db")
 
 
@@ -100,7 +101,7 @@ def test_keyring_credentials(tmp_path, monkeypatch):
     monkeypatch.setattr(keyring, "get_credential", lambda svc, user: Cred() if svc == "dwh-trino" else None)
     p = tmp_path / "c.yaml"
     p.write_text("database:\n  url: trino://h:30094/iceberg/dwh\n  credentials: {keyring_service: dwh-trino}\n"
-                 "audit: {path: a.jsonl}\n", encoding="utf-8")
+                 "  allowed_schemas: [dwh]\npii: {column_patterns: [tckn]}\naudit: {path: a.jsonl}\n", encoding="utf-8")
     u = make_url(Config.load(p).db_url)
     assert (u.username, u.password, u.port, u.database) == ("ornek-kullanici", "p@ss&w:rd/", 30094, "iceberg/dwh")
     p.write_text("database:\n  url: trino://h:1/x\n  credentials: {keyring_service: yok}\naudit: {path: a.jsonl}\n",
