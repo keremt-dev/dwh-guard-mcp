@@ -12,7 +12,7 @@ sonuçları döner; ham satır, kişisel veri (PII) ve DB'den gelen serbest meti
 
 | Klasör | İçerik |
 |---|---|
-| `dwh_guard/` | `server.py` (MCP araçları, HTTP/Bearer), `guard.py` (SQL kuralları), `masking.py`, `risk.py`, `audit.py`, `findings.py` (DQ bulgu hafızası), `patterns.py` (DQ kalıp araması), `panel.py` + `panel_static/` (izleme paneli), `demo.py` (tek komutluk demo) |
+| `dwh_guard/` | `server.py` (MCP araçları, HTTP/Bearer), `guard.py` (SQL kuralları), `masking.py`, `risk.py`, `audit.py`, `findings.py` (DQ bulgu hafızası), `patterns.py` (DQ kalıp araması), `panel.py` + `panel_static/` (izleme paneli), `web.py` + `web_static/` (web girişi, oturum, ortak ön yüz), `demo.py` (tek komutluk demo) |
 | `claude-config/` | Claude Code hook'ları, Skill, managed-settings ve MCP örnekleri |
 | `evals/` | Red-team + DQ eval harness'ı; resmi sonuçlar `evals/published/` |
 | `tests/` | pytest; DB container'ı gerektirenler ortam yoksa atlanır |
@@ -64,6 +64,8 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
    (`tests/demo_db.py`, `evals/`) çıktıda görünmemelidir.
 3. Hook'lar kapalı başarısızlıkla (fail-closed) çalışır; hata durumunda çıktı maskesiz geçmemelidir.
 4. Hafızaya (`findings.py`) yalnızca toplu sonuç ve literal'leri maskelenmiş SQL yazılır.
+- Web arayüzleri `web.py`'deki `WebAuth` + `SecurityHeaders` arkasında çalışır; metin DOM'a yalnızca `textContent` ile
+   yazılır, CDN ve satır içi betik/stil kullanılmaz (`tests/test_web_auth.py` denetler).
 
 **Veri ve gizli bilgi**
 

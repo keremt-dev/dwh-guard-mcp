@@ -5,11 +5,14 @@ Güvenlik sınırları
     döndürülmüş kopyalarını (`.1`, `.2`, ...) ve DQ bulgu defterini (`findings.path`) okur.
   * Ayrı süreç, ayrı port (varsayılan 127.0.0.1:8766) ve AYRI admin token'ı (`panel.tokens`).
     MCP danışman token'ları (`http.tokens`) paneli açamaz; iki liste çakışırsa panel başlamaz.
-  * `/health` dışındaki her yol kimlik doğrulama ister (Basic: parola=token, ya da Bearer).
+  * Sayfalar ve API kimlik doğrulama ister: tarayıcıda giriş sayfası + oturum çerezi, betiklerde Bearer ya da
+    Basic (parola = token). Yalnızca `/health` ve giriş sayfasının dosyaları açıktır (bkz. web.py).
   * Denetim kaydındaki `result` alanı hiç okunmaz/gösterilmez. SQL metnindeki TÜM literal'ler ve
     yorumlar `?` / `/*…*/` ile değiştirilir; serbest metinler (`reason`, `purpose`, client
-    etiketi) `masking.py` ile maskelenir ve tırnak içi değerler gizlenir. Temizlik okuma
-    anında yapılır; ham kayıt bellekte tutulmaz.
+    etiketi) `masking.py` ile maskelenir ve tırnak içi değerler gizlenir (redact.py). Temizlik okuma
+    anında yapılır; ham kayıt bellekte tutulmaz. Arama da temizlenmiş metinde yapılır: ekranda görünmeyen bir
+    değer aranarak "var mı" diye yoklanamaz.
+  * Hiçbir ayar buradan değiştirilemez; "Koruma durumu" config'i okur ve token değerlerini hiç göstermez.
 
 Çalıştırma:
   python -m dwh_guard.panel --config config.yaml                 # http://127.0.0.1:8766
@@ -17,33 +20,46 @@ Güvenlik sınırları
 from __future__ import annotations
 
 import argparse
-import base64
-import csv
-import io
 import hmac
 import ipaddress
 import json
 import re
 import sys
 import threading
-import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-
 from .audit import AuditLog
 from .config import _DIALECTS, _expand, _list, log_base, read_config
 from .console import utf8_output
+from .dq_report import findings_csv, findings_markdown, findings_view, md_cell as _md, md_table as _md_table, to_csv
+from .findings import FindingStore
 from .masking import mask_text
+from .panel_status import access_rows, attention, protection_rows
+from .patterns import fold
+from .redact import redact_sql, redact_text, sql_literals
 from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
-from .server import BearerAuth
+from .web import SecurityHeaders, StaticFile, WebAuth, match_token
 
 STATIC_DIR = Path(__file__).resolve().parent / "panel_static"
 TOOL_STATUSES = ("ok", "rejected", "error")
-AUTH_EVENTS = ("auth_failed", "auth_rate_limited", "panel_auth_failed", "panel_auth_rate_limited")
+AUTH_EVENTS = ("auth_failed", "auth_rate_limited", "panel_auth_failed", "panel_auth_rate_limited",
+               "panel_origin_rejected")
+PAGES = ("/", "/olaylar", "/bulgular", "/koruma")
+_RISK_KEY = re.compile(r"[0-9a-f]{12}")
+_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_$]{0,63}){0,2}")
+# Ekrandaki Türkçe karşılıklar aramada da bulunur (app.js'teki STATUS, SIGNAL ve AUTH metinleri).
+_SEARCH_LABELS = {
+    "ok": "çalıştı", "rejected": "reddedildi", "error": "hata", "risk_alert": "risk uyarısı",
+    "rejections": "art arda ret", "literal_variants": "aynı kalıp, farklı değerler",
+    "filtered_checks": "aynı tabloya çok sayıda filtreli kontrol", "k_anonymity_hits": "küçük grup sınırı",
+    "auth_failed": "danışman girişi başarısız", "auth_rate_limited": "danışman girişi engellendi (hız sınırı)",
+    "panel_auth_failed": "panel girişi başarısız", "panel_auth_rate_limited": "panel girişi engellendi (hız sınırı)",
+    "panel_origin_rejected": "başka siteden gelen istek reddedildi",
+}
 _MAX_LINE = 1024 * 1024       # bundan uzun satır (bozuk/kötü niyetli) atlanır
 
 
@@ -59,6 +75,7 @@ class PanelConfig:
     recent_limit: int = 200
     dialect: str | None = None                  # SQL'i gizlerken kullanılan sqlglot lehçesi
     findings_path: str = ""                     # DQ bulgu defteri (hafıza); salt-okunur gösterilir
+    config_path: str = ""                       # "Koruma durumu" config'i buradan okur
 
     @staticmethod
     def load(path: str | Path) -> "PanelConfig":
@@ -117,126 +134,8 @@ class PanelConfig:
             dialect=str(dialect) if dialect else None,
             findings_path=resolve((_expand(raw.get("findings") or {})).get("path")
                                   or str(Path(audit_path).with_name("findings.jsonl"))),
+            config_path=str(Path(path).resolve()),
         )
-
-
-# ---------------------------------------------------------------- temizleme
-def _literal_token_types() -> set:
-    from sqlglot.tokens import TokenType
-    names = ("STRING", "NUMBER", "NATIONAL_STRING", "RAW_STRING", "HEREDOC_STRING", "HEX_STRING",
-             "BIT_STRING", "BYTE_STRING", "UNICODE_STRING", "NATIONAL_RAW_STRING")
-    return {getattr(TokenType, n) for n in names if hasattr(TokenType, n)}
-
-
-_LITERALS = _literal_token_types()
-_FALLBACK_COMMENT = re.compile(r"--[^\n]*|/\*.*?(?:\*/|$)", re.DOTALL)
-_FALLBACK_STRING = re.compile(r"[NnXxBbEeUu]?'(?:[^']|'')*(?:'|$)", re.DOTALL)
-_DIGITS = re.compile(r"(?<![A-Za-z_])\d+(?:\.\d+)?")
-
-
-_FALLBACK_QUOTED_ID = re.compile(r'"(?:[^"]|"")*(?:"|$)|`[^`]*(?:`|$)|\[[^\]]*(?:\]|$)', re.DOTALL)
-_PLAIN_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$]{0,127}$")
-
-
-def _tokenizer(dialect: str | None):
-    if dialect:
-        from sqlglot.dialects import Dialect
-        try:
-            return Dialect.get_or_raise(dialect).tokenizer()
-        except Exception:
-            pass
-    from sqlglot.tokens import Tokenizer
-    return Tokenizer()
-
-
-def _scan_sql(sql: str, dialect: str | None = None) -> tuple[str, set[str]]:
-    """Literal'leri `?`, yorumları `/*…*/` yapar ve gizlenen değerleri döndürür. Tırnaklı bir
-    tanımlayıcı düz tanımlayıcı biçiminde değilse (boşluk vb. içeriyorsa) değer sayılıp gizlenir:
-    ör. Trino'da yanlışlıkla `ad = "Ahmet Yilmaz"` yazılması. MySQL/BigQuery gibi lehçelerde çift
-    tırnak zaten metin değeridir; bu yüzden ayrıştırma yapılandırmadaki lehçeyle yapılır."""
-    values: set[str] = set()
-    try:
-        from sqlglot.tokens import TokenType
-        tokens = _tokenizer(dialect).tokenize(sql)
-        out: list[str] = []
-        pos = 0
-        for t in tokens:
-            gap = sql[pos:t.start]
-            out.append(gap if not gap.strip() else " /*…*/ ")
-            if t.token_type in _LITERALS:
-                out.append("?")
-                values.add(t.text)
-            elif t.token_type == TokenType.IDENTIFIER and not _PLAIN_IDENT.match(t.text):
-                out.append("?")
-                values.add(t.text)
-            else:
-                out.append(sql[t.start:t.end + 1])
-            pos = t.end + 1
-        tail = sql[pos:]
-        out.append(tail if not tail.strip() else " /*…*/")
-        return "".join(out), values
-    except Exception:
-        text = _FALLBACK_COMMENT.sub(" /*…*/ ", sql)
-        for rx in (_FALLBACK_STRING, _FALLBACK_QUOTED_ID):
-            for m in rx.finditer(text):
-                values.add(m.group(0).strip("'\"`[]"))
-        text = _FALLBACK_STRING.sub("?", text)
-        text = _FALLBACK_QUOTED_ID.sub(
-            lambda m: m.group(0) if _PLAIN_IDENT.match(m.group(0)[1:-1] or "-") else "?", text)
-        text = _DIGITS.sub("?", text)
-        return text, values
-
-
-def redact_sql(sql: str, dialect: str | None = None) -> tuple[str, int]:
-    """SQL'deki tüm literal'leri `?`, yorumları `/*…*/` yapar. Biçim (boşluklar, tanımlayıcılar)
-    korunur. sqlglot ayrıştıramazsa (ör. kapanmamış tırnak) düzenli ifadeyle aynı işi yapar.
-    Ardından masking.py son savunma olarak uygulanır. (metin, maskelenen öğe sayısı) döner."""
-    if not sql:
-        return "", 0
-    text, _ = _scan_sql(sql, dialect)
-    return mask_text(text)
-
-
-def sql_literals(sql: str, dialect: str | None = None) -> set[str]:
-    """SQL'deki metin değerleri (red/hata nedeninde ve purpose'ta da gizlenmek üzere)."""
-    if not sql:
-        return set()
-    return {v for v in _scan_sql(sql, dialect)[1] if len(v.strip()) >= 2}
-
-
-_SQUOTED = re.compile(r"'[^'\n]*'")
-_DQUOTED = re.compile(r'"[^"\n]*"|`[^`\n]*`')
-_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_.$]{0,127}$")
-_LONG_DIGITS = re.compile(r"\d{4,}")
-_RISK_KEY = re.compile(r"[0-9a-f]{12}")
-_TABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,63}(?:\.[A-Za-z_][A-Za-z0-9_$]{0,63}){0,2}")
-
-
-def redact_text(text: Any, literals: set[str] | frozenset[str] = frozenset()) -> tuple[str, int]:
-    """Serbest metin (red/hata nedeni, purpose): masking.py, aynı kaydın SQL'indeki değerler
-    (`literals`), tırnak içinde düz tanımlayıcı OLMAYAN her şey ve 4+ haneli sayılar gizlenir. Guard mesajları kolon/alias adlarını tırnakla verir; bunlar okunur kalır. DB hata
-    mesajları ve bazı guard mesajları SQL'deki değeri geri yazar (ör. `Cannot cast 'Ayse'`);
-    `literals` bu yolu kapatır."""
-    if text is None:
-        return "", 0
-    masked, n = mask_text(str(text))
-    # Değerler maskeden SONRA aranır (maskelenmiş hâlleriyle birlikte): böylece maskeleme etiketi
-    # ([MASKED:TCKN] vb.) korunur, kısmen maskelenen bir değerin kalan kısmı da gizlenir.
-    variants = {v for lit in literals for v in (lit, mask_text(lit)[0]) if len(v.strip()) >= 2}
-    for v in sorted(variants, key=len, reverse=True):
-        if v.startswith("[MASKED:") and v.endswith("]"):
-            continue                       # yalnızca maske etiketinden ibaret: zaten gizli
-        masked = re.sub(r"(?<!\w)" + re.escape(v) + r"(?!\w)", "?", masked, flags=re.IGNORECASE)
-
-    def keep_ident(m: re.Match) -> str:
-        q = m.group(0)
-        inner = q[1:-1]
-        return q if _IDENT.match(inner) or inner.startswith("[MASKED:") else f"{q[0]}?{q[-1]}"
-
-    masked = _SQUOTED.sub(keep_ident, masked)
-    masked = _DQUOTED.sub(keep_ident, masked)
-    masked = _LONG_DIGITS.sub("?", masked)
-    return masked[:500], n
 
 
 def _num(v: Any, kind=float) -> Any:
@@ -412,10 +311,11 @@ def _bucket_seconds(span_s: float) -> int:
 
 def select_events(events: list[dict], *, range_: str = "24h", since: str | None = None,
                   until: str | None = None, client: str | None = None, tool: str | None = None,
-                  status: str | None = None, now: datetime | None = None
+                  status: str | None = None, query: str | None = None, now: datetime | None = None
                   ) -> tuple[datetime | None, datetime | None, list[dict], list[dict]]:
     """Zaman aralığı ve filtreler: (başlangıç, bitiş, aralıktaki olaylar, filtreye uyanlar).
-    `status`: ok / rejected / error, `auth` (yalnızca giriş olayları) ya da `risk` (yalnızca risk uyarıları)."""
+    `status`: ok / rejected / error, `auth` (yalnızca giriş olayları) ya da `risk` (yalnızca risk uyarıları).
+    `query`: bütün sözcükleri temizlenmiş metinde geçen olaylar."""
     now = now or datetime.now(timezone.utc)
     t_from = _parse_ts(since) if since else None
     t_to = _parse_ts(until) if until else None
@@ -425,8 +325,12 @@ def select_events(events: list[dict], *, range_: str = "24h", since: str | None 
     hi = t_to.timestamp() if t_to else float("inf")
     in_range = [e for e in events if lo <= e["_t"] <= hi]
 
+    words = fold(query or "").split()
+
     def match(e: dict) -> bool:
         if client and e.get("client") != client:
+            return False
+        if words and not all(w in _haystack(e) for w in words):
             return False
         if e["event"] == "tool_call":
             return (not tool or e["tool"] == tool) and (not status or e["status"] == status)
@@ -440,16 +344,36 @@ def select_events(events: list[dict], *, range_: str = "24h", since: str | None 
     return t_from, t_to, in_range, [e for e in in_range if match(e)]
 
 
+def _haystack(e: dict) -> str:
+    if "_ara" not in e:
+        parts = [e["event"], e.get("client"), e.get("tool"), e.get("reason"), e.get("signal"), e.get("remote"),
+                 e.get("path"), *(e.get("tables") or []), *(e.get("args") or {}).values(),
+                 *(_SEARCH_LABELS.get(e.get(k)) for k in ("event", "status", "signal"))]
+        e["_ara"] = fold(" ".join(str(p) for p in parts if p not in (None, "")))
+    return e["_ara"]
+
+
+def list_events(events: list[dict], *, page: int = 1, limit: int = 25, **filters: Any) -> dict:
+    """Filtreye uyan olayların bir sayfası, en yeni önce."""
+    sel = select_events(events, **filters)[3]
+    pages = max(1, -(-len(sel) // limit))
+    page = max(1, min(page, pages))
+    end = len(sel) - (page - 1) * limit
+    return {"olaylar": [_public(e) for e in reversed(sel[max(0, end - limit):end])],
+            "toplam": len(sel), "sayfa": page, "sayfa_sayisi": pages, "adet": limit}
+
+
 def _public(e: dict) -> dict:
     return {k: v for k, v in e.items() if not k.startswith("_")}
 
 
 def summarize(events: list[dict], *, range_: str = "24h", since: str | None = None,
               until: str | None = None, client: str | None = None, tool: str | None = None,
-              status: str | None = None, limit: int = 200, now: datetime | None = None) -> dict:
+              status: str | None = None, query: str | None = None, limit: int = 200,
+              now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     t_from, t_to, in_range, sel = select_events(events, range_=range_, since=since, until=until,
-                                                client=client, tool=tool, status=status, now=now)
+                                                client=client, tool=tool, status=status, query=query, now=now)
     clients = sorted({e["client"] for e in in_range if e["event"] in ("tool_call", "risk_alert")})
     tools = sorted({e["tool"] for e in in_range if e["event"] == "tool_call"})
     calls = [e for e in sel if e["event"] == "tool_call"]
@@ -501,6 +425,12 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
 
     recent = [_public(e) for e in reversed(sel[-max(1, limit):])]
 
+    client_rows = breakdown("client")
+    last_call = {e["client"]: e["ts"] for e in calls}
+    alerts_by = Counter(e["client"] for e in risks)
+    for r in client_rows:
+        r.update(risk=alerts_by[r["ad"]], son=last_call[r["ad"]])
+
     # Risk: danışman bazında sinyal sayıları ve durdurulan (throttle) çağrılar
     risk_acc: dict[str, Counter] = defaultdict(Counter)
     risk_last: dict[str, str] = {}
@@ -534,7 +464,7 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
         },
         "zaman_serisi": series,
         "araclar": breakdown("tool"),
-        "clientlar": breakdown("client"),
+        "clientlar": client_rows,
         "red_nedenleri": [{"arac": t, "neden": r, "adet": c} for (t, r), c in reasons.most_common(25)],
         "hata_nedenleri": [{"arac": t, "neden": r, "adet": c} for (t, r), c in errors.most_common(25)],
         "giris_olaylari": [{"olay": ev, "ip": ip, "adet": c}
@@ -551,45 +481,19 @@ _CSV_COLUMNS = ("zaman", "olay", "danisman", "arac", "durum", "durduruldu", "sin
                 "tablolar", "neden", "amac", "sql", "maskelenen", "sure_ms", "ip", "yol")
 
 
-def _csv_cell(v: Any) -> Any:
-    """Metin hücresi =, +, -, @ ile başlıyorsa Excel/LibreOffice formül olarak çalıştırmasın."""
-    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
-        return "'" + v
-    return v
-
-
 def export_csv(sel: list[dict]) -> str:
     """Filtreye uyan TEMİZLENMİŞ olaylar; panelde görünenden fazlası yok (result/literal yok)."""
-    buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=_CSV_COLUMNS, extrasaction="ignore", lineterminator="\r\n")
-    w.writeheader()
+    rows = []
     for e in sel[-_EXPORT_MAX_ROWS:]:
         args = e.get("args") or {}
-        row = {"zaman": e["ts"], "olay": e["event"], "danisman": e.get("client"), "arac": e.get("tool"),
-               "durum": e.get("status"), "durduruldu": "evet" if e.get("throttled") else "",
-               "sinyal": e.get("signal"), "adet": e.get("count"), "esik": e.get("threshold"),
-               "aksiyon": e.get("action"), "tablolar": " ".join(e.get("tables") or []),
-               "neden": e.get("reason"), "amac": args.get("purpose"), "sql": args.get("sql"),
-               "maskelenen": e.get("masked_items"), "sure_ms": e.get("duration_ms"),
-               "ip": e.get("remote"), "yol": e.get("path")}
-        w.writerow({k: _csv_cell(v) for k, v in row.items()})
-    return "﻿" + buf.getvalue()
-
-
-def _md(v: Any) -> str:
-    """Markdown tablo hücresi: satır sonu, |, ` ve HTML açılı parantezleri etkisizleştirilir."""
-    if v is None or v == "":
-        return "—"
-    t = str(v).replace("\r", " ").replace("\n", " ").replace("|", "\\|").replace("`", "'")
-    return t.replace("<", "&lt;").replace(">", "&gt;")
-
-
-def _md_table(head: list[str], rows: list[list[Any]]) -> list[str]:
-    if not rows:
-        return ["_Kayıt yok._", ""]
-    out = ["| " + " | ".join(head) + " |", "|" + "|".join("---" for _ in head) + "|"]
-    out += ["| " + " | ".join(_md(c) for c in r) + " |" for r in rows]
-    return out + [""]
+        rows.append({"zaman": e["ts"], "olay": e["event"], "danisman": e.get("client"), "arac": e.get("tool"),
+                     "durum": e.get("status"), "durduruldu": "evet" if e.get("throttled") else "",
+                     "sinyal": e.get("signal"), "adet": e.get("count"), "esik": e.get("threshold"),
+                     "aksiyon": e.get("action"), "tablolar": " ".join(e.get("tables") or []),
+                     "neden": e.get("reason"), "amac": args.get("purpose"), "sql": args.get("sql"),
+                     "maskelenen": e.get("masked_items"), "sure_ms": e.get("duration_ms"),
+                     "ip": e.get("remote"), "yol": e.get("path")})
+    return to_csv(_CSV_COLUMNS, rows)
 
 
 def export_markdown(d: dict, *, viewer: str | None, filters: dict, now: datetime | None = None) -> str:
@@ -633,104 +537,6 @@ def export_markdown(d: dict, *, viewer: str | None, filters: dict, now: datetime
 
 
 # ---------------------------------------------------------------- HTTP
-_SEC_HEADERS = [
-    (b"cache-control", b"no-store"),
-    (b"x-content-type-options", b"nosniff"),
-    (b"x-frame-options", b"DENY"),
-    (b"referrer-policy", b"no-referrer"),
-    (b"cross-origin-opener-policy", b"same-origin"),
-    (b"cross-origin-resource-policy", b"same-origin"),
-    (b"content-security-policy",
-     b"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
-     b"frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
-]
-
-
-async def _send_json(send, status: int, obj: Any, extra: list | None = None) -> None:
-    body = json.dumps(obj, ensure_ascii=False).encode()
-    await send({"type": "http.response.start", "status": status,
-                "headers": [(b"content-type", b"application/json; charset=utf-8"), *(extra or [])]})
-    await send({"type": "http.response.body", "body": body})
-
-
-class SecurityHeaders:
-    """Her yanıta güvenlik başlıklarını ekler; `panel.allowed_hosts` doluysa Host başlığını denetler
-    (DNS rebinding)."""
-
-    def __init__(self, app, allowed_hosts: list[str] | None = None):
-        self.app = app
-        self.allowed_hosts = {h.lower() for h in (allowed_hosts or [])}
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            return await self.app(scope, receive, send)
-
-        async def wrapped(msg):
-            if msg["type"] == "http.response.start":
-                names = {k.lower() for k, _ in msg.get("headers", [])}
-                msg = {**msg, "headers": [*msg.get("headers", []),
-                                          *[h for h in _SEC_HEADERS if h[0] not in names]]}
-            await send(msg)
-
-        if self.allowed_hosts:
-            headers = {k.lower(): v for k, v in scope.get("headers", [])}
-            host = headers.get(b"host", b"").decode("latin-1").lower()
-            if host not in self.allowed_hosts:
-                return await _send_json(wrapped, 421, {"error": "misdirected_request"})
-        if scope.get("path") == "/health" and scope.get("method") == "GET":
-            return await _send_json(wrapped, 200, {"status": "ok"})
-        await self.app(scope, receive, wrapped)
-
-
-class PanelAuth(BearerAuth):
-    """Basic (parola = admin token; kullanıcı adı yok sayılır) ya da Bearer admin token.
-    Hız sınırı mantığı BearerAuth'tan gelir; başarısız denemeler panel denetim kaydına yazılır."""
-
-    def __init__(self, app, tokens: dict[str, str], audit: AuditLog, rate_limit: int, rate_window_s: int):
-        super().__init__(app, tokens, audit, rate_limit=rate_limit, rate_window_s=rate_window_s)
-
-    def _presented(self, scope) -> str | None:
-        """None = Authorization başlığı yok; "" = başlık var ama çözülemedi (deneme sayılır)."""
-        headers = {k.lower(): v for k, v in scope.get("headers", [])}
-        auth = headers.get(b"authorization", b"").decode("latin-1").strip()
-        if not auth:
-            return None
-        scheme, _, cred = auth.partition(" ")
-        if scheme.lower() == "bearer":
-            return cred.strip()
-        if scheme.lower() == "basic":
-            try:
-                decoded = base64.b64decode(cred.strip(), validate=True).decode("utf-8")
-            except (ValueError, UnicodeDecodeError):
-                return ""
-            return decoded.partition(":")[2]
-        return ""
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            return await self.app(scope, receive, send)
-        ip = str((scope.get("client") or ("?", 0))[0])
-        now = time.monotonic()
-        if self._check_rate_limited(ip, now):
-            self.audit.write("panel_auth_rate_limited", remote=ip, path=scope.get("path"))
-            return await _send_json(send, 429, {"error": "too_many_requests"},
-                                    [(b"retry-after", str(self.rate_window_s).encode())])
-        presented = self._presented(scope)
-        label = None
-        if presented:
-            for tok, lab in self.tokens.items():
-                if hmac.compare_digest(tok.encode(), presented.encode()):
-                    label = lab
-        if label is None:
-            if presented is not None:      # tarayıcının ilk (başlıksız) isteği deneme sayılmaz
-                self._record_failure(ip, now)
-                self.audit.write("panel_auth_failed", remote=ip, path=scope.get("path"))
-            return await _send_json(send, 401, {"error": "unauthorized"},
-                                    [(b"www-authenticate", b'Basic realm="dwh-guard panel", charset="UTF-8"')])
-        scope = {**scope, "state": {**(scope.get("state") or {}), "panel_user": label}}
-        await self.app(scope, receive, send)
-
-
 class _PanelAuditLog(AuditLog):
     """Panel kaydı yazılamazsa (ör. denetim klasörü container'a salt-okunur bağlı) panel çalışmaya
     devam eder; giriş/başarısız deneme kaydedilemediği bir kez stderr'e yazılır."""
@@ -747,40 +553,6 @@ class _PanelAuditLog(AuditLog):
                       "panel.audit_path'i yazılabilir bir yola verin.", file=sys.stderr)
 
 
-_SAFE_LITERAL = re.compile(r"^[A-ZÇĞİÖŞÜ_]{1,20}$")
-
-
-def _finding_value(v: Any) -> Any:
-    """Bulgu sonucundaki değer: sayı, mantıksal, boş ve tarih aynen; ajanın yazdığı kısa BÜYÜK HARF
-    etiketler ('OK', 'HATA') aynen; diğer metinler gösterilmez."""
-    if v is None or isinstance(v, (bool, int, float)):
-        return v
-    if isinstance(v, str) and (_SAFE_LITERAL.match(v) or re.match(r"^\d{4}-\d{2}-\d{2}", v)):
-        return v
-    return "[metin]"
-
-
-def findings_view(path: str | Path, dialect: str | None = None, limit: int = 100) -> dict:
-    """DQ bulgu defterinin panel için temizlenmiş görünümü (yalnızca toplu sonuçlar)."""
-    from .findings import FindingStore
-
-    p = Path(path)
-    if not p.exists():
-        return {"bulgular": [], "toplam": 0, "kesildi": False}
-    out = FindingStore(p, create_dir=False).list(limit=limit)
-    rows = []
-    for r in out["bulgular"]:
-        sql, _ = redact_sql(str(r.get("sql", ""))[:20000], dialect)
-        rows.append({
-            "ts": r.get("ts"), "client": mask_text(str(r.get("client", "")))[0],
-            "ad": mask_text(str(r.get("ad", "")))[0], "tablolar": r.get("tablolar", []),
-            "sonuc": {str(k): _finding_value(v) for k, v in (r.get("sonuc") or {}).items()},
-            "degisim": {str(k): v for k, v in (r.get("degisim") or {}).items() if isinstance(v, (int, float))},
-            "sql": sql,
-        })
-    return {"bulgular": rows, "toplam": out["toplam"], "kesildi": out["kesildi"]}
-
-
 def build_panel_app(cfg: PanelConfig):
     from starlette.applications import Starlette
     from starlette.requests import Request
@@ -789,69 +561,111 @@ def build_panel_app(cfg: PanelConfig):
 
     reader = AuditReader(cfg.audit_path, cfg.panel_audit_path, dialect=cfg.dialect)
     panel_audit = _PanelAuditLog(cfg.panel_audit_path, include_results=False)
-    static = {name: (STATIC_DIR / name).read_bytes() for name in ("index.html", "app.js", "app.css")}
-    ctypes = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; charset=utf-8",
-              "app.css": "text/css; charset=utf-8"}
+    findings = FindingStore(cfg.findings_path or Path(cfg.audit_path).with_name("findings.jsonl"), create_dir=False)
+    index = StaticFile(STATIC_DIR / "index.html")
 
-    def page(name: str):
-        async def handler(request: Request) -> Response:
-            if name == "index.html":
-                panel_audit.write("panel_view", viewer=request.scope["state"].get("panel_user"),
-                                  remote=request.client.host if request.client else "?")
-            return Response(static[name], media_type=ctypes[name].split(";")[0],
-                            headers={"content-type": ctypes[name]})
-        return handler
+    def viewer(request: Request) -> str:
+        return request.scope["state"]["user"]
+
+    def log(event: str, request: Request, **fields: Any) -> None:
+        panel_audit.write(event, viewer=viewer(request), remote=request.client.host if request.client else "?", **fields)
+
+    def filters_of(request: Request) -> dict[str, str | None]:
+        q = request.query_params
+        return {"range_": q.get("range") or "24h", **{k: q.get(k) or None for k in (
+            "since", "until", "client", "tool", "status")}, "query": (q.get("q") or "")[:200] or None}
+
+    def number(request: Request, name: str, default: int, top: int) -> int:
+        try:
+            return max(1, min(int(request.query_params.get(name, default)), top))
+        except ValueError:
+            return default
+
+    def download(body: str, name: str, fmt: str) -> Response:
+        ctype = {"csv": "text/csv", "md": "text/markdown"}[fmt] + "; charset=utf-8"
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+        return Response(body.encode("utf-8"), headers={
+            "content-type": ctype, "content-disposition": f'attachment; filename="dwh-guard-{name}-{stamp}.{fmt}"'})
+
+    async def page(request: Request) -> Response:
+        log("panel_view", request, page=request.url.path)
+        return index
 
     async def api_summary(request: Request) -> Response:
-        q = request.query_params
-        try:
-            limit = max(1, min(int(q.get("limit", cfg.recent_limit)), cfg.recent_limit))
-        except ValueError:
-            limit = cfg.recent_limit
+        f = filters_of(request)
         events, info = reader.read()
-        data = summarize(events, range_=q.get("range", "24h"), since=q.get("since") or None,
-                         until=q.get("until") or None, client=q.get("client") or None,
-                         tool=q.get("tool") or None, status=q.get("status") or None, limit=limit)
+        data = summarize(events, limit=number(request, "limit", cfg.recent_limit, cfg.recent_limit), **f)
+        in_range = select_events(events, range_=f["range_"], since=f["since"], until=f["until"])[2]
+        data["ilgi"] = attention(in_range, protection_rows(cfg.config_path)[0], info["okunamayan_satir"])
         data["kaynak"] = info
-        data["izleyen"] = request.scope["state"].get("panel_user")
+        data["izleyen"] = viewer(request)
         return JSONResponse(data)
 
+    async def api_events(request: Request) -> Response:
+        events, _ = reader.read()
+        f = filters_of(request)
+        out = list_events(events, page=number(request, "page", 1, 10**6), limit=number(request, "limit", 25, 200), **f)
+        in_range = select_events(events, range_=f["range_"], since=f["since"], until=f["until"])[2]
+        out["secenekler"] = {
+            "clientlar": sorted({e["client"] for e in in_range if e["event"] in ("tool_call", "risk_alert")}),
+            "araclar": sorted({e["tool"] for e in in_range if e["event"] == "tool_call"})}
+        # İstemci sonraki sayfaları bu ana kadar ister: araya giren yeni olay sayfaları kaydırmasın.
+        out["an"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+        return JSONResponse(out)
+
     async def api_export(request: Request) -> Response:
-        q = request.query_params
-        fmt = q.get("format", "csv")
+        fmt = request.query_params.get("format", "csv")
         if fmt not in ("csv", "md"):
             return JSONResponse({"error": "format csv ya da md olmalı"}, status_code=400)
-        filters = {k: q.get(k) or None for k in ("range", "since", "until", "client", "tool", "status")}
+        f = filters_of(request)
+        shown = {("range" if k == "range_" else k): v for k, v in f.items() if v}
         events, _ = reader.read()
-        now = datetime.now(timezone.utc)
-        viewer = request.scope["state"].get("panel_user")
-        panel_audit.write("panel_export", viewer=viewer, format=fmt,
-                          remote=request.client.host if request.client else "?",
-                          filters={k: v for k, v in filters.items() if v})
-        kw = dict(range_=filters["range"] or "24h", since=filters["since"], until=filters["until"],
-                  client=filters["client"], tool=filters["tool"], status=filters["status"], now=now)
-        stamp = now.strftime("%Y%m%d-%H%M")
+        # Arama metni kayda yazılmaz: BT yanlışlıkla bir kişinin bilgisini aramış olabilir.
+        log("panel_export", request, format=fmt, filters={k: v for k, v in shown.items() if k != "query"})
         if fmt == "csv":
-            body = export_csv(select_events(events, **kw)[3])
-            ctype, name = "text/csv; charset=utf-8", f"dwh-guard-denetim-{stamp}.csv"
-        else:
-            body = export_markdown(summarize(events, limit=1, **kw), viewer=viewer, filters=filters, now=now)
-            ctype, name = "text/markdown; charset=utf-8", f"dwh-guard-denetim-{stamp}.md"
-        return Response(body.encode("utf-8"), media_type=ctype.split(";")[0],
-                        headers={"content-type": ctype, "content-disposition": f'attachment; filename="{name}"'})
+            return download(export_csv(select_events(events, **f)[3]), "denetim", fmt)
+        shown["query"] = redact_text(shown.get("query"))[0]
+        return download(export_markdown(summarize(events, limit=1, **f), viewer=viewer(request), filters=shown),
+                        "denetim", fmt)
+
+    def findings_of(request: Request) -> dict:
+        q = request.query_params
+        return findings_view(findings.history(), cfg.dialect, query=(q.get("q") or "")[:200], trend=q.get("trend") or "")
 
     async def api_findings(request: Request) -> Response:
-        return JSONResponse(findings_view(cfg.findings_path, cfg.dialect) if cfg.findings_path
-                            else {"bulgular": [], "toplam": 0, "kesildi": False})
+        return JSONResponse(findings_of(request))
 
-    routes = [Route("/", page("index.html")), Route("/app.js", page("app.js")),
-              Route("/app.css", page("app.css")), Route("/api/summary", api_summary),
-              Route("/api/export", api_export), Route("/api/findings", api_findings)]
-    app = Starlette(routes=routes)
-    return SecurityHeaders(
-        PanelAuth(app, cfg.tokens, panel_audit, cfg.auth_rate_limit, cfg.auth_rate_window_s),
-        allowed_hosts=cfg.allowed_hosts,
-    )
+    async def api_findings_export(request: Request) -> Response:
+        fmt = request.query_params.get("format", "csv")
+        if fmt not in ("csv", "md"):
+            return JSONResponse({"error": "format csv ya da md olmalı"}, status_code=400)
+        view = findings_of(request)
+        log("panel_export", request, format=fmt, content="findings")
+        return download(findings_csv(view) if fmt == "csv" else findings_markdown(view, viewer=viewer(request)),
+                        "bulgular", fmt)
+
+    async def api_protection(request: Request) -> Response:
+        rows, note = protection_rows(cfg.config_path)
+        return JSONResponse({"ayarlar": rows, "guncelleme" if rows else "hata": note,
+                             "erisimler": access_rows(cfg.config_path, reader.read()[0])})
+
+    async def api_me(request: Request) -> Response:
+        return JSONResponse({"kullanici": viewer(request)})
+
+    app = Starlette(routes=[
+        *[Route(p, page) for p in PAGES],
+        Route("/app.js", StaticFile(STATIC_DIR / "app.js"), methods=["GET"]),
+        Route("/api/me", api_me), Route("/api/summary", api_summary), Route("/api/events", api_events),
+        Route("/api/export", api_export), Route("/api/findings", api_findings),
+        Route("/api/findings/export", api_findings_export), Route("/api/protection", api_protection)])
+
+    def verify(token: str) -> str | None:
+        tok = match_token(cfg.tokens, token)
+        return cfg.tokens[tok] if tok is not None else None
+
+    auth = WebAuth(app, verify, panel_audit, cookie="dwh_guard_panel", event="panel", pages=PAGES,
+                   rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)
+    return SecurityHeaders(auth, allowed_hosts=cfg.allowed_hosts)
 
 
 def _is_loopback(host: str) -> bool:

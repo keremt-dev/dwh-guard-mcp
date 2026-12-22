@@ -5,6 +5,30 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Web arayüzü 1/4: izleme paneli yenilendi
+
+Onaylanan arayüz taslağının ilk aşaması. Tek sayfalık panel dört sayfaya ayrıldı: Genel bakış, Olaylar, Bulgular,
+Koruma durumu. Sıradaki aşamalar: danışman çalışma alanı, çoklu bağlantı, yönetim uygulaması.
+
+- **Ortak katman:** giriş, oturum, Origin denetimi ve hız sınırı `web.py`'de; üç arayüz de bunu kullanacak. `BearerAuth`
+  buraya taşındı. Kayıt temizliği `redact.py`'ye, bulgu geçmişi `dq_report.py`'ye ayrıldı.
+- **Karar:** 401 yanıtı artık `WWW-Authenticate: Basic` göndermez; yoksa tarayıcı giriş sayfasının önüne kendi penceresini
+  açar. Basic başlığını kendisi gönderen betikler çalışmaya devam eder.
+- **Karar:** arama ham kayıtta değil temizlenmiş metinde yapılır. Ham kayıtta arama, kimlik numarası yazıp "bu kişi
+  sorgulandı mı" sorusunu yanıtlardı.
+- **Karar:** `SameSite` tek başına yetmez; çerezler porta bakmadığından aynı makinedeki başka port (ör. MCP sunucusu) aynı
+  site sayılır. `Origin` bu yüzden port dahil karşılaştırılır.
+- **Taslaktan sapma:** "Koruma durumu" ayarların Yönetim uygulamasından değiştirileceğini söylemez; koruma ayarları hiçbir
+  web ekranından değişmez. "Başarısız giriş" sütunu yok: yanlış token'ın kime ait olduğu bilinemez.
+- **Değişen API:** `/api/findings` ham kayıt listesi yerine bulgu adı ve tablo başına geçmiş döndürür (`kesildi` alanı kalktı).
+- **İşe yaramayan:** değişimin yönünü alan adındaki ek metne göre bulmak `farkli_deger`i sorun sayıyordu; sözcük sınırı
+  eklendi. Panel açıkken bozulan config `/api/protection`'ı 500'e düşürüyordu; artık "okunamadı" gösterilir.
+
+**Doğrulama:** Sentetik demo gerçek tarayıcıda 1280 ve 375 piksel genişlikte denendi: giriş/çıkış, klavyeyle gezinme, arama,
+sayfalama, indirme; telefonda yana taşma yok.
+
+---
+
 ## 2026-12-22 — SQL Guard: sıraya bağlı sorgu PII de döndüremez; dört motorda ölçüm
 
 PR #88'deki kural gerçek motorlarda sınandı ve SQL Server'da bir açık bulundu. `LIMIT` / `ROW_NUMBER` ile seçilen PII

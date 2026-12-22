@@ -10,13 +10,9 @@ yalnızca metadata, profil istatistikleri ve tek satırlık toplu kontrol sonuç
 from __future__ import annotations
 
 import argparse
-from collections import OrderedDict, deque
-import hmac
 import json
 import re
 import sys
-import threading
-import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -34,6 +30,7 @@ from .guard import GuardViolation, SqlGuard, to_sql
 from .masking import mask_value, numbered_key
 from .patterns import default_index
 from .risk import THROTTLE_REASON, RiskMonitor
+from .web import BearerAuth
 
 INSTRUCTIONS = """\
 Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi ASLA dönmez.
@@ -625,7 +622,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     return server
 
 
-# ---------- HTTP: Sağlık ucu + Bearer token doğrulama ----------
+# ---------- HTTP: Sağlık ucu (Bearer doğrulama: web.py) ----------
 class HealthEndpoint:
     """GET /health için salt-durum ASGI sarmalayıcı (kimlik bilgisi/metadata sızdırmaz)."""
 
@@ -640,102 +637,6 @@ class HealthEndpoint:
             await send({"type": "http.response.body", "body": body})
             return
         await self.app(scope, receive, send)
-
-
-class BearerAuth:
-    """Saf ASGI ara katmanı. Token -> etiket/şema eşlemesi ve IP bazlı 401 hız sınırlaması."""
-
-    def __init__(self, app, tokens: dict[str, str], audit: AuditLog,
-                 token_schemas: dict[str, list[str]] | None = None,
-                 rate_limit: int = 10, rate_window_s: int = 60, max_tracked_ips: int = 10000):
-        self.app, self.tokens, self.audit = app, tokens, audit
-        self.token_schemas = token_schemas or {}
-        self.rate_limit = max(0, int(rate_limit))
-        self.rate_window_s = max(1, int(rate_window_s))
-        # Uzun süre çalışan sunucuda farklı IP'lerden gelen taramalar belleği büyütmesin:
-        # boşalan kayıtlar silinir, pencere başına bir kez tam temizlik yapılır ve izlenen IP
-        # sayısı sınırlanır (en eski başarısızlığı olan IP düşer).
-        self.max_tracked_ips = max(1, int(max_tracked_ips))
-        self._failures: OrderedDict[str, deque[float]] = OrderedDict()
-        self._next_sweep = 0.0
-        self._lock = threading.Lock()
-
-    def _prune(self, ip: str, cutoff: float) -> deque[float] | None:
-        """Kilit altında çağrılır: IP'nin süresi dolan kayıtlarını atar, boşaldıysa anahtarı siler."""
-        q = self._failures.get(ip)
-        if q is None:
-            return None
-        while q and q[0] < cutoff:
-            q.popleft()
-        if not q:
-            del self._failures[ip]
-            return None
-        return q
-
-    def _check_rate_limited(self, ip: str, now: float) -> bool:
-        if self.rate_limit <= 0:
-            return False
-        with self._lock:
-            q = self._prune(ip, now - self.rate_window_s)
-            return q is not None and len(q) >= self.rate_limit
-
-    def _record_failure(self, ip: str, now: float) -> None:
-        if self.rate_limit <= 0:
-            return
-        cutoff = now - self.rate_window_s
-        with self._lock:
-            if now >= self._next_sweep:
-                for key in list(self._failures):
-                    self._prune(key, cutoff)
-                self._next_sweep = now + self.rate_window_s
-            q = self._prune(ip, cutoff)
-            if q is None:
-                q = self._failures[ip] = deque()
-            q.append(now)
-            self._failures.move_to_end(ip)
-            while len(self._failures) > self.max_tracked_ips:
-                self._failures.popitem(last=False)
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
-            return await self.app(scope, receive, send)
-        client = scope.get("client") or ("?", 0)
-        ip = str(client[0])
-        now = time.monotonic()
-        if self._check_rate_limited(ip, now):
-            self.audit.write("auth_rate_limited", remote=ip, path=scope.get("path"))
-            body = json.dumps({"error": "too_many_requests"}).encode()
-            await send({"type": "http.response.start", "status": 429,
-                        "headers": [(b"content-type", b"application/json"),
-                                    (b"retry-after", str(self.rate_window_s).encode())]})
-            await send({"type": "http.response.body", "body": body})
-            return
-        headers = {k.lower(): v for k, v in scope.get("headers", [])}
-        auth = headers.get(b"authorization", b"").decode("latin-1")
-        label = None
-        matched_tok = None
-        if auth[:7].lower() == "bearer ":
-            presented = auth[7:].strip()
-            for tok, lab in self.tokens.items():
-                if hmac.compare_digest(tok.encode(), presented.encode()):
-                    label = lab
-                    matched_tok = tok
-        if label is None:
-            self._record_failure(ip, now)
-            self.audit.write("auth_failed", remote=ip, path=scope.get("path"))
-            body = json.dumps({"error": "unauthorized"}).encode()
-            await send({"type": "http.response.start", "status": 401,
-                        "headers": [(b"content-type", b"application/json"),
-                                    (b"www-authenticate", b"Bearer")]})
-            await send({"type": "http.response.body", "body": body})
-            return
-        reset_client = CLIENT.set(label)
-        reset_schemas = CLIENT_SCHEMAS.set(self.token_schemas.get(matched_tok))
-        try:
-            await self.app(scope, receive, send)
-        finally:
-            CLIENT_SCHEMAS.reset(reset_schemas)
-            CLIENT.reset(reset_client)
 
 
 def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, insecure_no_auth: bool = False):
