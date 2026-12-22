@@ -8,7 +8,8 @@ tutulur ve yalnızca sunucunun KENDİ doğruladığı veriyi içerir:
     sonuç guard'dan geçmiş, maskelenmiş tek satırlık toplu sonuçtur.
   * SQL, literal'leri `?` ile değiştirilerek saklanır (panelle aynı `redact_sql`).
   * Bulgu adı yalnızca harf, rakam, boşluk, `_ . -` içerebilir ve maskelenir.
-  * Okurken token'ın izinli şemaları dışındaki tablolara ait bulgular gösterilmez.
+  * Okurken token'ın izinli şemaları dışındaki tablolara ait bulgular gösterilmez; "önceki" sonuç da yalnızca
+    görünen kayıtlar arasından seçilir.
 
 Depolama: JSONL (`findings.path`, varsayılan denetim kaydının yanında `findings.jsonl`).
 """
@@ -97,30 +98,31 @@ class FindingStore:
 
     def list(self, *, name: str | None = None, table: str | None = None,
              allowed_schemas: list[str] | None = None, limit: int = 20) -> dict:
-        """En yeni önce. Her bulguya aynı adın bir önceki kaydıyla sayısal fark eklenir."""
-        recs = self._read()
-        prev_by_name: dict[str, dict] = {}
+        """En yeni önce. Her bulguya aynı ad ve aynı tabloların bir önceki kaydıyla sayısal fark eklenir."""
+        allowed = None if allowed_schemas is None else {s.lower() for s in allowed_schemas}
+
+        def visible(r: dict) -> bool:
+            tables = r.get("tablolar")
+            return allowed is None or (isinstance(tables, list) and all(
+                "." in str(t) and str(t).split(".")[0] in allowed for t in tables))
+
+        prev_by_key: dict[tuple, dict] = {}
         enriched = []
-        for r in recs:                       # eskiden yeniye: önceki kayıt bilinir
-            p = prev_by_name.get(r["ad"])
+        # Yetki süzgeci önce: aksi halde yetki dışı şemadaki aynı adlı kaydın sonucu "onceki" içinde döner (#58).
+        for r in filter(visible, self._read()):              # eskiden yeniye: önceki kayıt bilinir
+            key = (r["ad"], tuple(r.get("tablolar") or ()))  # farklı tabloların farkı anlamsızdır
+            p = prev_by_key.get(key)
             item = dict(r)
             if p is not None:
                 item["onceki"] = {"ts": p["ts"], "sonuc": p.get("sonuc", {})}
                 item["degisim"] = _numeric_delta(p.get("sonuc", {}), r.get("sonuc", {}))
-            prev_by_name[r["ad"]] = r
+            prev_by_key[key] = r
             enriched.append(item)
-
-        def visible(r: dict) -> bool:
-            if allowed_schemas is None:
-                return True
-            allowed = {s.lower() for s in allowed_schemas}
-            return all(t.split(".")[0] in allowed for t in r.get("tablolar", []) if "." in t)
 
         nm = name.strip().lower() if name else None
         tb = table.strip().lower() if table else None
         sel = [r for r in reversed(enriched)
-               if visible(r)
-               and (nm is None or nm in r["ad"].lower())
-               and (tb is None or any(t == tb or t.endswith("." + tb) for t in r.get("tablolar", [])))]
+               if (nm is None or nm in r["ad"].lower())
+               and (tb is None or any(t == tb or t.endswith("." + tb) for t in r.get("tablolar") or []))]
         limit = max(1, min(int(limit), 200))
         return {"bulgular": sel[:limit], "toplam": len(sel), "kesildi": len(sel) > limit}

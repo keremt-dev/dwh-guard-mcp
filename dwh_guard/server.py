@@ -506,7 +506,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     @server.tool()
     def list_findings(name: str | None = None, table: str | None = None, limit: int = 20) -> dict:
         """DQ bulgu defterindeki önceki kontrol sonuçlarını en yeniden eskiye döndürür (hafıza).
-        Her bulguda aynı adlı bir önceki kayıt ve sayısal değişim (degisim) bulunur.
+        Aynı ad ve aynı tablolarla önceki bir kayıt varsa sonucu (onceki) ve sayısal değişim (degisim) eklenir.
         name: bulgu adında geçen metin; table: tablo adı (ör. musteri ya da main.musteri)."""
         def fn():
             return findings.list(name=name, table=table, allowed_schemas=effective_allowed_schemas(),

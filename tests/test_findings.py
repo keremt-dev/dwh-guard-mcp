@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from dwh_guard.audit import CLIENT_SCHEMAS
 from dwh_guard.findings import FindingStore, clean_name
 from test_server import _call
 
@@ -78,6 +79,60 @@ def test_findings_respect_token_schemas(tmp_path):
     only_main = store.list(allowed_schemas=["main"])
     assert [r["ad"] for r in only_main["bulgular"]] == ["a"]
     assert store.list(allowed_schemas=[])["toplam"] == 0
+
+
+def _add(store, name, tables, result, client="x"):
+    store.add(name=name, sql="SELECT COUNT(*) AS n FROM t", dialect="sqlite", tables=tables, result=result, client=client)
+
+
+def test_trend_does_not_cross_token_schemas(tmp_path):
+    """#58: aynı adlı önceki kayıt yetki dışı şemadaysa sonucu `onceki` / `degisim` içinde dönmez."""
+    store = FindingStore(tmp_path / "f.jsonl")
+    _add(store, "satir sayisi", ["gizli.t"], {"n": 17, "ciro": 987654})
+    _add(store, "satir sayisi", ["acik.siparis"], {"n": 100, "ciro": 5})
+    _add(store, "satir sayisi", ["acik.siparis", "gizli.t"], {"n": 3, "ciro": 987654})
+    out = store.list(allowed_schemas=["acik"])
+    assert out["toplam"] == 1 and out["bulgular"][0]["sonuc"] == {"n": 100, "ciro": 5}
+    assert "onceki" not in out["bulgular"][0] and "degisim" not in out["bulgular"][0]
+    assert "987654" not in json.dumps(out) and "gizli" not in json.dumps(out)
+
+
+def test_trend_compares_same_name_and_same_tables(tmp_path):
+    store = FindingStore(tmp_path / "f.jsonl")
+    _add(store, "satir sayisi", ["acik.siparis"], {"n": 100})
+    _add(store, "satir sayisi", ["gizli.t"], {"n": 17})
+    _add(store, "satir sayisi", ["acik.iade"], {"n": 4})
+    _add(store, "satir sayisi", ["ACIK.siparis"], {"n": 110})
+    for allowed in (["acik"], None):                     # yetkisi sınırsız olan da farklı tabloları karşılaştırmaz
+        by_table = {}
+        for r in store.list(allowed_schemas=allowed)["bulgular"]:
+            by_table.setdefault(tuple(r["tablolar"]), []).append(r)
+        newest = by_table[("acik.siparis",)][0]
+        assert newest["onceki"]["sonuc"] == {"n": 100} and newest["degisim"] == {"n": 10}
+        assert "onceki" not in by_table[("acik.iade",)][0]
+
+
+def test_record_without_readable_schema_is_hidden_from_scoped_token(tmp_path):
+    """Şeması bilinmeyen kayıt (elle düzenlenmiş ya da bozuk) sınırlı token'a gösterilmez."""
+    path = tmp_path / "f.jsonl"
+    store = FindingStore(path)
+    rows = [{"ad": "a", "ts": "t", "sonuc": {"n": 1}, **x} for x in ({"tablolar": ["t"]}, {}, {"tablolar": None}, {"tablolar": "gizli.t"})]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert store.list(allowed_schemas=["acik"])["toplam"] == 0
+    assert store.list()["toplam"] == 4
+
+
+def test_list_findings_tool_respects_token_scope(cfg):
+    """Uçtan uca: token şemasıyla sınırlı çağrıda başka şemanın sonucu dönmez."""
+    store = FindingStore(_findings_file(cfg))
+    _add(store, "satir sayisi", ["gizli.t"], {"n": 987654})
+    _add(store, "satir sayisi", ["main.musteri"], {"n": 5})
+    token = CLIENT_SCHEMAS.set(["main"])
+    try:
+        out = _call(cfg, "list_findings", {"name": "satir"})
+    finally:
+        CLIENT_SCHEMAS.reset(token)
+    assert out["toplam"] == 1 and "987654" not in json.dumps(out)
 
 
 @pytest.mark.parametrize("bad", ["", "   ", "<<<>>>"])
