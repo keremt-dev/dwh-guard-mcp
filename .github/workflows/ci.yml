@@ -54,5 +54,8 @@ jobs:
             --tool-arg "query=yetim sipariş" top_k=1 | tee rag.json
           jq -e '.content[0].text | fromjson | .kaliplar[0].no == 6' rag.json
           if $I --header "Authorization: Bearer yanlis" --method tools/list; then exit 1; fi
+      # Ayrı iş değil: birleştirme yalnızca zorunlu işleri (test, mcp-inspector) bekler.
+      - name: Üretim imajı — derleme, varsayılan komut, TLS, denetim kaydı
+        run: bash tests/check_container_image.sh
       - if: failure()
         run: cat demo.log

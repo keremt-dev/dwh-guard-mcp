@@ -74,7 +74,8 @@ risk:                                 # çok-turlu çıkarım koruması (danış
   cooldown_s: 300                     # throttle süresi
 
 audit:
-  path: logs/audit.jsonl              # müşteri ağında kalır
+  path: logs/audit.jsonl              # müşteri ağında kalır; göreli yol config'in klasörüne,
+                                      # DWH_GUARD_LOG_DIR tanımlıysa (container) oraya göredir
   include_results: true
   max_bytes: 10485760                 # 10 MB üstünde dosya döndürülür (0 = sınırsız)
   backup_count: 5

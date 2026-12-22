@@ -553,7 +553,7 @@ dwh-guard-redact close                    # kasayı silin (TTL dolunca kendiliğ
 2. DB kullanıcısı `ai_readonly` olmalı: yalnızca `SELECT` yetkisi, yalnızca izinli şemalar. Mümkünse PII kolonlarına yetki vermeyin ya da maskeli view'lar üzerinden çalışın.
 3. `config.example.yaml` dosyasını kopyalayın ve doldurun. DB URL ile tokenlar ortam değişkeninden okunur. Her danışmana ayrı token verin; etiketi denetim kaydında görünür.
    Config hatalıysa sunucu ve panel başlamaz: tanınmayan ya da iki kez yazılmış anahtar, liste olması gereken yerde düz metin, boş `allowed_schemas` ve hiç PII kuralı olmaması hatadır. Bilinçli istisnalar açıkça yazılır: `database.allow_all_schemas: true`, `pii.allow_no_pii_rules: true`. Token'da `allowed_schemas: []` hiçbir şemaya izin vermez.
-4. Sunucuyu başlatın: `python -m dwh_guard.server --config config.yaml --transport http --host 0.0.0.0 --port 8765 --ssl-certfile … --ssl-keyfile …` (ya da TLS'i bir reverse proxy üstlenir).
+4. Sunucuyu başlatın: `python -m dwh_guard.server --config config.yaml --transport http --host 0.0.0.0 --port 8765 --ssl-certfile … --ssl-keyfile …` (ya da TLS'i bir reverse proxy üstlenir). Container için: [Container ile kurulum](#container-ile-kurulum).
 5. Firewall: danışmanın VPN segmenti yalnızca `:8765` portuna erişebilmeli; **DB portları kapalı** olmalı.
 6. `session_init_sql` ile salt-okunur işlem ve sorgu zaman aşımını ayarlayın (PostgreSQL örneği config'te).
 
@@ -574,6 +574,36 @@ dwh-guard-redact close                    # kasayı silin (TTL dolunca kendiliğ
    içerir; **yönlendirir, zorlamaz** — asıl koruma dwh-guard, hook'lar ve DB yetkileridir.
 4. Müşteri işinde Desktop'ın **sohbet** ekranını değil, **Code** sekmesini ya da CLI'ı kullanın. Hook ve izin kuralları yalnızca Claude Code'da çalışır.
 5. Container dağıtımı için kök dizindeki `Dockerfile` ve `/health` ucu kullanılabilir (`GET /health` -> `{"status": "ok"}`).
+
+### Container ile kurulum
+
+```bash
+docker build -t dwh-guard-mcp .          # ya da podman; yalnızca gereken sürücü: --build-arg EXTRAS=postgres
+
+docker run -d --name dwh-guard --restart unless-stopped -p 8765:8765 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --env-file /etc/dwh-guard/dwh-guard.env \
+  -v /etc/dwh-guard/config.yaml:/etc/dwh-guard/config.yaml:ro \
+  -v /etc/dwh-guard/tls:/etc/dwh-guard/tls:ro \
+  -v dwh-guard-logs:/var/log/dwh-guard \
+  dwh-guard-mcp --config /etc/dwh-guard/config.yaml --transport http --host 0.0.0.0 --port 8765 \
+  --ssl-certfile /etc/dwh-guard/tls/tls.crt --ssl-keyfile /etc/dwh-guard/tls/tls.key
+
+docker inspect -f '{{.State.Health.Status}}' dwh-guard      # healthy
+docker exec dwh-guard ls /var/log/dwh-guard/logs            # audit.jsonl (ilk çağrıdan sonra)
+```
+
+- **Sürücüler:** İmajda PostgreSQL, Trino ve Oracle (thin kip) sürücüleri vardır. SQL Server için Microsoft ODBC
+  sürücüsü gerekir; bu imajdan türeteceğiniz bir imajda ODBC Driver 18'i ve `pyodbc`'yi kurun. Kurulum Microsoft
+  lisansının kabulünü ister, bu yüzden hazır gelmez.
+- **Denetim kaydı:** Config'teki göreli yollar (`logs/audit.jsonl`) imajda `/var/log/dwh-guard` altına yazılır
+  (`DWH_GUARD_LOG_DIR`). Buraya volume bağlamazsanız kayıt container ile birlikte silinir. Volume yerine klasör
+  bağlarsanız klasörü uid `10001`'e verin.
+- **Sertifika anahtarı** uid `10001` tarafından okunabilmelidir. TLS'i reverse proxy üstleniyorsa `--ssl-*`
+  seçeneklerini ve `tls` bağlamasını çıkarın; sağlık kontrolü ikisinde de çalışır.
+- **Env dosyası:** `DWH_DB_URL`, `DWH_GUARD_TOKEN_1` gibi değerleri tırnaksız yazın; dosyayı yalnızca yönetici okuyabilsin.
+- **Port:** Container içindeki portu değiştirirseniz sağlık kontrolüne de verin:
+  `--health-cmd "python -m dwh_guard.healthcheck 9000"`. Kontrol `/health`'e bakar, veritabanı bağlantısını sınamaz.
 
 ## İzleme paneli (denetim kaydı)
 
@@ -617,7 +647,8 @@ Paneli başka bir makineden açmak gerekiyorsa `--host 0.0.0.0 --ssl-certfile �
 `--entrypoint python … -m dwh_guard.panel --config /etc/dwh-guard/config.yaml --host 0.0.0.0` ile başlatın ve
 denetim kaydı klasörünü iki container'a da bağlayın (panele salt-okunur). Bu durumda panelin kendi kaydı için
 `panel.audit_path`'i yazılabilir ayrı bir volume'a verin; verilmezse panel çalışır ama girişleri ve başarısız
-denemeleri kaydedemez (stderr'e bir kez uyarı yazar).
+denemeleri kaydedemez (stderr'e bir kez uyarı yazar). İmajın sağlık kontrolü 8765'e bakar; panel container'ına
+`--health-cmd "python -m dwh_guard.healthcheck 8766"` ekleyin.
 
 **Güvenlik sınırları**
 
@@ -698,7 +729,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                1782 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                1791 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
