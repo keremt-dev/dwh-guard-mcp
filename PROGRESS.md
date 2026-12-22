@@ -5,6 +5,28 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Denetim kaydı döndürme kayıt kaybetmez (#54)
+
+Windows'ta kayıt dosyası başka bir süreçte açıkken döndürme, önce yedekleri kaydırıp sonra asıl dosyada
+`PermissionError` alıyordu: her denemede bir yedek siliniyor, kayıt yazılmıyor ve araç çağrısı da düşüyordu.
+
+- **Sıra değişti:** asıl dosya önce `.rotating` adına ayrılır; olmazsa yedeklere dokunulmaz. Yedekler yalnızca ilk boş
+  sıraya kadar kaydırılır, böylece yarıda kalan döndürme tekrarlandığında kayıt kaybolmaz.
+- **Döndürme hatası araç çağrısını düşürmez**, bir kez log uyarısı verir. Yazma hatası ise eskisi gibi yükselir: kayıt
+  tutulamıyorsa araç sonucu dönmemelidir.
+- **Süreçler arası kilit** (`msvcrt` / `flock`) hem döndürmeyi hem yazmayı korur.
+
+**İşe yaramayanlar**
+
+- İlk sürüm yalnızca döndürmeyi, elle oluşturulup silinen bir kilit dosyasıyla koruyordu. İki süreçli test aralıklı
+  düştü: Windows'ta sona ekleme bölünmez değil, eşzamanlı yazan iki süreç birbirinin kaydını eziyordu (issue'da yoktu).
+  Kilit yazmayı da kapsayınca 15 koşunun 15'i geçti. İşletim sistemi kilidi, süreç ölünce kendiliğinden bırakılır.
+
+**Ölçüm:** `tests/test_audit_rotation.py` 11 test. Kayıt başına yazma süresi eski kodla aynı düzeyde (medyan 7–9 ms;
+kilit dosyasını açıp kapatmak 0,13 ms). `flock` yolu yerelde koşulmadı, Linux'taki CI'da sınanır.
+
+---
+
 ## 2026-12-22 — SQL Guard: PII değerinin izden çıktığı yollar (#50, #51, #52, #53)
 
 Bağımsız denetim, `run_check` ile tek kaydın TCKN'sinin ve adının okunabildiğini gösterdi. Ortak neden: PII takibi

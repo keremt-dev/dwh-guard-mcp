@@ -4,17 +4,51 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
+import os
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, TextIO
 
 # HTTP katmanında token etiketi ve izinli şemalarıyla doldurulur; stdio modunda "yerel" / None
 CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("dwh_guard_client", default="yerel")
 CLIENT_SCHEMAS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "dwh_guard_client_schemas", default=None
 )
+
+logger = logging.getLogger(__name__)
+_LOCK_WAIT_S = 1.0          # döndürme ve yazma milisaniyeler sürer
+_OPEN_RETRY_S = 1.0
+
+
+def _try_lock(fd: int) -> bool:
+    """Süreçler arası, beklemeyen kilit. İşletim sistemi tutar: süreç ölürse kendiliğinden bırakılır."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _move_if_absent(src: Path, dst: Path) -> None:
+    """Hedef varsa DOKUNMADAN taşır: o arada başka bir süreç yeni kayıt dosyası açmış olabilir.
+    Taşınamazsa kaynak yerinde kalır; sonraki döndürme onu yedeğe çevirir."""
+    try:
+        if os.name == "nt":
+            os.rename(src, dst)                      # Windows'ta hedef varsa hata verir
+        else:
+            os.link(src, dst)                        # POSIX rename hedefin üzerine yazar, link yazmaz
+            os.unlink(src)
+    except OSError:
+        pass
 
 
 class AuditLog:
@@ -26,22 +60,68 @@ class AuditLog:
         self.max_bytes = max(0, int(max_bytes))
         self.backup_count = max(0, int(backup_count))
         self._lock = threading.Lock()
+        self._warned = False
+
+    def _sibling(self, suffix: int | str) -> Path:
+        return Path(f"{self.path}.{suffix}")
 
     def _rotate_if_needed(self) -> None:
-        if self.max_bytes <= 0 or not self.path.exists():
+        """Dosya sınırı aştıysa yedeğe çevirir; çeviremiyorsa mevcut dosyaya yazılmaya devam edilir (#54).
+
+        Windows'ta başka bir süreçte (panel, log toplayıcı, yedekleme) açık olan dosya taşınamaz. Bu yüzden asıl dosya
+        yedeklere dokunulmadan ÖNCE ayrılır; olmazsa hiçbir şey değişmez ve sonraki yazmada yeniden denenir. Döndürme
+        hatası araç çağrısını düşürmez; yazma hatası (kayıt tutulamıyor) ise eskisi gibi yükselir."""
+        if self.max_bytes <= 0 or not self._rotation_due():
             return
-        if self.path.stat().st_size < self.max_bytes:
+        try:
+            self._rotate()
+        except OSError as e:
+            if not self._warned:
+                self._warned = True
+                logger.warning("Denetim kaydı döndürülemedi (%s); dosya başka bir süreçte açık olabilir. Kayıt mevcut "
+                               "dosyaya yazılmaya devam ediyor, döndürme yeniden denenecek.", type(e).__name__)
+
+    def _rotation_due(self) -> bool:
+        try:
+            return self._sibling("rotating").exists() or self.path.stat().st_size >= self.max_bytes
+        except OSError:
+            return False
+
+    @contextmanager
+    def _process_lock(self) -> Iterator[bool]:
+        """Aynı kaydı kullanan süreçleri sıraya sokar (`<kayıt>.lock`; boş dosya, kalıcıdır).
+
+        Windows'ta sona ekleme bölünmez değildir: iki süreç aynı anda eklerse kayıtlar birbirini ezer. Kilit
+        alınamazsa False döner; kayıt yine yazılır, döndürme yapılmaz."""
+        try:
+            fd = os.open(self._sibling("lock"), os.O_CREAT | os.O_RDWR)
+        except OSError:
+            yield False
             return
+        try:
+            deadline = time.monotonic() + _LOCK_WAIT_S
+            while not (locked := _try_lock(fd)) and time.monotonic() < deadline:
+                time.sleep(0.002)
+            yield locked
+        finally:
+            os.close(fd)                             # kilidi de bırakır
+
+    def _rotate(self) -> None:
         if self.backup_count == 0:
             self.path.unlink(missing_ok=True)
             return
-        for idx in range(self.backup_count, 0, -1):
-            src = self.path if idx == 1 else Path(f"{self.path}.{idx - 1}")
-            dst = Path(f"{self.path}.{idx}")
-            if src.exists():
-                if dst.exists():
-                    dst.unlink()
-                src.replace(dst)
+        pending = self._sibling("rotating")          # varsa: önceki döndürme yarıda kalmış
+        if not pending.exists():
+            os.replace(self.path, pending)
+        try:
+            # .1'i boşaltmak için yalnızca ilk boş sıraya kadar kaydır: yeniden denemede yedek kaybolmaz.
+            free = next((n for n in range(1, self.backup_count) if not self._sibling(n).exists()), self.backup_count)
+            for n in range(free, 1, -1):
+                os.replace(self._sibling(n - 1), self._sibling(n))
+            os.replace(pending, self._sibling(1))
+        except OSError:
+            _move_if_absent(pending, self.path)      # bir yedek açık: asıl dosyayı yerine koy
+            raise
 
     def write(self, event: str, **fields: Any) -> None:
         rec = {
@@ -54,9 +134,23 @@ class AuditLog:
             rec.pop("result", None)
         line = json.dumps(rec, ensure_ascii=False, default=str)
         with self._lock:
-            self._rotate_if_needed()
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(line + "\n")
+            with self._process_lock() as locked:
+                if locked:
+                    self._rotate_if_needed()
+                with self._open_for_append() as f:
+                    f.write(line + "\n")
+
+    def _open_for_append(self) -> TextIO:
+        """Windows'ta başka bir süreç dosyayı tam o anda taşıyorsa açma kısa süre reddedilir; sınırlı süre denenir.
+        Engel kalıcıysa hata yükselir: kayıt tutulamadan araç sonucu dönmemelidir."""
+        deadline = time.monotonic() + _OPEN_RETRY_S
+        while True:
+            try:
+                return self.path.open("a", encoding="utf-8")
+            except PermissionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.01)
 
 
 class Timer:
