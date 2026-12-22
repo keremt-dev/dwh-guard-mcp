@@ -6,6 +6,7 @@ import anyio
 import httpx2 as httpx
 import pytest
 
+from dwh_guard.access import Access, AccessTable, token_digest
 from dwh_guard.audit import CLIENT, CLIENT_SCHEMAS, SOURCE, AuditLog
 from dwh_guard.risk import RiskConfig
 from dwh_guard.server import Toolset, build_http_app, build_server
@@ -30,15 +31,15 @@ def web(cfg, tmp_path):
     con.execute("UPDATE musteri SET soyad='Kanaryaoglu', notlar='Kanarya notu' WHERE musteri_id <= 60")
     con.commit()
     con.close()
-    cfg = dataclasses.replace(cfg, db_url=f"sqlite:///{db.as_posix()}", tokens={FULL: "danisman-1", NARROW: "danisman-2"},
-                              token_schemas={NARROW: ["baska"]}, workspace_enabled=True,
+    cfg = dataclasses.replace(cfg, db_url=f"sqlite:///{db.as_posix()}", access=[Access("danisman-1", token_digest(FULL)),
+                              Access("danisman-2", token_digest(NARROW), schemas=("baska",))], workspace_enabled=True,
                               findings_path=str(tmp_path / "findings.jsonl"), auth_rate_limit=3)
     return cfg
 
 
-def app_of(cfg, **kw):
+def app_of(cfg, access=None, **kw):
     audit = AuditLog(cfg.audit_log)
-    return build_http_app(cfg, build_server(cfg, audit=audit, **kw), audit, "127.0.0.1")
+    return build_http_app(cfg, build_server(cfg, audit=audit, **kw), audit, "127.0.0.1", access=access)
 
 
 def send(app, steps, token=FULL):
@@ -65,7 +66,7 @@ def records(cfg):
 # ---------------------------------------------------------------- giriş ve sınırlar
 def test_disabled_by_default(cfg):
     assert cfg.workspace_enabled is False
-    app = app_of(dataclasses.replace(cfg, tokens={FULL: "d"}))
+    app = app_of(dataclasses.replace(cfg, access=[Access("d", token_digest(FULL))]))
     for path in ("/", "/giris", "/api/me"):
         assert send(app, [("GET", path, None)], token=None)[0].status_code == 401
 
@@ -102,13 +103,14 @@ def test_session_cookie_does_not_open_mcp(web):
 
 
 def test_revoked_token_closes_session(web):
-    app = app_of(web)
+    access = AccessTable(web.access)
+    app = app_of(web, access)
 
     async def go():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE, headers={"origin": BASE}) as c:
             await c.post("/api/login", json={"token": FULL})
             before = (await c.get("/api/me")).status_code
-            del web.tokens[FULL]
+            access.replace([a for a in web.access if a.label != "danisman-1"])
             return before, (await c.get("/api/me")).status_code
     assert anyio.run(go) == (200, 401)
 
@@ -161,7 +163,7 @@ def test_unexpected_error_text_is_hidden(web, monkeypatch):
     def boom(**kw):
         raise RuntimeError("Kanaryaoglu 10000000146 gizli-parola")
     audit = AuditLog(web.audit_log)
-    app = build_workspace_app(web, Toolset(mcp={n: boom for n in TOOLS}, web={"findings_history": boom}), audit)
+    app = build_workspace_app(web, Toolset(mcp={n: boom for n in TOOLS}, web={"findings_history": boom}), audit, AccessTable(web.access))
     rs = send(app, [("POST", "/api/arac/run_check", {"sql": "SELECT 1"}), ("GET", "/api/findings", None),
                     ("GET", "/api/findings/export", None)])
     assert [r.status_code for r in rs] == [500, 500, 500]
@@ -252,7 +254,7 @@ def test_schema_scope_hides_other_schemas(web):
                         ("run_check", {"sql": "SELECT COUNT(*) AS n FROM musteri"}), ("validate_sql", {"sql": "SELECT COUNT(*) AS n FROM musteri"}),
                         ("get_view_definition", {"schema": "main", "view": "v_aktif_musteri"})]]], token=NARROW)
     me, found, csv_text, schemas, *denied = rs
-    assert me.json()["semalar"] == [] and found.json()["toplam"] == 0 and "sayim" not in csv_text.text
+    assert me.json()["baglantilar"] == [{"ad": None, "semalar": [], "varsayilan_sema": None}] and found.json()["toplam"] == 0 and "sayim" not in csv_text.text
     assert schemas.json()["semalar"] == []
     for r in denied:
         assert r.json()["durum"] == "REDDEDILDI" and "izinli değil" in r.json()["neden"], r.text

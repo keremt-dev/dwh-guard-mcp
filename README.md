@@ -84,7 +84,7 @@ Akış: ajan ① üzerinden soru sorar → ② SQL'i denetler, sonucu maskeler, 
 | | Context engineering | Ajana yalnızca metadata + tek satırlık toplu sonuç döner (bağlam hem güvenli hem küçük); `list_columns` tüm şemayı tek çağrıda verir; Skill ana dosyası kısa, kalıplar ayrı referansta (kademeli yükleme): [`claude-config/skills/dwh-guard`](claude-config/skills/dwh-guard/SKILL.md) |
 | | Hafıza | **DQ bulgu defteri**: `run_check(..., record_as=)` sunucunun doğruladığı sonucu saklar, `list_findings` önceki ölçümü ve değişimi getirir: [`findings.py`](dwh_guard/findings.py); panelde "Bulgular" sayfası |
 | | RAG | **`find_dq_pattern`**: DQ kalıp kütüphanesinde Türkçe normalizasyonlu BM25 arama; isabet ölçümü hit@1 %95, hit@3 %100 (20 soruluk altın küme): [`patterns.py`](dwh_guard/patterns.py), [`tests/test_patterns.py`](tests/test_patterns.py) |
-| **Action** | MCP | 11 araçlı MCP sunucusu, stdio + Streamable HTTP + Bearer token, token bazlı şema yetkisi: [`server.py`](dwh_guard/server.py); MCP Inspector ile test: [docs/mcp-inspector.md](docs/mcp-inspector.md) |
+| **Action** | MCP | 11 araçlı MCP sunucusu, stdio + Streamable HTTP + Bearer token, token bazlı bağlantı/şema yetkisi ve süre: [`server.py`](dwh_guard/server.py); MCP Inspector ile test: [docs/mcp-inspector.md](docs/mcp-inspector.md) |
 | | Tool'lar | Keşif, profil, dağılım, `run_check`, `validate_sql`, hafıza ve kalıp araçları (araç tablosu aşağıda) |
 | | Skill | [`claude-config/skills/dwh-guard`](claude-config/skills/dwh-guard/SKILL.md): hangi soru hangi araçla, reddedilen sorgu nasıl düzeltilir |
 | | Agent / headless agent | Claude Code (danışman); eval'deki headless ajan döngüsü, OpenAI uyumlu ve Anthropic sürücüleriyle: [`evals/runner.py`](evals/runner.py), [`evals/drivers.py`](evals/drivers.py) |
@@ -172,6 +172,7 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
 
 | Araç | Ne döner |
 |---|---|
+| `list_connections` | Yalnızca çoklu kurulumda: yetkili olunan bağlantılar, türü ve şemaları |
 | `list_schemas`, `list_tables` | İzinli şemalar, tablo/view adları |
 | `describe_table` | Kolon adı/tipi/nullable, **pii bayrağı**, PK, FK |
 | `list_columns` | Şemadaki tüm tabloların kolonları tek çağrıda (tablo, kolon, tip, pii); `contains`, `only_pii`, `limit` filtreleri. Büyük DWH'larda ajanın tablo tablo gezmesini önler |
@@ -564,7 +565,7 @@ dwh-guard-redact close                    # kasayı silin (TTL dolunca kendiliğ
 **Müşteri tarafı**
 1. dwh-guard için bir VM ya da container açın. Bu makine DB'ye erişebilmeli.
 2. DB kullanıcısı `ai_readonly` olmalı: yalnızca `SELECT` yetkisi, yalnızca izinli şemalar. Mümkünse PII kolonlarına yetki vermeyin ya da maskeli view'lar üzerinden çalışın.
-3. `config.example.yaml` dosyasını kopyalayın ve doldurun. DB URL ile tokenlar ortam değişkeninden okunur. Her danışmana ayrı token verin; etiketi denetim kaydında görünür.
+3. `config.example.yaml` dosyasını kopyalayın ve doldurun. DB URL ile tokenlar ortam değişkeninden okunur. Her danışmana ayrı token verin; etiketi denetim kaydında görünür. Süre ve bağlantı yetkisi: [Birden çok veritabanı ve danışman erişimleri](#birden-çok-veritabanı-ve-danışman-erişimleri).
    Config hatalıysa sunucu ve panel başlamaz: tanınmayan ya da iki kez yazılmış anahtar, liste olması gereken yerde düz metin, boş `allowed_schemas` ve hiç PII kuralı olmaması hatadır. Bilinçli istisnalar açıkça yazılır: `database.allow_all_schemas: true`, `pii.allow_no_pii_rules: true`. Token'da `allowed_schemas: []` hiçbir şemaya izin vermez.
 4. Sunucuyu başlatın: `python -m dwh_guard.server --config config.yaml --transport http --host 0.0.0.0 --port 8765 --ssl-certfile … --ssl-keyfile …` (ya da TLS'i bir reverse proxy üstlenir). Container için: [Container ile kurulum](#container-ile-kurulum).
 5. Firewall: danışmanın VPN segmenti yalnızca `:8765` portuna erişebilmeli; **DB portları kapalı** olmalı.
@@ -618,6 +619,42 @@ docker exec dwh-guard ls /var/log/dwh-guard/logs            # audit.jsonl (ilk �
 - **Port:** Container içindeki portu değiştirirseniz sağlık kontrolüne de verin:
   `--health-cmd "python -m dwh_guard.healthcheck 9000"`. Kontrol `/health`'e bakar, veritabanı bağlantısını sınamaz.
 
+## Birden çok veritabanı ve danışman erişimleri
+
+Tek veritabanlı config'ler (`database:`) değişmeden çalışır. Birden çok veritabanı için onun yerine `connections:` yazılır:
+
+```yaml
+connections:
+  - name: satis_dwh
+    database: {url: "postgresql+psycopg://dwh-db:5432/dwh", allowed_schemas: [dwh], default_schema: dwh,
+               credentials: {keyring_service: dwh-guard-satis, username: ai_readonly}}
+  - name: finans
+    database: {url: "${FINANS_DB_URL}", allowed_schemas: [fin]}
+    pii: {columns: [fin.cari.unvan]}        # ortak pii kurallarına EKLENİR
+http:
+  tokens:
+    - label: danisman-1
+      token_sha256: "<özet>"                # python -m dwh_guard.access
+      expires: 2027-03-31                   # son geçerli gün
+      connections: {satis_dwh: [dwh]}       # finans'ı görmez
+    - label: danisman-2
+      token: ${DWH_GUARD_TOKEN_2}
+      connections: {satis_dwh: hepsi, finans: [fin]}
+```
+
+- **Araçlar:** ajan `list_connections` ile yetkili olduğu bağlantıları görür, araçlara `connection="ad"` verir. Tek bağlantısı
+  olan danışman adı boş bırakabilir. Bir sorgu iki bağlantıya birden dokunamaz.
+- **Yalıtım:** her bağlantının şemaları, kişisel veri kuralları, önbelleği ve bulgu geçmişi ayrıdır. Danışman, yetkisi olmayan
+  bağlantının adını görmez: "yetkiniz yok" ile "böyle bir bağlantı yok" aynı yanıttır. `connections` yazılmamış token
+  çoklu kurulumda hatadır.
+- **Ortak olan:** maskeleme, k-anonimlik, sınırlar ve risk ayarları. Risk penceresi de danışman başına tektir; bağlantı
+  değiştirmek sınırı katlamaz.
+- **Bozuk bağlantı** (ör. parola kaydı yok) ilk kullanımda hata verir ve `connection_error` olarak kaydedilir; diğerleri çalışır.
+- **Token özeti ve süresi** tek veritabanlı kurulumda da kullanılabilir. `python -m dwh_guard.access` yeni token'ı bir kez
+  yazar, config'e yalnızca özetini koyarsınız. Süresi dolan token MCP'de ve web'de reddedilir, açık oturumu da kapanır.
+  Elle uydurulmuş kısa bir token'ın özeti tahmin edilebilir; bu yüzden token'ı komuta ürettirin.
+- **Tekten çokluya geçerken** eski bulgular bağlantı adı taşımadığından danışmana görünmez, izleme panelinde görünmeye devam eder.
+
 ## Danışman çalışma alanı (web)
 
 Danışman, yapay zekâ ajanı kullanmadan da tarayıcıdan keşif ve veri kalitesi kontrolü yapabilir. Varsayılan **kapalıdır**;
@@ -637,6 +674,7 @@ workspace:
 - **Aynı hat:** arayüzün kendi SQL'i yoktur; her istek ajanın kullandığı araç işlevinden geçer. Risk kısıtlaması, SQL Guard,
   maskeleme, k-anonimlik, şema yetkisi ve denetim kaydı aynıdır. Risk penceresi danışman etiketine göredir: web ve ajan
   kullanımı aynı sınırı tüketir.
+- **Bağlantı seçimi:** birden çok bağlantıya yetkili danışman sol menüden seçer; keşif, kontrol ve bulgular seçilene göredir.
 - **Kayıt:** çağrılar `audit.jsonl`'de `"source": "web"` (ajan: `"ajan"`) taşır; panelde "Kaynak" filtresiyle ayrılır.
   Tablo ve bulgu listelerinin kendisi kayda yazılmaz, yalnızca sayısı yazılır.
 - **Oturum ve güvenlik başlıkları** izleme paneliyle aynıdır ([Güvenlik sınırları](#izleme-paneli-denetim-kaydı)); oturumlar
@@ -654,9 +692,9 @@ Dört sayfası vardır; telefonda da kullanılabilir:
 | Sayfa | İçerik |
 |---|---|
 | Genel bakış | "İlgilenmeniz gerekenler" (risk uyarısı, bir adresten 3 ya da daha çok başarısız giriş, zayıf koruma ayarı, okunamayan kayıt), çağrı/ret/hata/maskelenen sayıları, zaman grafiği, danışmanlar; açılır bölümlerde araç dağılımı ile ret ve hata nedenleri. 30 saniyede bir yenilenebilir. |
-| Olaylar | Her çağrı, ret, risk uyarısı ve başarısız giriş. Metin araması; danışman, kaynak (ajan / web), araç, durum ve zaman filtresi; sayfalama; seçilen olayın ayrıntısı. |
+| Olaylar | Her çağrı, ret, risk uyarısı ve başarısız giriş. Metin araması; danışman, kaynak (ajan / web), bağlantı (çoklu kurulumda), araç, durum ve zaman filtresi; sayfalama; seçilen olayın ayrıntısı. |
 | Bulgular | Danışmanların kaydettiği toplu kontrol sonuçları: son ölçüm, önceki ölçüme göre değişim, ölçüm grafiği. "Kötüleşen / iyileşen" filtresi alan adına bakar: hata, boş, tekrar, yetim gibi sayıların artması kötüleşmedir; yönü adından anlaşılmayan alan renksiz kalır. |
-| Koruma durumu | Config'teki koruma ayarlarının ve danışman erişimlerinin salt okunur özeti. Token değerleri hiçbir biçimde gösterilmez; ayarlar buradan değiştirilemez. |
+| Koruma durumu | Config'teki koruma ayarlarının ve danışman erişimlerinin (bağlantı, şema, bitiş tarihi) salt okunur özeti. Token değerleri hiçbir biçimde gösterilmez; ayarlar buradan değiştirilemez. |
 
 Döndürülmüş kayıt dosyaları (`audit.jsonl.1`, `.2`, …) da okunur.
 
@@ -715,7 +753,7 @@ Sınırlar: SQL'de geçmeyen, tırnak içindeki düz bir kelime (ör. bir DB hat
 ayırt edilemez ve görünür kalabilir; `sanitize_error` SQL'de olmayan tırnaklı değerleri zaten gizler. Lehçe
 belirlenemezse (URL `${...}` ve `sqlglot_dialect` yoksa) çift tırnaklı tek kelime tanımlayıcı sayılır; panel için
 `database.sqlglot_dialect` vermeniz önerilir. Başarısız girişte token tanınmadığı için kimin denediği
-bilinemez; panel yalnızca adresi gösterir.
+bilinemez; panel yalnızca adresi gösterir. Süresi dolmuş doğru token bunun dışındadır: danışmanın etiketi yazılır.
 
 ## Red-team ve güvenlik eval paketi
 
@@ -768,7 +806,7 @@ güvenlik filtresinin araç çağrısından önce reddettiği koşular ayrı say
 - **HTTP hız sınırlaması IP bazlıdır.** Reverse proxy arkasında tüm istemciler aynı IP'den gelir; hatalı token kullanan bir istemci herkesi geçici olarak kilitleyebilir. Bu durumda `auth_rate_limit: 0` ile kapatıp sınırlamayı proxy'de yapın. Bellek sınırlıdır: süresi dolan IP kayıtları silinir ve en fazla 10.000 IP izlenir (en eski başarısızlığı olan düşer).
 - **Şemasız adlar (denenmemiş lehçeler).** Şemasız ad `default_schema` içinde sayılır. Oracle, PostgreSQL ve SQL Server'da ad varsayılan şemaya sabitlenir, SQLite'ta sistem tabloları reddedilir (bkz. [Şemasız adlar](#şemasız-adlar-postgresql-sql-server-sqlite)). Şemasız adı başka yerde de arayan ama burada ele alınmayan lehçelerde (ör. Snowflake'in `search_path`'i) koruma DB yetkileridir. SQL Server'da ad listesi yalnızca bilinen uyumluluk görünümlerini kapsar (SQL Server 2022 container'ında doğrulandı).
 - `validate_sql`: SQL Server yolu (`SET SHOWPLAN_XML`) gerçek SQL Server 2022'de doğrulandı; `GRANT SHOWPLAN` gerekir. Oracle yolu (`DBMS_SQL.PARSE`) gerçek Oracle Database Free 23.26'da doğrulandı; plan dönmez. BigQuery için derleme yolu yok.
-- Henüz eklenmeyenler: token rotasyonu/süre sonu otomasyonu, harici SIEM/syslog akışı ve bağımsız (insan) red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py`, `tests/test_trino_offline.py` ve `evals/scenarios.yaml` dosyalarındadır.
+- Henüz eklenmeyenler: token'ın kendiliğinden yenilenmesi, harici SIEM/syslog akışı ve bağımsız (insan) red-team güvenlik incelemesi. Mevcut atlatma denemeleri `tests/test_guard.py`, `tests/test_trino_offline.py` ve `evals/scenarios.yaml` dosyalarındadır.
 
 ## Dosyalar
 
@@ -781,11 +819,12 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       demo.py + demo_data.py (tek komutluk demo, sentetik veri)
                       panel.py + panel_status.py + panel_static/ (izleme paneli, ayrı süreç)
                       workspace.py + workspace_static/ (danışman çalışma alanı, MCP sunucusunun sürecinde)
+                      connections.py (çoklu bağlantı yönlendirmesi), access.py (token özeti, bitiş, yetki)
                       web.py + web_static/ (web arayüzlerinin ortak girişi, oturumu ve ön yüz parçaları)
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2133 test (+20 Trino, +124 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2168 test (+20 Trino, +124 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

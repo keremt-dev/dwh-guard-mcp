@@ -5,6 +5,31 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Web arayüzü 3/4: çoklu bağlantı, token özeti ve süresi
+
+Birden çok adlandırılmış bağlantı (`connections:`), danışman başına bağlantı ve şema yetkisi, token'da bitiş tarihi ve yalnızca
+özetin saklanması. Tek veritabanlı config'ler ve onların MCP yüzeyi (11 araç, aynı parametreler) değişmedi.
+
+- **Karar:** her bağlantı kendi `build_tools` takımıdır; `connections.py` yalnızca yetkiye bakıp doğru takıma yönlendirir. SQL
+  çalıştırmaz, kuralların ikinci bir kopyası yoktur.
+- **Karar:** yetkisiz bağlantı ile olmayan bağlantı aynı yanıtı alır ve ret sayılır; ad denemek risk uyarısı üretir.
+- **Karar:** risk penceresi bağlantılar arasında ortaktır. Yalnızca sorgu kalıbı ve tablo sayaçları bağlantıya göre ayrılır;
+  yoksa iki veritabanındaki aynı adlı tablo tek tablo sayılırdı.
+- **Karar:** ortak `pii` kuralları bağlantınınkilerle birleşir; bağlantı kural ekler, çıkaramaz. Koruma ayarları ortaktır.
+- **Karar:** özet tuzsuz SHA-256'dır. Token 256 bit rastgele üretildiğinden tahmin edilemez; elle yazılmış kısa token için bu
+  geçerli değildir, README uyarır.
+- **Karar:** süresi dolmuş doğru token'ın 401'i web'de nedeni söyler (token'ı bilen zaten sahibidir), kayda etiketi yazılır.
+- Parola kasası çoklu kurulumda ilk kullanımda okunur; tek kurulumda eskisi gibi açılışta.
+- Bulgular bağlantı adı taşır. Tekten çokluya geçince eski bulgular danışmana görünmez: hangi bağlantıya ait oldukları bilinemez.
+- **İşe yaramayan:** `allow_all_schemas` ve `allow_no_pii_rules` tür denetimi, bölümler ayrılırken kısa devreye takılıp
+  atlanıyordu; mevcut testler yakaladı.
+
+**Doğrulama:** iki SQLite bağlantılı sentetik kurulum gerçek tarayıcıda 1360 ve 375 piksel genişlikte denendi: süresi dolmuş
+token, bağlantı değiştirme, bağlantıya özgü kişisel veri kolonu, bulgu yalıtımı, panelde bağlantı süzgeci ve erişim tablosu.
+Farklı motorlardan bağlantılar aynı anda gerçek sunucularla denenmedi.
+
+---
+
 ## 2026-12-22 — Web arayüzü 2/4: danışman çalışma alanı
 
 MCP sunucusunun sürecinde, danışman token'ıyla açılan web arayüzü: Keşif, Kontrol, Bulgular. Varsayılan kapalı

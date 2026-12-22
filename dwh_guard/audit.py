@@ -11,15 +11,40 @@ import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, TextIO
+from typing import Any, Iterator, Mapping, TextIO
 
 # HTTP katmanında token etiketi ve izinli şemalarıyla doldurulur; stdio modunda "yerel" / None
 CLIENT: contextvars.ContextVar[str] = contextvars.ContextVar("dwh_guard_client", default="yerel")
 CLIENT_SCHEMAS: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar(
     "dwh_guard_client_schemas", default=None
 )
+# Çoklu kurulumda danışmanın bağlantıları -> şemaları. None = kimliksiz yerel kullanım (stdio), kısıt yok.
+CLIENT_CONNECTIONS: contextvars.ContextVar[Mapping[str, tuple[str, ...] | None] | None] = contextvars.ContextVar(
+    "dwh_guard_client_connections", default=None
+)
+# Çoklu kurulumda çağrının çalıştığı bağlantı; tek bağlantılı kurulumda None ve kayda yazılmaz
+CONNECTION: contextvars.ContextVar[str | None] = contextvars.ContextVar("dwh_guard_connection", default=None)
 # Çağrının geldiği yer: "ajan" (MCP) ya da "web" (danışman çalışma alanı)
 SOURCE: contextvars.ContextVar[str] = contextvars.ContextVar("dwh_guard_source", default="ajan")
+
+
+
+@contextmanager
+def bound(*pairs: tuple[contextvars.ContextVar, Any]) -> Iterator[None]:
+    """Bağlam değişkenlerini blok boyunca ayarlar; kimlik sonraki isteğe taşmaz."""
+    resets = [(var, var.set(value)) for var, value in pairs]
+    try:
+        yield
+    finally:
+        for var, token in reversed(resets):
+            var.reset(token)
+
+
+def acting_as(access: Any, source: str = "ajan"):
+    """Çağrıları bu danışmanın (access.Access) kimliği ve yetkisiyle çalıştırır. Bağlantı yetkisi yazılmamışsa hiçbiri açılmaz."""
+    return bound((CLIENT, access.label), (SOURCE, source), (CLIENT_CONNECTIONS, dict(access.connections or {})),
+                 (CLIENT_SCHEMAS, None if access.schemas is None else list(access.schemas)))
+
 
 logger = logging.getLogger(__name__)
 _LOCK_WAIT_S = 1.0          # döndürme ve yazma milisaniyeler sürer
@@ -133,6 +158,7 @@ class AuditLog:
             "event": event,
             "client": CLIENT.get(),
             **({"source": SOURCE.get()} if self.with_source else {}),
+            **({"connection": CONNECTION.get()} if CONNECTION.get() else {}),
             **fields,
         }
         if not self.include_results:

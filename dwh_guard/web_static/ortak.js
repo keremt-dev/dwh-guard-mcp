@@ -115,7 +115,7 @@ export function initShell(pages, appName, { keep = false } = {}) {
   }
   const known = () => (pages[location.pathname] ? location.pathname : "/");
   const go = (path, arg) => {
-    if (path !== location.pathname) history.pushState(null, "", path);
+    if (path !== location.pathname) history.pushState(null, "", path + (keep ? location.search : ""));
     show(path, arg);
     scrollTo(0, 0);
   };

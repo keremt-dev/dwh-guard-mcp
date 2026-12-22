@@ -104,7 +104,8 @@ def test_keyring_credentials(tmp_path, monkeypatch):
                  "  allowed_schemas: [dwh]\npii: {column_patterns: [tckn]}\naudit: {path: a.jsonl}\n", encoding="utf-8")
     u = make_url(Config.load(p).db_url)
     assert (u.username, u.password, u.port, u.database) == ("ornek-kullanici", "p@ss&w:rd/", 30094, "iceberg/dwh")
-    p.write_text("database:\n  url: trino://h:1/x\n  credentials: {keyring_service: yok}\naudit: {path: a.jsonl}\n",
+    p.write_text("database:\n  url: trino://h:1/x\n  credentials: {keyring_service: yok}\n  allowed_schemas: [dwh]\n"
+                 "pii: {column_patterns: [tckn]}\naudit: {path: a.jsonl}\n",
                  encoding="utf-8")
     with pytest.raises(ValueError, match="keyring"):
         Config.load(p)

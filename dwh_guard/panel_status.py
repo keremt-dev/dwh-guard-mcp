@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import fields
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from .config import _expand, _list, read_config
+from .config import ALL_SCHEMAS, _expand, _list, read_config
 from .masking import mask_text
 from .risk import RiskConfig
 
@@ -97,20 +97,28 @@ def protection_rows(config_path: str | Path) -> tuple[list[dict], str]:
     add("Dağılımda gizleme", f"k_anonymity = {k}", None if k is None else k >= 5,
         f"{k} satırdan küçük gruplar gizlenir." + ("" if k and k >= 5 else " Önerilen: 5"), "Dağılımda gizleme zayıf")
 
-    db = _section(raw, "database")
-    schemas = _safe_list(db, "allowed_schemas")
-    if schemas:
-        add("İzinli şemalar", ", ".join(schemas), True,
+    def add_schemas(db: dict, suffix: str = "") -> None:
+        schemas = _safe_list(db, "allowed_schemas")
+        if not schemas:
+            return add("İzinli şemalar" + suffix, "sınırsız" if db.get("allow_all_schemas") is True else "yazılmamış", False,
+                       "DB kullanıcısının gördüğü her şema açıktır.", "Şema sınırı yok" + suffix)
+        add("İzinli şemalar" + suffix, ", ".join(schemas), True,
             "Danışman yalnızca bu şemayı görür." if len(schemas) == 1 else "Danışman yalnızca bu şemaları görür.")
-    else:
-        add("İzinli şemalar", "sınırsız" if db.get("allow_all_schemas") is True else "yazılmamış", False,
-            "DB kullanıcısının gördüğü her şema açıktır.", "Şema sınırı yok")
 
-    pii = _section(raw, "pii")
-    patterns, columns = len(_safe_list(pii, "column_patterns")), len(_safe_list(pii, "columns"))
-    add("Kişisel veri kuralları", f"{patterns} desen, {columns} kolon", bool(patterns or columns),
-        "Kolon adına göre çalışır." if patterns or columns else "Hiçbir kolon kişisel veri sayılmaz.",
-        "Kişisel veri kuralı yok")
+    def add_pii(*sections: dict, suffix: str = "") -> None:
+        patterns, columns = (sum(len(_safe_list(s, k)) for s in sections) for k in ("column_patterns", "columns"))
+        add("Kişisel veri kuralları" + suffix, f"{patterns} desen, {columns} kolon", bool(patterns or columns),
+            "Kolon adına göre çalışır." if patterns or columns else "Hiçbir kolon kişisel veri sayılmaz.",
+            "Kişisel veri kuralı yok" + suffix)
+
+    pii, connections = _section(raw, "pii"), raw.get("connections")
+    if connections is None:
+        add_schemas(_section(raw, "database"))
+        add_pii(pii)
+    for c in connections or []:
+        suffix = f" ({c.get('name')})"
+        add_schemas(_section(c, "database"), suffix)
+        add_pii(pii, _section(c, "pii"), suffix=suffix)
 
     web = str(_section(raw, "workspace").get("enabled", False)).strip().lower() == "true"
     add("Çalışma alanı", "açık" if web else "kapalı", True,
@@ -153,8 +161,14 @@ def access_rows(config_path: str | Path, events: list[dict]) -> list[dict]:
         except ValueError:
             label = "?"
         label = mask_text(label[:128])[0]
-        rows.append({"danisman": label, "son": last.get(label), "semalar":
-                     [mask_text(s)[0] for s in _safe_list(item, "allowed_schemas")] if "allowed_schemas" in item else None})
+        grants = item.get("connections") if isinstance(item.get("connections"), dict) else None
+        expires = str(item.get("expires") or "")[:10]
+        rows.append({"danisman": label, "son": last.get(label), "bitis": mask_text(expires)[0] or None,
+                     "doldu": bool(expires) and expires < date.today().isoformat(), "semalar":
+                     [mask_text(s)[0] for s in _safe_list(item, "allowed_schemas")] if "allowed_schemas" in item else None,
+                     "baglantilar": None if grants is None else [
+                         {"ad": mask_text(str(n)[:40])[0], "semalar": None if s == ALL_SCHEMAS else
+                          [mask_text(x)[0] for x in _safe_list(grants, n)]} for n, s in grants.items()]})
     return rows
 
 

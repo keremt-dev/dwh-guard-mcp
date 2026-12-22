@@ -16,13 +16,14 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 import sqlglot
 from sqlglot import exp
 from mcp.server.mcpserver import MCPServer
 from sqlalchemy import types as sqltypes
 
+from .access import AccessTable
 from .audit import CLIENT, CLIENT_SCHEMAS, AuditLog, Timer
 from .config import Config
 from .console import utf8_output
@@ -195,63 +196,50 @@ class Toolset:
     mcp: dict[str, Callable[..., dict]] = field(default_factory=dict)
     web: dict[str, Callable[..., dict]] = field(default_factory=dict)
     allowed_schemas: Callable[[], list[str] | None] = lambda: None
+    connections: Callable[[], list[dict]] | None = None     # çoklu kurulum: danışmanın görebildiği bağlantılar
+    close: Callable[[], None] = lambda: None                 # DB havuzunu kapatır
+
+
+def effective_schemas(configured: Iterable[str], granted: Iterable[str] | None) -> list[str] | None:
+    """None = sınırsız (config'te allowed_schemas yok, danışman kısıtı yok).
+    Liste = yalnızca bu şemalar; danışman kısıtı varsa kesişim BOŞ olabilir ve o zaman hiçbir şema izinli değildir
+    (boş liste "sınırsız" sayılmaz)."""
+    configured = list(configured)
+    if granted is None:
+        return configured or None
+    return [s for s in granted if not configured or s in configured]
 
 
 def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
                  risk: RiskMonitor | None = None, findings: FindingStore | None = None) -> MCPServer:
-    toolset = build_tools(cfg, db, audit, risk, findings)
-    server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
+    instructions = INSTRUCTIONS
+    if cfg.connections is None:
+        toolset = build_tools(cfg, db, audit, risk, findings)
+    else:
+        from .connections import INSTRUCTIONS as MULTI, ConnectionHub
+        toolset = ConnectionHub(cfg, audit or _audit_log(cfg), risk, findings).toolset
+        instructions = MULTI + INSTRUCTIONS
+    server = MCPServer("dwh-guard", instructions=instructions, version="0.2.0")
     for fn in toolset.mcp.values():
         server.add_tool(fn)
     server.toolset = toolset              # build_http_app çalışma alanını aynı araçlarla kurar
     return server
 
 
-def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
-                risk: RiskMonitor | None = None, findings: FindingStore | None = None) -> Toolset:
-    db = db or Database(
-        cfg.db_url, cfg.session_init_sql, cfg.connect_args,
-        pool_size=cfg.pool_size, max_overflow=cfg.max_overflow, pool_timeout=cfg.pool_timeout,
-    )
-    audit = audit or AuditLog(
-        cfg.audit_log, cfg.audit_include_results,
-        max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count,
-    )
-    risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
-    findings = findings or FindingStore(cfg.findings_path or str(Path(cfg.audit_log).with_name("findings.jsonl")))
-    # Şemasız sorguda DB hatası varsayılan şemayı da yazar; bu adlar veri değildir, gizlenmesin.
-    schema_names = {s for s in (cfg.default_schema, *cfg.allowed_schemas) if s}
-    guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
-                     cfg.allowed_catalogs, cfg.allowed_qualified_functions, cfg.allowed_functions)
-    toolset = Toolset()
+def _audit_log(cfg: Config) -> AuditLog:
+    return AuditLog(cfg.audit_log, cfg.audit_include_results, max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count)
 
-    def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
-        toolset.mcp[fn.__name__] = fn
-        return fn
 
-    def web_tool(fn: Callable[..., dict]) -> Callable[..., dict]:
-        toolset.web[fn.__name__] = fn
-        return fn
+class CallPipeline:
+    """Her araç çağrısının geçtiği tek hat: risk kısıtlaması -> araç -> hata temizliği -> maskeleme -> denetim kaydı -> risk."""
 
-    def effective_allowed_schemas() -> list[str] | None:
-        """None = sınırsız (config'te allowed_schemas yok, token kısıtı yok).
-        Liste = yalnızca bu şemalar; token kısıtı varsa kesişim BOŞ olabilir ve o zaman hiçbir
-        şema izinli değildir (boş liste "sınırsız" sayılmaz)."""
-        tok_schemas = CLIENT_SCHEMAS.get()
-        if tok_schemas is None:
-            return cfg.allowed_schemas or None
-        if not cfg.allowed_schemas:
-            return list(tok_schemas)
-        allowed = set(cfg.allowed_schemas)
-        return [s for s in tok_schemas if s in allowed]
+    def __init__(self, audit: AuditLog, risk: RiskMonitor, schema_names: Iterable[str] = ()):
+        self.audit, self.risk, self.schema_names = audit, risk, set(schema_names)
 
-    toolset.allowed_schemas = effective_allowed_schemas
-
-    # ---------- ortak yardımcılar ----------
-    def call(tool: str, args: dict, fn: Callable[[], dict], sql_for_errors: str = "",
-             logged: Callable[[dict], dict] = lambda r: r) -> dict:
+    def __call__(self, tool: str, args: dict, fn: Callable[[], dict], sql_for_errors: str = "",
+                 logged: Callable[[dict], dict] = lambda r: r) -> dict:
         """logged: başarılı sonucun denetim kaydına yazılacak hâli (uzun listelerde yalnızca sayısı)."""
-        left = risk.throttle_remaining(tool)
+        left = self.risk.throttle_remaining(tool)
         if left:
             # Çok-turlu çıkarım şüphesi (risk.action: throttle): veri araçları geçici olarak kapalı.
             # Durdurulan çağrı çalıştırılmaz ve yeni risk sayımı üretmez.
@@ -259,8 +247,8 @@ def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None 
                       "neden": f"{THROTTLE_REASON}: art arda daraltıcı / yoklayıcı sorgular tespit edildi; "
                                f"veri araçları {left} sn sonra yeniden açılacak. Tekil kayıt aramak yerine "
                                "toplu kontrollerle devam edin."}
-            audit.write("tool_call", tool=tool, args=args, status="rejected", reason=result["neden"],
-                        masked_items=0, duration_ms=0.0, throttled=True, result=result)
+            self.audit.write("tool_call", tool=tool, args=args, status="rejected", reason=result["neden"],
+                             masked_items=0, duration_ms=0.0, throttled=True, result=result)
             return result
         with Timer() as t:
             try:
@@ -276,18 +264,48 @@ def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None 
                 result = {"durum": "HATA", "hata": str(e)}
                 status, reason = "error", str(e)
             except Exception as e:  # DB hataları: mesaj temizlenir
-                msg = sanitize_error(e, sql_for_errors, schema_names)
+                msg = sanitize_error(e, sql_for_errors, self.schema_names)
                 result = {"durum": "HATA", "hata": msg}
                 status, reason = "error", msg
         result, masked = mask_value(result)
-        audit.write("tool_call", tool=tool, args=args, status=status, reason=reason,
-                    masked_items=masked, duration_ms=t.ms, result=logged(result) if status == "ok" else result)
+        self.audit.write("tool_call", tool=tool, args=args, status=status, reason=reason,
+                         masked_items=masked, duration_ms=t.ms, result=logged(result) if status == "ok" else result)
         try:
-            risk.observe(tool, status, reason, args.get("sql") if tool == "run_check" else None)
+            self.risk.observe(tool, status, reason, args.get("sql") if tool == "run_check" else None)
         except Exception as e:  # tespit katmanındaki bir hata aracı bozmasın; kayda düşsün
-            audit.write("risk_error", tool=tool, error=type(e).__name__)
+            self.audit.write("risk_error", tool=tool, error=type(e).__name__)
         return result
 
+
+def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
+                risk: RiskMonitor | None = None, findings: FindingStore | None = None) -> Toolset:
+    db = db or Database(
+        cfg.db_url, cfg.session_init_sql, cfg.connect_args,
+        pool_size=cfg.pool_size, max_overflow=cfg.max_overflow, pool_timeout=cfg.pool_timeout,
+    )
+    audit = audit or _audit_log(cfg)
+    risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
+    findings = findings or FindingStore(cfg.findings_path or str(Path(cfg.audit_log).with_name("findings.jsonl")))
+    # Şemasız sorguda DB hatası varsayılan şemayı da yazar; bu adlar veri değildir, gizlenmesin.
+    call = CallPipeline(audit, risk, {s for s in (cfg.default_schema, *cfg.allowed_schemas) if s})
+    guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
+                     cfg.allowed_catalogs, cfg.allowed_qualified_functions, cfg.allowed_functions)
+    toolset = Toolset(close=lambda: db.engine.dispose())
+
+    def tool(fn: Callable[..., dict]) -> Callable[..., dict]:
+        toolset.mcp[fn.__name__] = fn
+        return fn
+
+    def web_tool(fn: Callable[..., dict]) -> Callable[..., dict]:
+        toolset.web[fn.__name__] = fn
+        return fn
+
+    def effective_allowed_schemas() -> list[str] | None:
+        return effective_schemas(cfg.allowed_schemas, CLIENT_SCHEMAS.get())
+
+    toolset.allowed_schemas = effective_allowed_schemas
+
+    # ---------- ortak yardımcılar ----------
     def resolve_schema(schema: str | None) -> str | None:
         s = (schema or cfg.default_schema or "")
         allowed = effective_allowed_schemas()
@@ -631,7 +649,7 @@ def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None 
                     out["plan"] = scrub_plan(cols, rows)
                 except Exception as e:
                     out["derleme"] = "HATA"
-                    out["hata"] = sanitize_error(e, sql, schema_names)
+                    out["hata"] = sanitize_error(e, sql, call.schema_names)
             else:
                 # SQL Server / Oracle: DDL bu yollara HİÇ gönderilmez (Oracle'da DBMS_SQL.PARSE DDL'i
                 # ayrıştırırken çalıştırır). CREATE ... AS SELECT için yalnızca içteki sorgu derlenir.
@@ -654,7 +672,7 @@ def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None 
                         out["derleme_notu"] = "CREATE çalıştırılmadı; yalnızca içteki SELECT derlendi."
                 except Exception as e:
                     out["derleme"] = "HATA"
-                    out["hata"] = sanitize_error(e, sql, schema_names)
+                    out["hata"] = sanitize_error(e, sql, call.schema_names)
             if out.get("plan") and (reason := guard.plan_probe_reason(tree)):
                 out["plan"] = []
                 out["plan_notu"] = reason
@@ -744,7 +762,8 @@ class HealthEndpoint:
         await self.app(scope, receive, send)
 
 
-def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, insecure_no_auth: bool = False):
+def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, insecure_no_auth: bool = False,
+                   access: AccessTable | None = None):
     from mcp.server.transport_security import TransportSecuritySettings
 
     if cfg.allowed_hosts:
@@ -759,14 +778,14 @@ def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, i
         if cfg.workspace_enabled:
             raise SystemExit("workspace.enabled, --insecure-no-auth ile kullanılamaz: danışman token'ıyla girilir.")
         return HealthEndpoint(app)
-    if not cfg.tokens:
+    access = access if access is not None else AccessTable(cfg.access)
+    if not access:
         raise SystemExit("HTTP modunda en az bir token gerekli (http.tokens). Yerel deneme için --insecure-no-auth.")
-    mcp_app = BearerAuth(app, cfg.tokens, audit, token_schemas=cfg.token_schemas,
-                         rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)
+    mcp_app = BearerAuth(app, access, audit, rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)
     if not cfg.workspace_enabled:
         return HealthEndpoint(mcp_app)
     from .workspace import build_workspace_app
-    return HealthEndpoint(_ByPath("/mcp", mcp_app, build_workspace_app(cfg, server.toolset, audit)))
+    return HealthEndpoint(_ByPath("/mcp", mcp_app, build_workspace_app(cfg, server.toolset, audit, access)))
 
 
 class _ByPath:
@@ -794,8 +813,7 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
 
     cfg = Config.load(a.config)
-    audit = AuditLog(cfg.audit_log, cfg.audit_include_results,
-                     max_bytes=cfg.audit_max_bytes, backup_count=cfg.audit_backup_count)
+    audit = _audit_log(cfg)
     server = build_server(cfg, audit=audit)
     if a.transport == "stdio":
         if cfg.workspace_enabled:

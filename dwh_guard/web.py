@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, urlsplit
 
-from .audit import CLIENT, CLIENT_SCHEMAS, AuditLog
+from .access import AccessTable
+from .audit import AuditLog, acting_as
 
 SHARED_DIR = Path(__file__).resolve().parent / "web_static"
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
@@ -168,15 +169,19 @@ def match_token(tokens: dict[str, str], presented: str) -> str | None:
     return found
 
 
-class BearerAuth(FailureLimiter):
-    """Saf ASGI ara katmanı. Token -> etiket/şema eşlemesi ve IP bazlı 401 hız sınırlaması."""
+def expired_note(access: AccessTable, token: str) -> dict[str, Any]:
+    """Süresi dolmuş token'ın denetim alanları: BT, danışmanın neden giremediğini görsün."""
+    a = access.expired(token) if token else None
+    return {"client": a.label, "expired": True} if a else {}
 
-    def __init__(self, app, tokens: dict[str, str], audit: AuditLog,
-                 token_schemas: dict[str, list[str]] | None = None,
+
+class BearerAuth(FailureLimiter):
+    """Saf ASGI ara katmanı. Token -> danışman kimliği ve yetkisi; IP bazlı 401 hız sınırlaması."""
+
+    def __init__(self, app, access: AccessTable, audit: AuditLog,
                  rate_limit: int = 10, rate_window_s: int = 60, max_tracked_ips: int = 10000):
         super().__init__(rate_limit, rate_window_s, max_tracked_ips)
-        self.app, self.tokens, self.audit = app, tokens, audit
-        self.token_schemas = token_schemas or {}
+        self.app, self.access, self.audit = app, access, audit
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -188,18 +193,14 @@ class BearerAuth(FailureLimiter):
             return await send_json(send, 429, {"error": "too_many_requests"},
                                    [(b"retry-after", str(self.rate_window_s).encode())])
         auth = header(scope, b"authorization")
-        tok = match_token(self.tokens, auth[7:].strip()) if auth[:7].lower() == "bearer " else None
-        if tok is None:
+        token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+        access = self.access.lookup(token) if token else None
+        if access is None:
             self._record_failure(ip, now)
-            self.audit.write("auth_failed", remote=ip, path=scope.get("path"))
+            self.audit.write("auth_failed", remote=ip, path=scope.get("path"), **expired_note(self.access, token))
             return await send_json(send, 401, {"error": "unauthorized"}, [(b"www-authenticate", b"Bearer")])
-        reset_client = CLIENT.set(self.tokens[tok])
-        reset_schemas = CLIENT_SCHEMAS.set(self.token_schemas.get(tok))
-        try:
+        with acting_as(access):
             await self.app(scope, receive, send)
-        finally:
-            CLIENT_SCHEMAS.reset(reset_schemas)
-            CLIENT.reset(reset_client)
 
 
 # ---------------------------------------------------------------- tarayıcı oturumu
@@ -285,18 +286,20 @@ class WebAuth(FailureLimiter):
     """Tarayıcı oturumu + betikler için Bearer/Basic. İçteki uygulama kullanıcıyı `scope["state"]["user"]`da bulur.
 
     verify(token) -> kullanıcı nesnesi ya da None (giriş ve Authorization başlığı).
+    note(token) -> reddedilen token için denetim alanları (süresi dolduysa).
     still_valid(kullanıcı) -> oturum açıkken token iptal edildi / süresi doldu mu (her istekte sorulur).
     pages: girişsiz açılınca 401 yerine giriş sayfasına yönlendirilen yollar.
     event: denetim olayı öneki (`panel` -> panel_login, panel_auth_failed, ...)."""
 
     def __init__(self, app, verify: Callable[[str], Any | None], audit: AuditLog, *, cookie: str, event: str,
                  pages: tuple[str, ...], rate_limit: int, rate_window_s: int,
-                 still_valid: Callable[[Any], bool] = lambda u: True, label: Callable[[Any], str] = str,
+                 still_valid: Callable[[Any], bool] = lambda u: True,
+                 note: Callable[[str], dict] = lambda token: {}, label: Callable[[Any], str] = str,
                  sessions: SessionStore | None = None):
         super().__init__(rate_limit, rate_window_s)
         self.app, self.verify, self.audit = app, verify, audit
         self.cookie, self.event, self.pages = cookie, event, pages
-        self.still_valid, self.label = still_valid, label
+        self.still_valid, self.label, self.note = still_valid, label, note
         self.sessions = sessions or SessionStore()
         self.public = {path: StaticFile(SHARED_DIR / name) for path, name in PUBLIC_ASSETS.items()}
 
@@ -339,13 +342,15 @@ class WebAuth(FailureLimiter):
         await send_json(send, 429, {"error": "too_many_requests", "bekle_sn": self.rate_window_s},
                         [(b"retry-after", str(self.rate_window_s).encode())])
 
-    async def _denied(self, scope, send, now: float) -> None:
+    async def _denied(self, scope, send, now: float, token: str = "") -> None:
+        note = self.note(token) if token else {}
         self._record_failure(client_ip(scope), now)
-        self.audit.write(f"{self.event}_auth_failed", remote=client_ip(scope), path=scope.get("path"))
-        await self._unauthorized(send)
+        self.audit.write(f"{self.event}_auth_failed", remote=client_ip(scope), path=scope.get("path"), **note)
+        await self._unauthorized(send, expired=bool(note.get("expired")))
 
-    async def _unauthorized(self, send) -> None:
-        await send_json(send, 401, {"error": "unauthorized"},
+    async def _unauthorized(self, send, expired: bool = False) -> None:
+        # "Süresi doldu" yalnızca doğru token'ı gönderene söylenir
+        await send_json(send, 401, {"error": "expired" if expired else "unauthorized"},
                         [(b"www-authenticate", f'Bearer realm="dwh-guard {self.event}"'.encode())])
 
     async def _login(self, scope, receive, send, now: float) -> None:
@@ -360,9 +365,10 @@ class WebAuth(FailureLimiter):
             token = json.loads(body or b"").get("token")
         except (ValueError, AttributeError, RecursionError):
             token = None
-        user = self.verify(token.strip()) if isinstance(token, str) and token.strip() else None
+        token = token.strip() if isinstance(token, str) else ""
+        user = self.verify(token) if token else None
         if user is None:
-            return await self._denied(scope, send, now)
+            return await self._denied(scope, send, now, token)
         self.sessions.drop(self._session_id(scope))       # yeni girişte eski oturum kapanır
         sid = self.sessions.create(user)
         self.audit.write(f"{self.event}_login", viewer=self.label(user), remote=client_ip(scope))
@@ -383,7 +389,7 @@ class WebAuth(FailureLimiter):
                 return await self._limited(scope, send)
             user = self.verify(presented) if presented else None
             if user is None:
-                return await self._denied(scope, send, now)
+                return await self._denied(scope, send, now, presented)
         else:
             # Geçerli oturum hız sınırına takılmaz: aynı ağdan yapılan yanlış denemeler açık oturumu düşürmesin.
             sid = self._session_id(scope)

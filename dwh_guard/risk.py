@@ -21,6 +21,7 @@ edilmeyebilir. Asıl koruma DB yetkileri ve denetim kaydının izlenmesidir.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import threading
 import time
@@ -96,8 +97,15 @@ class RiskMonitor:
         self.dialect = dialect
         self.default_schema = default_schema or ""
         self.clock = clock
+        self.connection = ""                 # çoklu kurulum: kalıp ve tablo sayaçları bağlantıya göre ayrılır
         self._clients: OrderedDict[str, _ClientState] = OrderedDict()
         self._lock = threading.Lock()
+
+    def scoped(self, dialect: str, default_schema: str | None, connection: str) -> "RiskMonitor":
+        """Aynı danışman pencerelerini paylaşan, başka bir bağlantının sorgularını okuyan görünüm."""
+        view = copy.copy(self)               # _clients ve _lock ortaktır
+        view.dialect, view.default_schema, view.connection = dialect, default_schema or "", connection
+        return view
 
     # ---------- durdurma ----------
     def throttle_remaining(self, tool: str) -> int:
@@ -134,6 +142,9 @@ class RiskMonitor:
             od.popitem(last=False)
         return q
 
+    def _own(self, key: str) -> str:
+        return f"{self.connection}\x1f{key}" if self.connection else key
+
     def _parse(self, sql: str) -> tuple[str, str, list[str], bool] | None:
         """(kalıp özeti, literal kümesi özeti, tablolar, filtreli mi) — literal'ler yalnızca özetlenir."""
         try:
@@ -151,7 +162,7 @@ class RiskMonitor:
                          for t in tree.find_all(exp.Table)
                          if t.name and not (not t.db and t.name.lower() in ctes)})
         filtered = bool(tree.find(exp.Where, exp.Filter, exp.Having))
-        return _h(shape), _h("\x1f".join(lits)), tables, filtered
+        return _h(self._own(shape)), _h("\x1f".join(lits)), tables, filtered
 
     def observe(self, tool: str, status: str, reason: str | None, sql: str | None = None) -> list[dict]:
         """Bir araç çağrısının sonucunu kaydeder; eşik aşılırsa risk_alert yazar ve döner."""
@@ -185,11 +196,11 @@ class RiskMonitor:
                     hits.append(("literal_variants", n_var, c.max_literal_variants, shape, tables))
                 if filtered:
                     for t in tables:
-                        tq = self._keyed(st.tables, t)
+                        tq = self._keyed(st.tables, self._own(t))
                         tq.append(now)
                         self._trim(tq, cutoff)
                         if len(tq) >= c.max_filtered_checks_per_table:
-                            hits.append(("filtered_checks", len(tq), c.max_filtered_checks_per_table, _h(t), [t]))
+                            hits.append(("filtered_checks", len(tq), c.max_filtered_checks_per_table, _h(self._own(t)), [t]))
             # Aynı (sinyal, anahtar) için pencere başına tek uyarı
             for k in [k for k, t in st.alerted.items() if t < cutoff]:
                 del st.alerted[k]
