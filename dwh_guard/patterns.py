@@ -38,14 +38,18 @@ _SYNONYMS = {
 }
 
 
+def fold(text: str) -> str:
+    """Aksansız küçük harf: arama Türkçe karaktere ve büyük/küçük harfe takılmasın."""
+    return str(text).translate(_TR).lower()
+
+
 def _stem(tok: str) -> str:
     return tok[:5]
 
 
 def tokenize(text: str) -> list[str]:
-    s = str(text).translate(_TR).lower()
     out = []
-    for w in _WORD.findall(s):
+    for w in _WORD.findall(fold(text)):
         w = _SYNONYMS.get(w, w)
         if w in _STOP or len(w) < 2:
             continue

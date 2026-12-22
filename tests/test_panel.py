@@ -71,13 +71,22 @@ def panel(cfg, tmp_path):
 
 
 # ---------------------------------------------------------------- yetki
-@pytest.mark.parametrize("path", ["/", "/api/summary", "/app.js", "/app.css", "/olmayan"])
+@pytest.mark.parametrize("path", ["/api/summary", "/api/events", "/api/findings", "/api/findings/export", "/api/export",
+                                  "/api/protection", "/api/me", "/app.js", "/olmayan"])
 def test_unauthenticated_rejected(panel, path):
     _, app = panel
     r = _request(app, "GET", path)
-    assert r.status_code == 401
-    assert r.headers["www-authenticate"].startswith("Basic")
-    assert "tool_call" not in r.text
+    assert r.status_code == 401 and r.json() == {"error": "unauthorized"}
+    assert not r.headers["www-authenticate"].startswith("Basic")     # tarayıcı kendi parola penceresini açmasın
+
+
+@pytest.mark.parametrize("path", ["/", "/olaylar", "/bulgular", "/koruma"])
+def test_pages_redirect_to_login(panel, path):
+    _, app = panel
+    r = _request(app, "GET", path)
+    assert r.status_code == 303 and r.headers["location"].startswith("/giris") and r.text == ""
+    ok = _request(app, "GET", path, _basic(ADMIN))
+    assert ok.status_code == 200 and "Koruma durumu" in ok.text
 
 
 def test_health_needs_no_auth(panel):
@@ -404,11 +413,17 @@ def test_findings_section_shows_only_aggregates(cfg, tmp_path):
     for secret in (TCKN, EMAIL, "ornek.com"):
         assert secret not in r.text, secret
     d = r.json()
-    assert d["toplam"] == 3
+    assert d["toplam"] == 2                                   # aynı bulgunun iki ölçümü tek satır
     newest = d["bulgular"][0]
-    assert newest["ad"] == "tckn tekrar" and newest["sonuc"] == {"tekrar": 10} and newest["degisim"] == {"tekrar": 0}
+    assert newest["ad"] == "tckn tekrar" and newest["sonuc"] == {"tekrar": 10} and newest["olcum_sayisi"] == 2
+    assert newest["degisim"] == [{"alan": "tekrar", "fark": 0, "yon": ""}] and len(newest["gecmis"]) == 2
     assert d["bulgular"][1]["sonuc"]["e"] == "YOK"           # ajanın literal'i
     assert "?" in d["bulgular"][1]["sql"]
+    for fmt in ("csv", "md"):
+        out = _request(build_panel_app(pcfg), "GET", f"/api/findings/export?format={fmt}", _basic(ADMIN))
+        assert out.status_code == 200 and "attachment" in out.headers["content-disposition"] and "tckn tekrar" in out.text
+        for secret in (TCKN, EMAIL, "ornek.com"):
+            assert secret not in out.text, secret
 
 
 def test_findings_requires_admin_and_handles_missing_file(cfg, tmp_path):
@@ -416,4 +431,135 @@ def test_findings_requires_admin_and_handles_missing_file(cfg, tmp_path):
     assert _request(app, "GET", "/api/findings").status_code == 401
     assert _request(app, "GET", "/api/findings", _basic(CONSULTANT)).status_code == 401
     r = _request(app, "GET", "/api/findings", _basic(ADMIN))
-    assert r.json() == {"bulgular": [], "toplam": 0, "kesildi": False}
+    assert r.json() == {"bulgular": [], "toplam": 0}
+
+
+# ---------------------------------------------------------------- olaylar: arama, sayfalama
+def test_events_search_filter_and_paging(panel):
+    _, app = panel
+    get = lambda q: _request(app, "GET", "/api/events?range=all&" + q, _basic(ADMIN)).json()  # noqa: E731
+    d = get("limit=2")
+    assert (d["toplam"], d["sayfa"], d["sayfa_sayisi"], len(d["olaylar"])) == (5, 1, 3, 2)
+    seen = [e["ts"] + e["tool"] for p in (1, 2, 3) for e in get(f"limit=2&page={p}")["olaylar"]]
+    assert len(seen) == 5 and seen[0].endswith("list_tables")                 # en yeni önce, her olay bir kez
+    assert get("limit=2&page=99")["sayfa"] == 3 and get("page=abc&limit=-4")["sayfa"] == 1
+    assert get("status=rejected")["toplam"] == 3
+    assert get("q=EMAIL")["toplam"] == 1 and get("q=musteri%20tckn")["toplam"] == 2
+    assert get("q=olmayan_tablo")["olaylar"] == [] and get("q=REDDEDİLDİ")["toplam"] == 3    # ekrandaki Türkçe metin de aranır
+
+
+@pytest.mark.parametrize("secret", [TCKN, TCKN_BAD, EMAIL, "ali.veli", TCKN[:6]])
+def test_search_cannot_probe_hidden_values(panel, secret):
+    """Arama ham kayıtta yapılsaydı `q=<TCKN>` sonucu "bu kişi sorgulandı mı" sorusunu yanıtlardı."""
+    import urllib.parse
+    _, app = panel
+    q = urllib.parse.urlencode({"range": "all", "q": secret})
+    assert _request(app, "GET", "/api/events?" + q, _basic(ADMIN)).json()["toplam"] == 0
+    assert _request(app, "GET", "/api/export?format=csv&" + q, _basic(ADMIN)).text.count("\n") == 1    # yalnızca başlık
+
+
+def test_search_text_is_not_logged(panel):
+    pcfg, app = panel
+    r = _request(app, "GET", f"/api/export?format=md&range=all&q={EMAIL}", _basic(ADMIN))
+    assert r.status_code == 200 and EMAIL not in r.text
+    assert EMAIL not in open(pcfg.panel_audit_path, encoding="utf-8").read()
+
+
+def test_events_output_masks_canaries(panel):
+    _, app = panel
+    body = _request(app, "GET", "/api/events?range=all&limit=200", _basic(ADMIN)).text
+    for secret in (TCKN, TCKN_BAD, EMAIL, "ornek.com", '"result"'):
+        assert secret not in body, secret
+
+
+# ---------------------------------------------------------------- ilgilenmeniz gerekenler / koruma durumu
+def test_attention_lists_risk_logins_and_settings(cfg, tmp_path):
+    pcfg, _ = _risk_panel(cfg, tmp_path)
+    now = datetime.now(timezone.utc)
+    with open(cfg.audit_log, "a", encoding="utf-8") as f:
+        for _ in range(4):
+            f.write(_rec(now, event="auth_failed", client="yerel", remote="10.0.0.24", path="/mcp") + "\n")
+        f.write(_rec(now, event="auth_rate_limited", client="yerel", remote="10.0.0.24", path="/mcp") + "\n")
+        f.write(_rec(now, event="auth_failed", client="yerel", remote="10.0.0.7", path="/mcp") + "\n")
+        f.write("bozuk satır\n")
+    r = _request(build_panel_app(pcfg), "GET", "/api/summary?range=all", _basic(ADMIN))
+    items = r.json()["ilgi"]
+    text = " | ".join(i["baslik"] + " " + i["aciklama"] for i in items)
+    assert "yerel aynı sorguyu değerleri değiştirerek 3 kez denedi" in text and "Eşik 3." in text
+    assert "10.0.0.24 adresinden 4 başarısız giriş" in text and "10.0.0.7" not in text   # tek yanlış deneme öne çıkmaz
+    assert "Küçük grup koruması kapalı" in text and "1 satır okunamadı" in text
+    assert next(i for i in items if i["tur"] == "risk")["baglanti"]["durum"] == "risk"
+    for secret in (TCKN, EMAIL, "<script>"):
+        assert secret not in r.text
+
+
+def test_protection_shows_settings_but_never_tokens(tmp_path, monkeypatch):
+    monkeypatch.setenv("PANEL_TEST_DANISMAN", "danisman-ortam-token-0001")
+    p = tmp_path / "koruma.yaml"
+    p.write_text(json.dumps({
+        "database": {"url": "postgresql://kullanici:cok-gizli-parola@db.ornek.local/dwh", "allowed_schemas": ["dwh", "stg"]},
+        "pii": {"column_patterns": ["a", "b"], "columns": ["dwh.musteri.notlar"]},
+        "limits": {"run_check_min_rows": 5, "k_anonymity": 3},
+        "risk": {"action": "throttle", "cooldown_s": 120},
+        "audit": {"path": str(tmp_path / "audit.jsonl"), "backup_count": 0},
+        "http": {"tokens": [{"label": "danisman-1", "token": CONSULTANT, "allowed_schemas": ["dwh"]},
+                            {"label": f"kisi {EMAIL}", "token": "${PANEL_TEST_DANISMAN}"},
+                            {"label": "eksik", "token": "${PANEL_TEST_TANIMSIZ}", "allowed_schemas": []}]},
+        "panel": {"tokens": [{"label": "denetci", "token": ADMIN}]},
+    }), encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    (tmp_path / "audit.jsonl").write_text(_rec(now, event="tool_call", client="danisman-1", tool="list_tables",
+                                              status="ok", args={}, masked_items=0, duration_ms=1) + "\n", encoding="utf-8")
+    r = _request(build_panel_app(PanelConfig.load(p)), "GET", "/api/protection", _basic(ADMIN))
+    for secret in (CONSULTANT, "danisman-ortam-token-0001", ADMIN, "cok-gizli-parola", "db.ornek.local", EMAIL, "PANEL_TEST"):
+        assert secret not in r.text, secret
+    d = r.json()
+    rows = {x["ad"]: x for x in d["ayarlar"]}
+    assert rows["Küçük grup koruması"]["durum"] == "uygun" and rows["Risk davranışı"]["durum"] == "uygun"
+    assert rows["Dağılımda gizleme"]["durum"] == "dikkat" and rows["Denetim kaydı"]["durum"] == "dikkat"
+    assert rows["İzinli şemalar"]["deger"] == "dwh, stg" and rows["Kişisel veri kuralları"]["deger"] == "2 desen, 1 kolon"
+    access = {x["danisman"]: x for x in d["erisimler"]}
+    assert access["danisman-1"]["semalar"] == ["dwh"] and access["danisman-1"]["son"]
+    assert access["eksik"]["semalar"] == [] and access["eksik"]["son"] is None
+
+
+@pytest.mark.parametrize("text", ["database: [bozuk", "- liste", "metin", ""])
+def test_protection_survives_unreadable_config(cfg, tmp_path, text):
+    path = _write_panel_cfg(tmp_path, cfg.audit_log)
+    app = build_panel_app(PanelConfig.load(path))
+    path.write_text(text, encoding="utf-8")
+    d = _request(app, "GET", "/api/protection", _basic(ADMIN)).json()
+    assert d["erisimler"] == [] and (d["ayarlar"] == [] and "okunamadı" in d["hata"] or
+                                     any(x["durum"] == "dikkat" for x in d["ayarlar"]))
+    assert _request(app, "GET", "/api/summary", _basic(ADMIN)).status_code == 200
+
+
+# ---------------------------------------------------------------- bulgu geçmişi
+@pytest.mark.parametrize("field, delta, expected", [
+    ("yetim_siparis", -3, "iyi"), ("tckn_bos", 2, "kotu"), ("toplam_hata", 1, "kotu"), ("satir", 10, ""),
+    ("farkli_deger_sayisi", 5, ""), ("dolu_oran", -0.1, "kotu"), ("fark", 4, "kotu"), ("hatasiz_satir", 3, ""), ("bos", 0, ""),
+])
+def test_direction_of_change(field, delta, expected):
+    from dwh_guard.dq_report import direction
+    assert direction(field, delta) == expected
+
+
+def test_findings_trend_filter_and_history(tmp_path):
+    rows = [("yetim", {"yetim": 7}), ("bosluk", {"bos": 1, "satir": 10}), ("yetim", {"yetim": 4}),
+            ("bosluk", {"bos": 5, "satir": 12, "not": f"Ali {EMAIL}"})]
+    audit = tmp_path / "audit.jsonl"
+    (tmp_path / "findings.jsonl").write_text("\n".join(json.dumps(
+        {"ts": f"2026-01-0{i + 1}T10:00:00+00:00", "ad": ad, "tablolar": ["dwh.t"], "sonuc": sonuc, "client": "d1",
+         "sql": "SELECT 1", "amac": f"{TCKN} için"}) for i, (ad, sonuc) in enumerate(rows)), encoding="utf-8")
+    app = build_panel_app(PanelConfig.load(_write_panel_cfg(tmp_path, audit)))
+    get = lambda q: _request(app, "GET", "/api/findings?" + q, _basic(ADMIN))  # noqa: E731
+    r = get("")
+    assert TCKN not in r.text and EMAIL not in r.text and "Ali" not in r.text
+    assert [g["ad"] for g in r.json()["bulgular"]] == ["bosluk", "yetim"]
+    assert [m["sonuc"]["yetim"] for m in r.json()["bulgular"][1]["gecmis"]] == [7, 4]
+    assert [g["ad"] for g in get("trend=kotulesen").json()["bulgular"]] == ["bosluk"]
+    assert [g["ad"] for g in get("trend=iyilesen").json()["bulgular"]] == ["yetim"]
+    assert [g["ad"] for g in get("q=BOŞLUK").json()["bulgular"]] == ["bosluk"]
+    csv_text = _request(app, "GET", "/api/findings/export?format=csv", _basic(ADMIN)).text
+    assert "-3" in csv_text and TCKN not in csv_text
+    assert _request(app, "GET", "/api/findings/export?format=xls", _basic(ADMIN)).status_code == 400

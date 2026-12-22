@@ -39,4 +39,4 @@ dwh-guard-demo = "dwh_guard.demo:main"
 include = ["dwh_guard*"]
 
 [tool.setuptools.package-data]
-dwh_guard = ["panel_static/*", "data/*"]
+dwh_guard = ["web_static/*", "panel_static/*", "data/*"]

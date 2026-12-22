@@ -1,328 +1,204 @@
-// dwh-guard izleme paneli. Kayıttan gelen her metin textContent ile yazılır (innerHTML yok):
-// denetim kaydındaki SQL/etiketler HTML olarak yorumlanamaz.
-"use strict";
+// dwh-guard izleme paneli. Kayıttan gelen her metin textContent ile yazılır (bkz. ortak.js).
+import { $, api, debounce, el, empty, fillSelect, fmtDateTime, fmtTime, initShell, loader, nf, pf, pill, stackedBars, table, timeRange } from "/ortak.js";
+import { findingsPage } from "/bulgular.js";
 
-const STATUS = [
-  { key: "ok", label: "ok" },
-  { key: "rejected", label: "reddedildi" },
-  { key: "error", label: "hata" },
-  { key: "auth", label: "giriş hatası / hız sınırı" },
-];
-const STATUS_LABEL = { ok: "ok", rejected: "reddedildi", error: "hata" };
-const EVENT_LABEL = {
-  auth_failed: "MCP: başarısız giriş",
-  auth_rate_limited: "MCP: hız sınırı",
-  panel_auth_failed: "Panel: başarısız giriş",
-  panel_auth_rate_limited: "Panel: hız sınırı",
+const SERIES = [{ key: "ok", label: "Çalıştı" }, { key: "rejected", label: "Reddedildi" }, { key: "error", label: "Hata" }];
+const STATUS = { ok: ["good", "Çalıştı"], rejected: ["warn", "Reddedildi"], error: ["bad", "Hata"] };
+const AUTH = {
+  auth_failed: "Danışman girişi başarısız", auth_rate_limited: "Danışman girişi engellendi (hız sınırı)",
+  panel_auth_failed: "Panel girişi başarısız", panel_auth_rate_limited: "Panel girişi engellendi (hız sınırı)",
+  panel_origin_rejected: "Başka siteden gelen istek reddedildi",
 };
-const SIGNAL_LABEL = {
-  rejections: "art arda red",
-  literal_variants: "aynı kalıp, farklı değerler",
-  filtered_checks: "tabloya çok filtreli kontrol",
-  k_anonymity_hits: "k-anonimlik sınırı",
+const SIGNAL = {
+  rejections: "Art arda ret", literal_variants: "Aynı kalıp, farklı değerler",
+  filtered_checks: "Aynı tabloya çok sayıda filtreli kontrol", k_anonymity_hits: "Küçük grup sınırı",
 };
-const ACTION_LABEL = { warn: "uyarı", throttle: "durdurma" };
-const SVGNS = "http://www.w3.org/2000/svg";
-const nf = new Intl.NumberFormat("tr-TR");
-const pf = new Intl.NumberFormat("tr-TR", { style: "percent", maximumFractionDigits: 1 });
+const BUCKET = { 60: "Dakikalık çağrılar", 3600: "Saatlik çağrılar", 86400: "Günlük çağrılar", 604800: "Haftalık çağrılar" };
+const ATTENTION = { risk: ["bad", "Risk"], giris: ["warn", "Giriş"], ayar: ["", "Ayar"], kayit: ["warn", "Kayıt"] };
 
-const $ = (id) => document.getElementById(id);
-function el(tag, attrs, ...kids) {
-  const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === undefined || v === null) continue;
-    if (k === "class") n.className = v;
-    else if (k === "text") n.textContent = v;
-    else n.setAttribute(k, v);
+// ---------------------------------------------------------------- genel bakış
+function overview() {
+  let timer = null;
+  const range = timeRange($("ozet-zaman"), () => load());
+  const main = document.querySelector('[data-page="/"]');
+
+  function attention(items) {
+    $("ilgi").replaceChildren(...(items.length ? items.map((i) => {
+      const link = i.baglanti;
+      const p = new URLSearchParams();
+      if (link) for (const k of ["durum", "danisman"]) if (link[k]) p.set(k, link[k]);
+      if (link && link.sayfa === "/olaylar") p.set("zaman", range.select.value === "custom" ? "all" : range.select.value);
+      return el("div", { class: "row item" }, pill(...ATTENTION[i.tur]),
+        el("div", { class: "grow" }, el("strong", { text: i.baslik }), el("p", { class: "muted", text: i.aciklama })),
+        link ? el("a", { href: link.sayfa + (p.size ? "?" + p : ""), text: link.sayfa === "/koruma" ? "Koruma durumu" : "Olayları gör" }) : null);
+    }) : [empty("Bu aralıkta ilgilenmeniz gereken bir şey yok.")]));
   }
-  for (const k of kids) if (k !== null && k !== undefined) n.append(k instanceof Node ? k : String(k));
-  return n;
-}
-function svg(tag, attrs) {
-  const n = document.createElementNS(SVGNS, tag);
-  for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, v);
-  return n;
-}
-function fmtTime(iso, withDate = true) {
-  const d = new Date(iso);
-  return withDate
-    ? d.toLocaleString("tr-TR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : d.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit" });
-}
-function badge(status) {
-  return el("span", { class: "badge" }, el("span", { class: "sw " + status }), STATUS_LABEL[status] || status);
-}
-function empty(text) { return el("p", { class: "empty", text: text || "Bu filtrede kayıt yok." }); }
-
-// ---------------- filtreler
-const form = $("filters");
-function params() {
-  const f = new FormData(form);
-  const p = new URLSearchParams();
-  const range = f.get("range");
-  if (range === "custom") {
-    for (const k of ["since", "until"]) {
-      const v = f.get(k);
-      if (v) p.set(k, new Date(v).toISOString());
+  function tiles(o) {
+    const t = (label, value, hint) => el("div", { class: "card tile" }, el("span", { text: label }), el("strong", { text: value }), el("span", { text: hint }));
+    $("tiles").replaceChildren(
+      t("Araç çağrısı", nf.format(o.cagri), nf.format(o.danisman) + " danışman"),
+      t("Reddedilen", nf.format(o.reddedilen), pf.format(o.red_orani)),
+      t("Hata", nf.format(o.hata), pf.format(o.hata_orani)),
+      t("Maskelenen öğe", nf.format(o.maskelenen_oge), nf.format(o.maskeli_cagri) + " çağrıda"),
+      t("Süre p95", o.sure_p95_ms === null ? "—" : nf.format(Math.round(o.sure_p95_ms)) + " ms", "araç çağrısı"));
+  }
+  function chart(series, bucket) {
+    const calls = series.filter((p) => p.ok + p.rejected + p.error);
+    $("grafik-baslik").textContent = BUCKET[bucket] || "Çağrılar";
+    $("legend").replaceChildren(...SERIES.map((s) => el("span", {}, el("span", { class: "sw " + s.key }), s.label)));
+    if (!calls.length) {
+      $("grafik").replaceChildren(empty("Bu aralıkta çağrı yok."));
+      $("grafik-tablo").replaceChildren(empty("Kayıt yok."));
+      return;
     }
-    p.set("range", "all");
-  } else p.set("range", range);
-  for (const k of ["client", "tool", "status"]) if (f.get(k)) p.set(k, f.get(k));
-  return p;
-}
-function fillSelect(name, values) {
-  const s = form.elements[name];
-  const cur = s.value;
-  while (s.options.length > 1) s.remove(1);
-  for (const v of values) s.add(new Option(v, v));
-  if (cur && !values.includes(cur)) s.add(new Option(cur, cur));
-  s.value = cur;
-}
-form.elements.range.addEventListener("change", () =>
-  form.classList.toggle("show-custom", form.elements.range.value === "custom"));
-form.addEventListener("submit", (e) => { e.preventDefault(); load(); });
-for (const n of ["range", "client", "tool", "status"]) form.elements[n].addEventListener("change", () => {
-  if (form.elements.range.value !== "custom") load();
-});
-
-// ---------------- tooltip
-const tip = $("tooltip");
-function showTip(evt, lines) {
-  tip.replaceChildren(...lines.map((l) => el("div", { text: l })));
-  tip.hidden = false;
-  const x = Math.min(evt.clientX + 14, window.innerWidth - tip.offsetWidth - 8);
-  const y = Math.min(evt.clientY + 14, window.innerHeight - tip.offsetHeight - 8);
-  tip.style.left = x + "px";
-  tip.style.top = y + "px";
-}
-function hideTip() { tip.hidden = true; }
-
-// ---------------- çizimler
-function renderTiles(o) {
-  const t = (label, value, hint) => el("div", { class: "tile" },
-    el("div", { class: "label", text: label }), el("div", { class: "value", text: value }),
-    hint ? el("div", { class: "hint", text: hint }) : null);
-  $("tiles").replaceChildren(
-    t("Araç çağrısı", nf.format(o.cagri), o.danisman + " danışman"),
-    t("Reddedilen", nf.format(o.reddedilen), pf.format(o.red_orani) + " red oranı"),
-    t("Hata oranı", pf.format(o.hata_orani), nf.format(o.hata) + " hata"),
-    t("Maskelenen öğe", nf.format(o.maskelenen_oge), nf.format(o.maskeli_cagri) + " çağrıda"),
-    t("Başarısız giriş", nf.format(o.giris_hatasi), "MCP + panel"),
-    t("Hız sınırı", nf.format(o.hiz_siniri), "429 yanıtı"),
-    t("Süre p95", o.sure_p95_ms == null ? "—" : nf.format(Math.round(o.sure_p95_ms)) + " ms", "araç çağrısı"),
-    t("Risk uyarısı", nf.format(o.risk_uyarisi), nf.format(o.durdurulan) + " çağrı durduruldu"),
-  );
-}
-
-function renderSeries(series, bucket) {
-  $("ts-legend").replaceChildren(...STATUS.map((s) => el("span", {}, el("span", { class: "sw " + s.key }), s.label)));
-  const W = Math.max(320, $("ts-chart").clientWidth || 1000), H = 220, L = 40, R = 8, T = 10, B = 24;
-  const box = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img",
-    "aria-label": "Zaman içinde çağrı sayısı, duruma göre yığılmış" });
-  const totals = series.map((p) => p.ok + p.rejected + p.error + p.auth);
-  const max = Math.max(1, ...totals);
-  const step = Math.pow(10, Math.floor(Math.log10(max)));
-  const nice = [1, 2, 5, 10].map((m) => m * step).find((v) => max / v <= 5) || step * 10;
-  const top = Math.ceil(max / nice) * nice;
-  const y = (v) => T + (H - T - B) * (1 - v / top);
-  for (let v = 0; v <= top; v += nice) {
-    box.append(svg("line", { class: "gridline", x1: L, x2: W - R, y1: y(v), y2: y(v) }));
-    const tx = svg("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" });
-    tx.textContent = nf.format(v);
-    box.append(tx);
+    const day = bucket >= 86400 || series.length * bucket > 86400 * 1.5;
+    const axis = (p) => new Date(p.t).toLocaleString("tr-TR", bucket >= 86400 ? { day: "2-digit", month: "2-digit" }
+      : day ? { day: "2-digit", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+    const total = (p) => p.ok + p.rejected + p.error;
+    const top = calls.reduce((a, b) => (total(b) > total(a) ? b : a));
+    stackedBars($("grafik"), series, SERIES, { axis, label: `${$("grafik-baslik").textContent}. En yoğun: ${fmtDateTime(top.t)}, ${total(top)} çağrı, ${top.rejected} ret.` });
+    $("grafik-tablo").replaceChildren(table([{ t: "Zaman" }, ...SERIES.map((s) => ({ t: s.label, num: true }))],
+      calls.map((p) => [fmtDateTime(p.t), ...SERIES.map((s) => nf.format(p[s.key]))]), "Zaman içinde çağrılar"));
   }
-  const n = series.length;
-  const slot = (W - L - R) / Math.max(n, 1);
-  const bw = Math.max(1, slot - 2);           // 2px boşluk
-  const withDate = bucket >= 86400 || n * bucket > 86400;
-  const labelEvery = Math.max(1, Math.ceil(n / 8));
-  series.forEach((p, i) => {
-    const x = L + i * slot + 1;
-    let acc = 0;
-    const segs = STATUS.filter((s) => p[s.key] > 0);
-    segs.forEach((s, j) => {
-      const y0 = y(acc), y1 = y(acc + p[s.key]);
-      acc += p[s.key];
-      const h = Math.max(0, y0 - y1 - (j < segs.length - 1 ? 1 : 0));
-      box.append(svg("rect", { class: s.key, x, y: y1, width: bw, height: h, rx: j === segs.length - 1 ? 2 : 0 }));
-    });
-    const hit = svg("rect", { class: "hit", x: L + i * slot, y: T, width: slot, height: H - T - B });
-    hit.addEventListener("mousemove", (e) => showTip(e, [
-      fmtTime(p.t, true),
-      ...STATUS.map((s) => `${s.label}: ${nf.format(p[s.key])}`),
-    ]));
-    hit.addEventListener("mouseleave", hideTip);
-    box.append(hit);
-    if (i % labelEvery === 0) {
-      const tx = svg("text", { x: L + i * slot + slot / 2, y: H - 6, "text-anchor": "middle" });
-      tx.textContent = withDate ? fmtTime(p.t, true).slice(0, 5) + " " + fmtTime(p.t, false) : fmtTime(p.t, false);
-      box.append(tx);
+  const reasons = (id, rows, none) => $(id).replaceChildren(rows.length
+    ? table([{ t: "Neden" }, { t: "Araç" }, { t: "Adet", num: true }], rows.map((r) => [r.neden || "—", r.arac, nf.format(r.adet)]), none) : empty("Kayıt yok."));
+
+  const load = loader(main, async () => {
+    clearTimeout(timer);
+    const p = range.params();
+    try {
+      const d = await api("/api/summary?limit=1&" + p);
+      return () => {
+        attention(d.ilgi);
+        tiles(d.ozet);
+        chart(d.zaman_serisi, d.aralik.kova_sn);
+        $("danismanlar").replaceChildren(d.clientlar.length ? table(
+          [{ t: "Danışman" }, { t: "Çağrı", num: true }, { t: "Ret", num: true }, { t: "Risk", num: true }, { t: "Son çağrı", num: true }],
+          d.clientlar.map((r) => [r.ad, nf.format(r.toplam), nf.format(r.rejected), nf.format(r.risk), fmtTime(r.son)]), "Danışmanlar") : empty("Bu aralıkta çağrı yok."));
+        $("araclar").replaceChildren(d.araclar.length ? table(
+          [{ t: "Araç" }, { t: "Çağrı", num: true }, { t: "Ret", num: true }, { t: "Hata", num: true }, { t: "Maskelenen", num: true }],
+          d.araclar.map((r) => [r.ad, nf.format(r.toplam), nf.format(r.rejected), nf.format(r.error), nf.format(r.maskelenen)]), "Araçlar") : empty("Kayıt yok."));
+        reasons("redler", d.red_nedenleri, "Ret nedenleri");
+        reasons("hatalar", d.hata_nedenleri, "Hata nedenleri");
+        $("rapor").href = "/api/export?format=md&" + p;
+        const files = d.kaynak.dosyalar.map((f) => `${f.dosya} (${nf.format(f.olay)})`).join(", ") || "kayıt dosyası yok";
+        $("kaynak").textContent = `Denetim kaydı: ${files}. Güncellendi: ${new Date().toLocaleTimeString("tr-TR")}`;
+      };
+    } finally {
+      if ($("auto").checked) timer = setTimeout(load, 30000);
     }
   });
-  box.append(svg("line", { class: "axis", x1: L, x2: W - R, y1: y(0), y2: y(0) }));
-  $("ts-chart").replaceChildren(box);
-
-  const rows = series.filter((p) => p.ok + p.rejected + p.error + p.auth > 0);
-  $("ts-table").replaceChildren(rows.length ? table(
-    ["Zaman", ...STATUS.map((s) => s.label)],
-    rows.map((p) => [fmtTime(p.t, true), ...STATUS.map((s) => nf.format(p[s.key]))]),
-    [false, true, true, true, true]) : empty());
+  $("auto").addEventListener("change", () => ($("auto").checked ? load() : clearTimeout(timer)));
+  load();
 }
 
-function table(head, rows, numeric) {
-  const t = el("table");
-  t.append(el("thead", {}, el("tr", {}, ...head.map((h, i) => el("th", { class: numeric && numeric[i] ? "num" : null, text: h })))));
-  const tb = el("tbody");
-  for (const r of rows) {
-    tb.append(el("tr", {}, ...r.map((c, i) => {
-      const td = el("td", { class: numeric && numeric[i] ? "num" : null });
-      if (c instanceof Node) td.append(c); else td.textContent = c;
-      return td;
-    })));
+// ---------------------------------------------------------------- olaylar
+const target = (e) => (e.args && (e.args.table || e.args.view) ? [e.args.schema, e.args.table || e.args.view, e.args.column].filter(Boolean).join(".") : "");
+function describe(e) {
+  if (e.event === "risk_alert") {
+    return { kind: "bad", status: "Risk", tool: e.tool || "—", reason: `${SIGNAL[e.signal] || "Risk uyarısı"}: ${e.count ?? "?"} / ${e.threshold ?? "?"}` };
   }
-  t.append(tb);
-  return t;
+  if (e.event !== "tool_call") return { kind: "warn", status: "Giriş", tool: "—", reason: `${AUTH[e.event] || e.event} (${e.remote})` };
+  const [kind, status] = STATUS[e.status];
+  return { kind, status, tool: e.tool, reason: e.reason || (e.args || {}).purpose || target(e) || "—" };
 }
 
-function renderBreakdown(target, rows, nameHead) {
-  if (!rows.length) return $(target).replaceChildren(empty());
-  const max = Math.max(...rows.map((r) => r.toplam));
-  const t = table(
-    [nameHead, "", "Toplam", "ok", "Red", "Hata", "Maskelenen"],
-    rows.map((r) => {
-      const bar = el("span", { class: "bar" });
-      // CSP style-src 'self' satır içi style özniteliğini engeller; CSSOM ile atama serbest
-      bar.style.width = (100 * r.toplam / max).toFixed(1) + "%";
-      return [r.ad, bar, nf.format(r.toplam), nf.format(r.ok), nf.format(r.rejected), nf.format(r.error),
-        nf.format(r.maskelenen)];
-    }),
-    [false, false, true, true, true, true, true]);
-  t.classList.add("bars");
-  $(target).replaceChildren(t);
-}
+function events() {
+  const form = $("filtre"), box = $("olaylar"), detail = $("olay-ayrinti");
+  const url = new URLSearchParams(location.search);
+  let page = 1, asof = null, rows = [], current = 0;
+  const range = timeRange($("olay-zaman"), () => reload());
 
-function renderReasons(target, rows, emptyText) {
-  $(target).replaceChildren(rows.length
-    ? table(["Araç", "Neden", "Adet"], rows.map((r) => [r.arac, el("span", { class: "reason", text: r.neden || "—" }), nf.format(r.adet)]), [false, false, true])
-    : empty(emptyText));
-}
+  // Genel bakıştaki bağlantı süzgeci hazır getirir. Arama metni adrese yazılmaz: geçmişte kişisel veri kalabilir.
+  if (url.get("durum")) form.elements.status.value = url.get("durum");
+  if (url.get("danisman")) fillSelect(form.elements.client, [url.get("danisman")]), form.elements.client.value = url.get("danisman");
+  if (url.get("zaman")) range.select.value = url.get("zaman");
+  if (!range.select.value) range.select.value = "today";
+  range.sync();
 
-function renderRisk(summary, alerts) {
-  $("risk-summary").replaceChildren(summary.length
-    ? table(["Danışman", "Uyarı", ...Object.values(SIGNAL_LABEL), "Durdurulan"],
-      summary.map((r) => [r.client, nf.format(r.toplam), ...Object.keys(SIGNAL_LABEL).map((k) => nf.format(r[k] || 0)),
-        nf.format(r.durdurulan)]),
-      [false, true, true, true, true, true, true])
-    : empty("Bu aralıkta risk uyarısı yok."));
-  $("risk-alerts").replaceChildren(alerts.length
-    ? table(["Zaman", "Danışman", "Sinyal", "Adet / eşik", "Aksiyon", "Tablolar"],
-      alerts.slice(0, 50).map((a) => [fmtTime(a.ts), a.client, SIGNAL_LABEL[a.signal] || a.signal,
-        `${a.count ?? "?"} / ${a.threshold ?? "?"}`, ACTION_LABEL[a.action] || a.action, (a.tables || []).join(" ")]),
-      [false, false, false, true, false, false])
-    : empty("Bu aralıkta risk uyarısı yok."));
-}
-
-function renderAuth(rows) {
-  $("auth").replaceChildren(rows.length
-    ? table(["Olay", "IP", "Adet"], rows.map((r) => [EVENT_LABEL[r.olay] || r.olay, r.ip, nf.format(r.adet)]), [false, false, true])
-    : empty("Bu aralıkta başarısız giriş ya da hız sınırı olayı yok."));
-}
-
-function renderRecent(rows) {
-  if (!rows.length) return $("recent").replaceChildren(empty());
-  const body = rows.map((e) => {
-    if (e.event === "risk_alert") {
-      return [fmtTime(e.ts), e.client, el("span", { class: "badge" }, el("span", { class: "sw risk" }), "risk"),
-        el("div", {}, el("strong", { text: SIGNAL_LABEL[e.signal] || e.signal }),
-          el("div", { class: "args", text: `${e.count ?? "?"} / ${e.threshold ?? "?"} · ${ACTION_LABEL[e.action] || e.action}`
-            + ((e.tables || []).length ? " · " + e.tables.join(" ") : "") })), "", ""];
-    }
-    if (e.event !== "tool_call") {
-      return [fmtTime(e.ts), EVENT_LABEL[e.event] || e.event, el("span", { class: "badge" }, el("span", { class: "sw auth" }), "giriş"),
-        `${e.remote || "?"} → ${e.path || ""}`, "", ""];
-    }
-    const detail = el("div");
-    const args = Object.entries(e.args || {}).filter(([k, v]) => k !== "sql" && v !== "");
-    if (args.length) detail.append(el("div", { class: "args", text: args.map(([k, v]) => `${k}=${v}`).join("  ") }));
-    if (e.throttled) detail.append(el("div", { class: "args", text: "risk koruması nedeniyle çalıştırılmadı" }));
-    if (e.reason) detail.append(el("div", { class: "reason", text: e.reason }));
-    if (e.args && e.args.sql) {
-      const d = el("details", {}, el("summary", { text: "SQL (literal'ler gizli)" }), el("pre", { class: "sql", text: e.args.sql }));
-      detail.append(d);
-    }
-    return [fmtTime(e.ts), e.client, badge(e.status), el("div", {}, el("strong", { text: e.tool }), detail),
-      nf.format(e.masked_items || 0), e.duration_ms == null ? "—" : nf.format(e.duration_ms)];
-  });
-  const wrap = el("div", { class: "scroll" });
-  wrap.append(table(["Zaman", "Danışman / olay", "Durum", "Araç ve ayrıntı", "Maskelenen", "ms"], body,
-    [false, false, false, false, true, true]));
-  $("recent").replaceChildren(wrap);
-}
-
-function fmtObj(o) {
-  return Object.entries(o || {}).map(([k, v]) => `${k}=${v === null ? "∅" : (typeof v === "number" ? nf.format(v) : v)}`).join("  ");
-}
-
-function renderFindings(d) {
-  if (!d.bulgular.length) return $("findings").replaceChildren(empty("Henüz kaydedilmiş bulgu yok."));
-  const rows = d.bulgular.map((f) => {
-    const delta = Object.entries(f.degisim || {}).map(([k, v]) =>
-      el("span", { class: v > 0 ? "delta up" : (v < 0 ? "delta down" : "delta"), text: `${k} ${v > 0 ? "+" : ""}${nf.format(v)}` }));
-    const sql = el("details", {}, el("summary", { text: "SQL" }), el("pre", { class: "sql", text: f.sql }));
-    return [fmtTime(f.ts), f.client, el("strong", { text: f.ad }), (f.tablolar || []).join(" "),
-      fmtObj(f.sonuc), delta.length ? el("div", {}, ...delta) : "—", sql];
-  });
-  $("findings").replaceChildren(table(["Zaman", "Danışman", "Bulgu", "Tablolar", "Sonuç", "Değişim", ""], rows));
-}
-
-async function loadFindings() {
-  try {
-    const r = await fetch(location.origin + "/api/findings", { credentials: "same-origin", cache: "no-store" });
-    if (r.ok) renderFindings(await r.json());
-  } catch (_) { /* bulgu defteri isteğe bağlı */ }
-}
-
-// ---------------- yükleme
-let timer = null;
-async function load() {
-  clearTimeout(timer);
-  try {
-    // location.origin kullanıcı:parola içermez; adres çubuğunda kimlik bilgisi olsa da fetch çalışır
-    const r = await fetch(location.origin + "/api/summary?" + params().toString(), { credentials: "same-origin", cache: "no-store" });
-    if (!r.ok) throw new Error("Sunucu yanıtı: " + r.status);
-    const d = await r.json();
-    $("error").hidden = true;
-    fillSelect("client", d.secenekler.clientlar);
-    fillSelect("tool", d.secenekler.araclar);
-    renderTiles(d.ozet);
-    renderSeries(d.zaman_serisi, d.aralik.kova_sn);
-    renderBreakdown("by-tool", d.araclar, "Araç");
-    renderBreakdown("by-client", d.clientlar, "Danışman");
-    renderReasons("reasons", d.red_nedenleri, "Bu filtrede reddedilen sorgu yok.");
-    renderReasons("errors", d.hata_nedenleri, "Bu filtrede hata yok.");
-    renderRisk(d.risk_ozet, d.risk_uyarilari);
-    renderAuth(d.giris_olaylari);
-    const qs = params().toString();
-    // location.origin: adres çubuğunda kullanıcı:parola olsa da bağlantıya kopyalanmasın
-    $("export-csv").href = location.origin + "/api/export?format=csv&" + qs;
-    $("export-md").href = location.origin + "/api/export?format=md&" + qs;
-    renderRecent(d.son_olaylar);
-    loadFindings();
-    const files = d.kaynak.dosyalar.map((f) => `${f.dosya} (${nf.format(f.olay)})`).join(", ") || "kayıt dosyası yok";
-    const meta = [
-      el("div", { text: "İzleyen: " + (d.izleyen || "?") }),
-      el("div", { text: "Dosyalar: " + files }),
-      el("div", { text: "Güncellendi: " + new Date().toLocaleTimeString("tr-TR") }),
-    ];
-    if (d.kaynak.okunamayan_satir) {
-      meta.splice(2, 0, el("div", { text: "Okunamayan satır: " + nf.format(d.kaynak.okunamayan_satir) }));
-    }
-    $("meta").replaceChildren(...meta);
-  } catch (err) {
-    $("error").textContent = "Veri alınamadı: " + err.message;
-    $("error").hidden = false;
+  function params() {
+    const p = range.params();
+    for (const k of ["client", "tool", "status", "q"]) if (form.elements[k].value.trim()) p.set(k, form.elements[k].value.trim());
+    return p;
   }
-  if (form.elements.auto.checked) timer = setTimeout(load, 30000);
+  function show(i, focus) {
+    current = i;
+    const e = rows[i];
+    box.replaceChildren(rows.length ? table([{ t: "Zaman", cls: "nowrap" }, { t: "Araç" }, { t: "Durum" }, { t: "Neden" }, { t: "Danışman" }],
+      rows.map((r, j) => {
+        const d = describe(r);
+        return { selected: j === i, cells: [
+          el("button", { type: "button", class: "linkbtn", text: fmtTime(r.ts), "aria-pressed": String(j === i), "aria-label": `${fmtTime(r.ts)} olayının ayrıntısı`, onclick: () => show(j, true) }),
+          el("span", { class: "mono", text: d.tool }), pill(d.kind, d.status), el("span", { class: "clamp", text: d.reason }), r.event === "tool_call" || r.event === "risk_alert" ? r.client : "—"] };
+      }), "Olaylar") : empty("Bu süzgeçte olay yok."));
+    detail.hidden = !e;
+    if (!e) return;
+    const d = describe(e), args = e.args || {};
+    const facts = [["Araç", d.tool], ["Danışman", e.event.includes("auth") || e.event.includes("origin") ? "bilinmiyor" : e.client]];
+    if (e.event === "risk_alert") facts.push(["Tablolar", (e.tables || []).join(", ") || "—"], ["Pencere", `${nf.format(e.window_s ?? 0)} saniye`], ["Davranış", e.action === "throttle" ? "veri araçları durduruldu" : "yalnızca uyarı"]);
+    else if (e.event === "tool_call") {
+      facts.push(["Amaç / hedef", args.purpose || target(e) || "—"], ["Süre", e.duration_ms === null ? "—" : nf.format(e.duration_ms) + " ms"], ["Maskelenen öğe", nf.format(e.masked_items)]);
+      for (const [k, v] of Object.entries(args)) if (!["sql", "purpose", "table", "view", "schema", "column"].includes(k) && v !== "") facts.push([k, String(v)]);
+    } else facts.push(["Adres", e.remote], ["Yol", e.path || "—"]);
+    detail.replaceChildren(...[
+      el("h2", { text: `${d.status}, ${fmtDateTime(e.ts)}` }), el("p", { text: e.throttled ? "Risk koruması nedeniyle çalıştırılmadı. " + (e.reason || "") : d.reason }),
+      el("dl", { class: "facts" }, facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))),
+      args.sql ? el("div", {}, el("div", { class: "small muted", text: "SQL (değerler ? ile gizli)" }), el("pre", { tabindex: "0", text: args.sql })) : null,
+      e.event === "risk_alert" ? el("p", { class: "small muted", text: "Risk kaydında sorgu metni tutulmaz." }) : null,
+    ].filter(Boolean));
+    if (focus) {
+      box.querySelectorAll("button")[i].focus();
+      if (detail.getBoundingClientRect().top > innerHeight * 0.8) detail.scrollIntoView({ block: "start" });
+    }
+  }
+  const load = loader(box, async () => {
+    const p = params();
+    $("olay-csv").href = "/api/export?format=csv&" + p;
+    if (page > 1 && asof && !p.get("until")) p.set("until", asof);
+    p.set("page", page);
+    const d = await api("/api/events?" + p);
+    return () => {
+      if (page === 1) asof = d.an;
+      page = d.sayfa;
+      rows = d.olaylar;
+      fillSelect(form.elements.client, d.secenekler.clientlar);
+      fillSelect(form.elements.tool, d.secenekler.araclar);
+      const first = (d.sayfa - 1) * d.adet + 1;
+      $("olay-sayi").textContent = d.toplam ? `${nf.format(first)}–${nf.format(first + rows.length - 1)} / ${nf.format(d.toplam)} olay` : "0 olay";
+      $("onceki").disabled = d.sayfa <= 1;
+      $("sonraki").disabled = d.sayfa >= d.sayfa_sayisi;
+      show(0);
+    };
+  });
+  function reload() {
+    page = 1;
+    const p = new URLSearchParams();
+    if (form.elements.status.value) p.set("durum", form.elements.status.value);
+    if (form.elements.client.value) p.set("danisman", form.elements.client.value);
+    p.set("zaman", range.select.value);
+    history.replaceState(null, "", "/olaylar?" + p);
+    return load();
+  }
+  form.addEventListener("submit", (e) => { e.preventDefault(); reload(); });
+  form.elements.q.addEventListener("input", debounce(reload));
+  for (const k of ["client", "tool", "status"]) form.elements[k].addEventListener("change", reload);
+  $("onceki").addEventListener("click", () => { page -= 1; load(); });
+  $("sonraki").addEventListener("click", () => { page += 1; load(); });
+  load();
 }
-form.elements.auto.addEventListener("change", () => { if (form.elements.auto.checked) load(); else clearTimeout(timer); });
-load();
+
+// ---------------------------------------------------------------- koruma durumu
+const PROTECTION = { uygun: ["good", "Uygun"], dikkat: ["warn", "Dikkat"], bilinmiyor: ["", "Bilinmiyor"] };
+const protection = () => loader(document.querySelector('[data-page="/koruma"]'), async () => {
+  const d = await api("/api/protection");
+  return () => {
+    $("ayarlar").replaceChildren(d.ayarlar.length ? table([{ t: "Ayar" }, { t: "Şu anki değer" }, { t: "Durum" }, { t: "Anlamı" }],
+      d.ayarlar.map((r) => [r.ad, r.deger, pill(...PROTECTION[r.durum]), r.anlam]), "Koruma ayarları") : empty(d.hata));
+    $("ayar-not").textContent = d.guncelleme ? `Config dosyasının son değişikliği: ${fmtDateTime(d.guncelleme)}. Sunucu dosyayı açılışta okur; sonradan yapılan değişiklik yeniden başlatınca geçerli olur.` : "";
+    $("erisimler").replaceChildren(d.erisimler.length ? table([{ t: "Danışman" }, { t: "Şema" }, { t: "Son çağrı" }],
+      d.erisimler.map((r) => [r.danisman, r.semalar === null ? "izinli şemaların tümü" : r.semalar.join(", ") || "hiçbiri", r.son ? fmtDateTime(r.son) : "çağrı yok"]), "Danışman erişimleri") : empty("Tanımlı danışman yok."));
+  };
+})();
+
+api("/api/me").then((d) => { $("who").textContent = d.kullanici; }).catch(() => {});
+initShell({ "/": overview, "/olaylar": events, "/bulgular": () => findingsPage(document.querySelector('[data-page="/bulgular"]'), { owner: true }), "/koruma": protection }, "dwh-guard izleme paneli");

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from .masking import mask_text
+from .redact import redact_sql
 
 _NAME = re.compile(r"[^\w .\-]", re.UNICODE)
 MAX_NAME = 80
@@ -84,8 +85,6 @@ class FindingStore:
 
     def add(self, *, name: str, sql: str, dialect: str | None, tables: list[str], result: dict,
             client: str, purpose: str = "") -> dict:
-        from .panel import redact_sql   # panel -> server içe aktarımı; döngüyü önlemek için burada
-
         sql_red, _ = redact_sql(sql, dialect)
         purpose_red, _ = mask_text(str(purpose or "")[:300])
         rec = {
@@ -104,20 +103,31 @@ class FindingStore:
                 f.write(line + "\n")
         return rec
 
+    def history(self, allowed_schemas: list[str] | None = None) -> list[dict]:
+        """Aynı ad ve aynı tabloların bütün ölçümleri (eskiden yeniye); en son ölçülen bulgu önce."""
+        groups: dict[tuple, dict] = {}
+        for r in self._visible(allowed_schemas):
+            key = (r["ad"], tuple(r.get("tablolar") or ()))
+            g = groups.pop(key, None) or {"ad": key[0], "tablolar": list(key[1]), "olcumler": []}
+            g["olcumler"].append(r)
+            groups[key] = g                       # sona taşı: sıra son ölçüme göre
+        return list(reversed(groups.values()))
+
+    def _visible(self, allowed_schemas: list[str] | None) -> list[dict]:
+        """Eskiden yeniye, yalnızca bütün tabloları izinli şemalarda olan kayıtlar (None = kısıt yok)."""
+        if allowed_schemas is None:
+            return self._read()
+        allowed = {s.lower() for s in allowed_schemas}
+        return [r for r in self._read() if isinstance(r.get("tablolar"), list) and all(
+            "." in str(t) and str(t).split(".")[0] in allowed for t in r["tablolar"])]
+
     def list(self, *, name: str | None = None, table: str | None = None,
              allowed_schemas: list[str] | None = None, limit: int = 20) -> dict:
         """En yeni önce. Her bulguya aynı ad ve aynı tabloların bir önceki kaydıyla sayısal fark eklenir."""
-        allowed = None if allowed_schemas is None else {s.lower() for s in allowed_schemas}
-
-        def visible(r: dict) -> bool:
-            tables = r.get("tablolar")
-            return allowed is None or (isinstance(tables, list) and all(
-                "." in str(t) and str(t).split(".")[0] in allowed for t in tables))
-
         prev_by_key: dict[tuple, dict] = {}
         enriched = []
         # Yetki süzgeci önce: aksi halde yetki dışı şemadaki aynı adlı kaydın sonucu "onceki" içinde döner (#58).
-        for r in filter(visible, self._read()):              # eskiden yeniye: önceki kayıt bilinir
+        for r in self._visible(allowed_schemas):              # eskiden yeniye: önceki kayıt bilinir
             key = (r["ad"], tuple(r.get("tablolar") or ()))  # farklı tabloların farkı anlamsızdır
             p = prev_by_key.get(key)
             item = dict(r)

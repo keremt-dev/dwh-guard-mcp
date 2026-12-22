@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Giriş · dwh-guard</title>
+<link rel="stylesheet" href="/ortak.css">
+</head>
+<body>
+<main class="login">
+  <section class="card">
+    <h1>dwh-guard</h1>
+    <p class="muted">Size verilen erişim token'ıyla girin.</p>
+    <form id="form">
+      <label class="field" for="token">Token
+        <input id="token" name="token" type="password" autocomplete="current-password" required autofocus
+               spellcheck="false" aria-describedby="hata">
+      </label>
+      <p class="notice" id="hata" role="alert" hidden></p>
+      <button class="btn primary" type="submit">Giriş yap</button>
+    </form>
+  </section>
+</main>
+<script type="module" src="/giris.js"></script>
+</body>
+</html>

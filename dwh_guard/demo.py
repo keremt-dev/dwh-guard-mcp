@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> None:
     shown_host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
     print(f"""
 MCP sunucusu : http://{shown_host}:{a.mcp_port}/mcp   (Bearer {mcp_token})
-İzleme paneli: http://{shown_host}:{a.panel_port}/    (kullanıcı adı: herhangi, parola: {panel_token})
+İzleme paneli: http://{shown_host}:{a.panel_port}/    (giriş token'ı: {panel_token})
 
 Claude Code'a bağlamak için:
   claude mcp add --transport http dwh-guard-demo http://{shown_host}:{a.mcp_port}/mcp --header "Authorization: Bearer {mcp_token}"

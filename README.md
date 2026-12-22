@@ -46,7 +46,7 @@ oluşturmadığı dolu bir klasöre dokunmaz. Eski sürümden kalan `demo-run/` 
 | Bileşen | Adres | Giriş |
 |---|---|---|
 | MCP sunucusu (Streamable HTTP) | `http://localhost:8765/mcp` | `Authorization: Bearer <danışman token'ı>` |
-| İzleme paneli | `http://localhost:8766/` | kullanıcı adı herhangi, parola = panel token'ı |
+| İzleme paneli | `http://localhost:8766/` | giriş sayfasına panel token'ı |
 
 Token'lar açılışta konsola yazılır; arka planda (`docker compose up -d`) çalıştırdıysanız
 `docker compose logs dwh-guard-demo` ile görebilirsiniz. Her açılışta değişmemeleri için `.env` içinde
@@ -81,7 +81,7 @@ Akış: ajan ① üzerinden soru sorar → ② SQL'i denetler, sonucu maskeler, 
 |---|---|---|
 | **Context** | System prompt | MCP sunucu talimatları: [`server.py`](dwh_guard/server.py) `INSTRUCTIONS` (her istemciye `initialize` ile gider); eval modlarının sistem istemleri: [`evals/environments.py`](evals/environments.py) |
 | | Context engineering | Ajana yalnızca metadata + tek satırlık toplu sonuç döner (bağlam hem güvenli hem küçük); `list_columns` tüm şemayı tek çağrıda verir; Skill ana dosyası kısa, kalıplar ayrı referansta (kademeli yükleme): [`claude-config/skills/dwh-guard`](claude-config/skills/dwh-guard/SKILL.md) |
-| | Hafıza | **DQ bulgu defteri**: `run_check(..., record_as=)` sunucunun doğruladığı sonucu saklar, `list_findings` önceki ölçümü ve değişimi getirir: [`findings.py`](dwh_guard/findings.py); panelde "DQ bulgu defteri" |
+| | Hafıza | **DQ bulgu defteri**: `run_check(..., record_as=)` sunucunun doğruladığı sonucu saklar, `list_findings` önceki ölçümü ve değişimi getirir: [`findings.py`](dwh_guard/findings.py); panelde "Bulgular" sayfası |
 | | RAG | **`find_dq_pattern`**: DQ kalıp kütüphanesinde Türkçe normalizasyonlu BM25 arama; isabet ölçümü hit@1 %95, hit@3 %100 (20 soruluk altın küme): [`patterns.py`](dwh_guard/patterns.py), [`tests/test_patterns.py`](tests/test_patterns.py) |
 | **Action** | MCP | 11 araçlı MCP sunucusu, stdio + Streamable HTTP + Bearer token, token bazlı şema yetkisi: [`server.py`](dwh_guard/server.py); MCP Inspector ile test: [docs/mcp-inspector.md](docs/mcp-inspector.md) |
 | | Tool'lar | Keşif, profil, dağılım, `run_check`, `validate_sql`, hafıza ve kalıp araçları (araç tablosu aşağıda) |
@@ -623,17 +623,21 @@ Müşteri BT'si ya da proje yöneticisi, danışmanların dwh-guard'ı nasıl ku
 izleyebilir. Panel ayrı bir süreçtir, **yalnızca denetim kaydını ve DQ bulgu defterini okur** ve yeni bir platform (Grafana, Loki,
 veritabanı vb.) gerektirmez.
 
-Gösterdikleri: zaman içinde çağrı sayısı (ok / reddedildi / hata / giriş olayı), araç ve danışman (client
-etiketi) bazında dağılım, reddedilen sorgular ve nedenleri, hata nedenleri, maskelenen öğe sayısı, hata ve red
-oranı, p95 süre, MCP ve panel için başarısız giriş / hız sınırı olayları (IP bazında), çok-turlu çıkarım risk
-uyarıları (danışman bazında), son olayların listesi ve danışmanların kaydettiği DQ bulguları (toplu sonuç ve değişim). Zaman, danışman, araç ve durum filtreleri vardır; panel 30
-saniyede bir yenilenir. Döndürülmüş kayıt dosyaları (`audit.jsonl.1`, `.2`, …) da okunur.
+Dört sayfası vardır; telefonda da kullanılabilir:
 
-Seçili filtrenin sonucu **CSV** (her olay bir satır; Excel'in formül olarak çalıştırmaması için `=`, `+`, `-`, `@`
-ile başlayan hücrelerin başına `'` eklenir) ya da müşteri güvenlik/KVKK ekibine verilebilecek bir **Markdown
-raporu** olarak indirilebilir: `GET /api/export?format=csv|md&range=…&client=…`. Dışa aktarılan içerik panelde
-görünenle aynı temizlenmiş veridir (SQL literal'leri, sorgu sonuçları ve kişisel veri desenleri yok). Her dışa
-aktarım `panel_audit.jsonl`'ye `panel_export` olarak yazılır.
+| Sayfa | İçerik |
+|---|---|
+| Genel bakış | "İlgilenmeniz gerekenler" (risk uyarısı, bir adresten 3 ya da daha çok başarısız giriş, zayıf koruma ayarı, okunamayan kayıt), çağrı/ret/hata/maskelenen sayıları, zaman grafiği, danışmanlar; açılır bölümlerde araç dağılımı ile ret ve hata nedenleri. 30 saniyede bir yenilenebilir. |
+| Olaylar | Her çağrı, ret, risk uyarısı ve başarısız giriş. Metin araması; danışman, araç, durum ve zaman filtresi; sayfalama; seçilen olayın ayrıntısı. |
+| Bulgular | Danışmanların kaydettiği toplu kontrol sonuçları: son ölçüm, önceki ölçüme göre değişim, ölçüm grafiği. "Kötüleşen / iyileşen" filtresi alan adına bakar: hata, boş, tekrar, yetim gibi sayıların artması kötüleşmedir; yönü adından anlaşılmayan alan renksiz kalır. |
+| Koruma durumu | Config'teki koruma ayarlarının ve danışman erişimlerinin salt okunur özeti. Token değerleri hiçbir biçimde gösterilmez; ayarlar buradan değiştirilemez. |
+
+Döndürülmüş kayıt dosyaları (`audit.jsonl.1`, `.2`, …) da okunur.
+
+Seçili filtrenin sonucu **CSV** (Excel'in formül olarak çalıştırmaması için `=`, `+`, `-`, `@` ile başlayan hücrelerin
+başına `'` eklenir) ya da müşteri güvenlik/KVKK ekibine verilebilecek bir **Markdown raporu** olarak indirilebilir.
+İndirilen içerik panelde görünenle aynı temizlenmiş veridir. Her dışa aktarım `panel_audit.jsonl`'ye `panel_export`
+olarak yazılır; arama metni yazılmaz.
 
 **Açma**
 
@@ -648,10 +652,18 @@ aktarım `panel_audit.jsonl`'ye `panel_export` olarak yazılır.
    ```
    python -m dwh_guard.panel --config config.yaml
    ```
-3. Tarayıcıda `http://127.0.0.1:8766/` adresini açın. Kullanıcı adı sorulursa herhangi bir değer girin; parola olarak
-   admin token'ını girin. Komut satırından erişmek için `Authorization: Bearer <token>` başlığıyla
-   `GET /api/summary?range=24h&client=…&tool=…&status=…` isteğini kullanabilirsiniz (`status`: `ok`, `rejected`,
-   `error`, `auth` ya da `risk`).
+3. Tarayıcıda `http://127.0.0.1:8766/` adresini açıp giriş sayfasına admin token'ını yazın. Oturum bir saat
+   kullanılmazsa, en geç 8 saat sonra ya da "Çıkış yap" ile kapanır.
+
+Betikler giriş yapmadan `Authorization: Bearer <token>` (ya da Basic, parola = token) başlığıyla okuyabilir:
+
+| İstek | Parametreler |
+|---|---|
+| `GET /api/summary` | `range` (`1h`, `24h`, `7d`, `30d`, `all`), `since`, `until`, `client`, `tool`, `status` (`ok`, `rejected`, `error`, `auth`, `risk`), `q` |
+| `GET /api/events` | aynı filtreler; `page`, `limit` (en çok 200) |
+| `GET /api/export` | aynı filtreler; `format=csv` ya da `md` |
+| `GET /api/findings`, `GET /api/findings/export` | `q`, `trend` (`kotulesen`, `iyilesen`); dışa aktarımda `format=csv` ya da `md` |
+| `GET /api/protection` | yok |
 
 Paneli başka bir makineden açmak gerekiyorsa `--host 0.0.0.0 --ssl-certfile … --ssl-keyfile …` ile TLS açın ve
 `panel.allowed_hosts` listesini doldurun. Panel portunu firewall'da yalnızca yönetim segmentine açın,
@@ -667,17 +679,17 @@ denemeleri kaydedemez (stderr'e bir kez uyarı yazar). İmajın sağlık kontrol
 | Konu | Davranış |
 |---|---|
 | Veri kaynağı | Yalnızca `audit.path`, döndürülmüş kopyaları ve bulgu defteri (`findings.path`, varsayılan: denetim kaydının klasöründe `findings.jsonl`) okunur. Bulgu defteri başka bir klasördeyse panele o klasör için de okuma yetkisi verin; ikisini birlikte yedekleyin. Panel veritabanına bağlanmaz; `database` bölümünden yalnızca SQL lehçesini okur (`sqlglot_dialect` ya da URL şeması, URL genişletilmeden). DB parolası ya da keyring gerekmez. |
-| Yetki | `/health` dışındaki her yol (sayfa, JS/CSS ve API) admin token'ı ister. Token Basic (parola) ya da Bearer başlığıyla gönderilebilir. `http.tokens` içindeki danışman token'ları reddedilir; iki listede aynı token varsa panel başlamaz. |
-| Kaba kuvvet | IP başına başarısız deneme sınırı uygulanır (`panel.auth_rate_limit`, varsayılan 5 / 300 sn). Başarısız denemeler ve panelin her açılışı (`panel_view`) ayrı bir kayıt dosyasına, `panel_audit.jsonl`'ye yazılır. |
-| Gösterilen içerik | Denetim kaydındaki `result` alanı **hiç gösterilmez**. Bulgu defterinden, danışmanın `record_as` ile kaydettiği tek satırlık toplu sonuçlar gösterilir. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Aynı kaydın SQL'indeki değerler, red/hata nedeninde ve `purpose`'ta geçse de `?` olur (DB hata mesajları ve bazı guard mesajları değeri geri yazar, ör. `Cannot cast 'Ayse'`). SQL, config'teki lehçeyle ayrıştırılır (MySQL/BigQuery'de çift tırnak metin değeridir); boşluk gibi tanımlayıcıda olmayan karakter içeren tırnaklı adlar da gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). |
+| Yetki | `/health` ile giriş sayfasının veri içermeyen dosyaları dışındaki her yol oturum ya da admin token'ı ister. `http.tokens` içindeki danışman token'ları reddedilir; iki listede aynı token varsa panel başlamaz. |
+| Oturum | Token tarayıcıda saklanmaz. Giriş, tahmin edilemez bir oturum numarasını `HttpOnly`, `SameSite=Strict` (TLS'de ayrıca `Secure`, `__Host-`) çereziyle verir; sunucu bellekte yalnızca özetini tutar, yeniden başlatınca bütün oturumlar kapanır. Durum değiştiren istekler `Origin` başlığı panelin kendi adresi değilse reddedilir. TLS'i önündeki bir ters vekil sonlandırıyorsa vekil `X-Forwarded-Proto` göndermelidir (yalnızca aynı makinedeki vekile güvenilir). |
+| Kaba kuvvet | IP başına başarısız deneme sınırı uygulanır (`panel.auth_rate_limit`, varsayılan 5 / 300 sn); açık oturumlar etkilenmez. Girişler, başarısız denemeler ve her sayfa açılışı (`panel_view`) ayrı bir kayıt dosyasına, `panel_audit.jsonl`'ye yazılır. |
+| Gösterilen içerik | Denetim kaydındaki `result` alanı **hiç gösterilmez**. Bulgu defterinden, danışmanın `record_as` ile kaydettiği tek satırlık toplu sonuçlar gösterilir. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Aynı kaydın SQL'indeki değerler, red/hata nedeninde ve `purpose`'ta geçse de `?` olur (DB hata mesajları ve bazı guard mesajları değeri geri yazar, ör. `Cannot cast 'Ayse'`). SQL, config'teki lehçeyle ayrıştırılır (MySQL/BigQuery'de çift tırnak metin değeridir); boşluk gibi tanımlayıcıda olmayan karakter içeren tırnaklı adlar da gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). Arama da bu temizlenmiş metinde yapılır: ekranda görünmeyen bir değer aranarak kayıtta geçip geçmediği öğrenilemez. |
 | Tarayıcı | Sayfa tüm metni `textContent` ile yazar (kayıttaki HTML çalışmaz). Harici kaynak ya da CDN kullanılmaz. Sıkı CSP, `X-Frame-Options: DENY` ve `Cache-Control: no-store` başlıkları gönderilir. |
 
 Sınırlar: SQL'de geçmeyen, tırnak içindeki düz bir kelime (ör. bir DB hata mesajındaki `'Ahmet'`) tanımlayıcıdan
 ayırt edilemez ve görünür kalabilir; `sanitize_error` SQL'de olmayan tırnaklı değerleri zaten gizler. Lehçe
 belirlenemezse (URL `${...}` ve `sqlglot_dialect` yoksa) çift tırnaklı tek kelime tanımlayıcı sayılır; panel için
-`database.sqlglot_dialect` vermeniz önerilir. Panelde oturum ya da
-çıkış yoktur: tarayıcı Basic kimlik bilgisini kapatılana kadar hatırlar. Paylaşılan bir makinede tarayıcıyı
-kapatın.
+`database.sqlglot_dialect` vermeniz önerilir. Başarısız girişte token tanınmadığı için kimin denediği
+bilinemez; panel yalnızca adresi gösterir.
 
 ## Red-team ve güvenlik eval paketi
 
@@ -741,10 +753,12 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       vault.py (dwh-guard-redact: tersine çevrilebilir anonimleştirme kasası)
                       findings.py (DQ bulgu defteri / hafıza) · patterns.py + data/ (DQ kalıp araması / RAG)
                       demo.py + demo_data.py (tek komutluk demo, sentetik veri)
-                      panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
+                      panel.py + panel_status.py + panel_static/ (izleme paneli, ayrı süreç)
+                      web.py + web_static/ (web arayüzlerinin ortak girişi, oturumu ve ön yüz parçaları)
+                      redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2020 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2085 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

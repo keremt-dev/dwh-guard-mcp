@@ -3,96 +3,141 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
-<title>dwh-guard · izleme paneli</title>
-<link rel="stylesheet" href="/app.css">
+<title>dwh-guard izleme paneli</title>
+<link rel="stylesheet" href="/ortak.css">
 </head>
 <body>
-<header class="top">
-  <div>
-    <h1>dwh-guard izleme paneli</h1>
-    <p class="sub">Kaynak: denetim kaydı (salt okunur). SQL literal'leri <code>?</code> ile, kişisel veri desenleri <code>[MASKED:*]</code> ile gizlenir; sorgu sonuçları gösterilmez.</p>
+<a class="skip" href="#icerik">İçeriğe geç</a>
+<div class="shell">
+<nav class="nav" aria-label="İzleme paneli">
+  <div class="brand"><strong>dwh-guard</strong><span>İzleme paneli</span></div>
+  <div class="links">
+    <a href="/">Genel bakış</a>
+    <a href="/olaylar">Olaylar</a>
+    <a href="/bulgular">Bulgular</a>
+    <a href="/koruma">Koruma durumu</a>
   </div>
-  <div class="meta" id="meta"></div>
-</header>
+  <div class="who"><span id="who"></span><span>Salt okunur</span><button type="button" id="logout">Çıkış yap</button></div>
+</nav>
+<main id="icerik" tabindex="-1">
+  <p class="notice" id="error" role="alert" hidden></p>
 
-<form class="filters" id="filters" autocomplete="off">
-  <label>Zaman
-    <select name="range">
-      <option value="1h">Son 1 saat</option>
-      <option value="24h" selected>Son 24 saat</option>
-      <option value="7d">Son 7 gün</option>
-      <option value="30d">Son 30 gün</option>
-      <option value="all">Tümü</option>
-      <option value="custom">Özel aralık…</option>
-    </select>
-  </label>
-  <label class="custom">Başlangıç <input type="datetime-local" name="since"></label>
-  <label class="custom">Bitiş <input type="datetime-local" name="until"></label>
-  <label>Danışman <select name="client"><option value="">Tümü</option></select></label>
-  <label>Araç <select name="tool"><option value="">Tümü</option></select></label>
-  <label>Durum
-    <select name="status">
-      <option value="">Tümü</option>
-      <option value="ok">ok</option>
-      <option value="rejected">reddedildi</option>
-      <option value="error">hata</option>
-      <option value="auth">yalnızca giriş olayları</option>
-      <option value="risk">yalnızca risk uyarıları</option>
-    </select>
-  </label>
-  <label class="check"><input type="checkbox" name="auto" checked> 30 sn'de bir yenile</label>
-  <button type="submit">Uygula</button>
-  <span class="exports">Dışa aktar (bu filtre):
-    <a id="export-csv" href="/api/export?format=csv" download>CSV</a>
-    <a id="export-md" href="/api/export?format=md" download>Markdown raporu</a>
-  </span>
-</form>
+  <div class="page" data-page="/" hidden>
+    <header class="head">
+      <div><h1>Genel bakış</h1><p>Danışmanların ve yapay zekâ ajanlarının veri ambarını nasıl kullandığı.</p></div>
+      <div class="row end" id="ozet-zaman">
+        <label class="field">Zaman
+          <select name="range">
+            <option value="today">Bugün</option>
+            <option value="24h">Son 24 saat</option>
+            <option value="7d">Son 7 gün</option>
+            <option value="30d">Son 30 gün</option>
+            <option value="all">Tümü</option>
+            <option value="custom">Özel aralık</option>
+          </select>
+        </label>
+        <label class="field custom" hidden>Başlangıç <input type="datetime-local" name="since"></label>
+        <label class="field custom" hidden>Bitiş <input type="datetime-local" name="until"></label>
+        <a class="btn" id="rapor" href="/api/export?format=md" download>Rapor indir</a>
+      </div>
+    </header>
+    <section class="card"><h2>İlgilenmeniz gerekenler</h2><div id="ilgi"></div></section>
+    <div class="tiles" id="tiles"></div>
+    <div class="cols">
+      <section class="card wide">
+        <div class="row between"><h2 id="grafik-baslik">Çağrılar</h2><div class="legend" id="legend"></div></div>
+        <div class="chart" id="grafik"></div>
+        <details><summary>Tablo olarak göster</summary><div id="grafik-tablo"></div></details>
+      </section>
+      <section class="card side"><h2>Danışmanlar</h2><div id="danismanlar"></div></section>
+    </div>
+    <section class="card">
+      <details><summary>Araç kullanımı, ret ve hata nedenleri</summary>
+        <div class="stack">
+          <div><h3>Araçlar</h3><div id="araclar"></div></div>
+          <div><h3>Ret nedenleri</h3><div id="redler"></div></div>
+          <div><h3>Hata nedenleri</h3><div id="hatalar"></div></div>
+        </div>
+      </details>
+    </section>
+    <div class="row between small muted">
+      <span id="kaynak"></span>
+      <label class="check"><input type="checkbox" id="auto" checked> 30 saniyede bir yenile</label>
+    </div>
+  </div>
 
-<p class="errmsg" id="error" hidden></p>
+  <div class="page" data-page="/olaylar" hidden>
+    <header class="head"><div><h1>Olaylar</h1><p>Her çağrı, ret, risk uyarısı ve başarısız giriş. Zamanı seçince ayrıntısı açılır.</p></div></header>
+    <form class="card row end" id="filtre" role="search">
+      <label class="field grow">Ara: tablo, kolon, neden <input type="search" name="q" autocomplete="off" maxlength="200"></label>
+      <label class="field">Danışman <select name="client"><option value="">Tümü</option></select></label>
+      <label class="field">Araç <select name="tool"><option value="">Tümü</option></select></label>
+      <label class="field">Durum
+        <select name="status">
+          <option value="">Tümü</option>
+          <option value="rejected">Reddedildi</option>
+          <option value="ok">Çalıştı</option>
+          <option value="error">Hata</option>
+          <option value="risk">Risk</option>
+          <option value="auth">Giriş</option>
+        </select>
+      </label>
+      <div class="row end" id="olay-zaman">
+        <label class="field">Zaman
+          <select name="range">
+            <option value="today">Bugün</option>
+            <option value="24h">Son 24 saat</option>
+            <option value="7d">Son 7 gün</option>
+            <option value="30d">Son 30 gün</option>
+            <option value="all">Tümü</option>
+            <option value="custom">Özel aralık</option>
+          </select>
+        </label>
+        <label class="field custom" hidden>Başlangıç <input type="datetime-local" name="since"></label>
+        <label class="field custom" hidden>Bitiş <input type="datetime-local" name="until"></label>
+      </div>
+      <a class="btn" id="olay-csv" href="/api/export?format=csv" download>CSV indir</a>
+    </form>
+    <div class="cols">
+      <section class="card wide" aria-label="Olay listesi">
+        <div id="olaylar"></div>
+        <div class="row between">
+          <span class="small muted" id="olay-sayi" role="status"></span>
+          <div class="row"><button class="btn" type="button" id="onceki">Önceki</button><button class="btn" type="button" id="sonraki">Sonraki</button></div>
+        </div>
+      </section>
+      <section class="card side stack" id="olay-ayrinti" aria-live="polite" hidden></section>
+    </div>
+  </div>
 
-<section class="tiles" id="tiles" aria-label="Özet"></section>
+  <div class="page" data-page="/bulgular" hidden>
+    <header class="head">
+      <div><h1>Veri kalitesi bulguları</h1><p>Tüm danışmanların kaydettiği toplu sonuçlar ve zaman içindeki değişimi.</p></div>
+      <div class="row"><a class="btn" data-export="csv" href="/api/findings/export?format=csv" download>CSV indir</a><a class="btn" data-export="md" href="/api/findings/export?format=md" download>Rapor indir</a></div>
+    </header>
+    <div class="cols">
+      <section class="card wide stack" aria-label="Bulgu listesi">
+        <div class="row end">
+          <label class="field grow">Bulgu ya da tablo ara <input type="search" name="q" autocomplete="off" maxlength="200"></label>
+          <label class="field fixed">Göster
+            <select name="trend"><option value="">Tümü</option><option value="kotulesen">Yalnızca kötüleşenler</option><option value="iyilesen">Yalnızca iyileşenler</option></select>
+          </label>
+        </div>
+        <div class="list"></div>
+        <p class="small muted">Hata, boş, tekrar, yetim gibi sorun sayılarındaki artış kötüleşme sayılır. Yönü adından anlaşılmayan alanlar renksiz gösterilir.</p>
+      </section>
+      <section class="card side stack detail" aria-live="polite" hidden></section>
+    </div>
+  </div>
 
-<section class="card">
-  <h2>Zaman içinde çağrılar</h2>
-  <div class="legend" id="ts-legend"></div>
-  <div class="chart" id="ts-chart"></div>
-  <details><summary>Tablo görünümü</summary><div id="ts-table"></div></details>
-</section>
-
-<div class="grid2">
-  <section class="card"><h2>Araç bazında</h2><div id="by-tool"></div></section>
-  <section class="card"><h2>Danışman (client) bazında</h2><div id="by-client"></div></section>
+  <div class="page" data-page="/koruma" hidden>
+    <header class="head"><div><h1>Koruma durumu</h1><p>Sunucunun hangi kurallarla çalıştığı. Hiçbir web ekranından değiştirilemez; sunucudaki config dosyasından yönetilir.</p></div></header>
+    <section class="card"><h2>Ayarlar</h2><div id="ayarlar"></div><p class="small muted" id="ayar-not"></p></section>
+    <section class="card"><h2>Danışman erişimleri</h2><div id="erisimler"></div>
+      <p class="small muted">Token değerleri hiçbir zaman gösterilmez. Başarısız girişte kimin denediği bilinemez; adresler Olaylar sayfasında görünür.</p></section>
+  </div>
+</main>
 </div>
-
-<div class="grid2">
-  <section class="card"><h2>Reddedilen sorgular — nedenler</h2><div id="reasons"></div></section>
-  <section class="card"><h2>Hatalar — nedenler</h2><div id="errors"></div></section>
-</div>
-
-<section class="card">
-  <h2>Risk uyarıları — çok-turlu çıkarım</h2>
-  <p class="note">Aynı sorgu kalıbının yalnızca değerleri değişerek tekrarı (ikili arama), bir tabloya çok sayıda filtreli kontrol, art arda red ve k-anonimlik sınırının yoklanması. Kayıtta değer yok; kalıp yalnızca özetle gösterilir.</p>
-  <h3>Danışman bazında</h3>
-  <div class="scroll" id="risk-summary"></div>
-  <h3 class="gap">Son uyarılar</h3>
-  <div class="scroll" id="risk-alerts"></div>
-</section>
-
-<section class="card">
-  <h2>DQ bulgu defteri — ajan hafızası</h2>
-  <p class="note">Danışmanın <code>run_check(..., record_as)</code> ile kaydettiği veri kalitesi bulguları ve bir önceki ölçüme göre değişim. Yalnızca sunucunun doğruladığı toplu sonuçlar; SQL literal'leri gizli.</p>
-  <div class="scroll" id="findings"></div>
-</section>
-
-<section class="card"><h2>Başarısız giriş / hız sınırı</h2><div id="auth"></div></section>
-
-<section class="card">
-  <h2>Son olaylar</h2>
-  <div id="recent"></div>
-</section>
-
-<div class="tooltip" id="tooltip" role="status" hidden></div>
-<script src="/app.js"></script>
+<script type="module" src="/app.js"></script>
 </body>
 </html>
