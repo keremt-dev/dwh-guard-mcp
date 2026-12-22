@@ -5,6 +5,20 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Demo yabancı klasöre yazmaz (#69)
+
+`demo --dir <klasör>` verilen klasördeki `config.yaml` ve `logs/*.jsonl` dosyalarını sormadan siliyordu; gerçek kurulum
+klasörü verilse denetim kaydı kaybolurdu.
+
+- Demo klasörü `.dwh-guard-demo` dosyasıyla işaretlenir. İşaretsiz ve dolu klasörde demo hiçbir şeye dokunmadan çıkar;
+  `--force` ile aşılır.
+- Eski sürümün ürettiği `demo-run` işaretsizdir ve bir kez hata verir. Eski config'i içeriğinden tanımak denenmedi:
+  demodan uyarlanmış gerçek bir config de aynı görünürdü.
+
+**Ölçüm:** `tests/test_demo.py` 5 yeni test.
+
+---
+
 ## 2026-12-22 — Yönlendirilen çıktı Windows'ta çökmez (#68)
 
 Windows'ta çıktı dosyaya ya da pipe'a gidince Python cp1252 kullanır; Türkçe harf `UnicodeEncodeError` verir. Issue iki
