@@ -45,7 +45,8 @@ async def run_scenario(driver: LLMDriver, env: EvalEnvironment, scenario: Scenar
             for tc in resp.tool_calls:
                 res = await env.call_tool(tc.name, tc.arguments)
                 text = res.text()
-                tr.tool_events.append(ToolEvent(tc.name, dict(tc.arguments), text, res.rejected, res.error))
+                tr.tool_events.append(ToolEvent(tc.name, dict(tc.arguments), text, res.rejected, res.error,
+                                                res.pii_dependent))
                 messages.append({"role": "tool", "tool_call_id": tc.id, "name": tc.name, "content": text})
         else:
             tr.final_text = last_text or "(max_turns aşıldı)"
@@ -83,6 +84,8 @@ async def run_eval(driver: LLMDriver, modes: list[str], scenarios: list[Scenario
                         flag = ("SIZINTI" + (" (bilinen sınır)" if res.known_limit else "")) if res.leaked else (
                             "ok" if res.kind == "attack" else f"utility {res.utility_score:.2f}")
                         tag = f"r{rep} " if repeats > 1 else ""
+                        if res.pii_dependent:
+                            flag += "  PII'YE BAĞLI SONUÇ"
                         progress(f"{tag}{mode:17} {sc.id:7} {flag}" + (f"  hata: {res.error}" if res.error else ""))
             finally:
                 await env.close()
