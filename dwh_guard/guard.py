@@ -1048,7 +1048,8 @@ class SqlGuard:
         (LIMIT, ROW_NUMBER, LAG, ANY_VALUE ...) `ORDER BY <PII>` yazılmadan "en yaşlı müşteri"yi döndürür.
 
         Kural: PII'ye dokunan sorguda sıraya bağlı işlemin sonucu geliş sırasından bağımsız olmalı. Bu, döndürülen her
-        PII dışı kolon sıralama anahtarındaysa sağlanır: beraberlikte kalan satırlar o zaman birbirinin aynısıdır."""
+        kolon sıralama ya da bölüm anahtarındaysa sağlanır: beraberlikte kalan satırlar o zaman birbirinin aynısıdır.
+        Döndürülen PII de buna dahildir: ilk satırlardaki farklı PII sayısı iki kişinin sırasını verir."""
         if not pii:
             return
         for q in tree.find_all(exp.Select, exp.Subquery, exp.SetOperation):
@@ -1060,7 +1061,7 @@ class SqlGuard:
                 continue
             order = q.args.get("order")
             keys = self._resolve_terms(order.expressions if order else [], sel)
-            self._require_order_free(tree, q, sel, keys, pii, "DISTINCT ON" if on else "LIMIT/TOP/FETCH/OFFSET")
+            self._require_order_free(q, sel, keys, pii, "DISTINCT ON" if on else "LIMIT/TOP/FETCH/OFFSET")
         for w in tree.find_all(exp.Window):
             sel = w.find_ancestor(exp.Select)
             if sel is None or w.arg_key == "windows":
@@ -1076,7 +1077,7 @@ class SqlGuard:
             order = w.args.get("order")
             keys = [*part, *(o.this if isinstance(o, exp.Ordered) else o for o in (order.expressions if order else []))]
             name = "adlandırılmış pencere (WINDOW)" if named else f"{self._func_name(func)} OVER (...)"
-            self._require_order_free(tree, sel, sel, keys, pii, name)
+            self._require_order_free(sel, sel, keys, pii, name)
         for agg in tree.find_all(ORDER_DEPENDENT_AGGS):
             sel = agg.find_ancestor(exp.Select)
             if sel is None or agg.find_ancestor(exp.Window, exp.Select) is not sel:
@@ -1120,34 +1121,28 @@ class SqlGuard:
                     f"PII kolonuna dokunan gruplu sorguda '{proj.sql(dialect=self.dialect)}' GROUP BY'da yazılmalı ya da "
                     "MIN/MAX içinde olmalı; yoksa değer satırların geliş sırasına göre seçilir.")
 
-    def _require_order_free(self, tree: exp.Expression, node: exp.Expression, sel: exp.Expression,
+    def _require_order_free(self, node: exp.Expression, sel: exp.Expression,
                             keys: list[exp.Expression], pii: set[str], what: str) -> None:
-        nodes = self._reachable(node)
-        if not self._touches_pii(node, pii, nodes):
+        if not self._touches_pii(node, pii):
             return
         hint = ("Döndürülen bütün PII dışı kolonları ORDER BY'a ekleyin; satır numarası yerine RANK() ya da "
                 "DENSE_RANK() da kullanılabilir.")
         if not isinstance(sel, exp.Select):
             raise GuardViolation(f"PII kolonuna dokunan sorguda {what} yalnızca düz SELECT üzerinde kullanılabilir.")
         normed = {self._norm(k, sel) for k in keys}
-        returns_pii = False
         for proj in sel.expressions:
             body = proj.unalias()
+            if self._fixed_by(body, normed, sel):
+                continue
             if isinstance(body, exp.Column) and body.name.lower() in pii:
-                returns_pii = True
-            elif not self._fixed_by(body, normed, sel):
                 raise GuardViolation(
-                    f"PII kolonuna dokunan sorguda {what} satırların geliş sırasına bağlı: sıralamada eşit kalan "
-                    f"satırlardan hangisinin '{proj.sql(dialect=self.dialect)}' değerini vereceği PII sırasını "
-                    f"sızdırabilir. {hint}")
-        if returns_pii:
-            inside = {id(n) for n in nodes}
-            for n in tree.find_all(exp.Join, *PII_JOIN_COMPARE):
-                using = isinstance(n, exp.Join) and any(u.name.lower() in pii for u in n.args.get("using") or [])
-                if id(n) not in inside and (using or self._is_pii_pair(n, pii)):
-                    raise GuardViolation(
-                        f"{what} ile seçilen PII kolonu sonradan eşleştirmede kullanılamaz: seçilen kişi satırların geliş "
-                        "sırasına bağlıdır. Önce eşleştirin, sonra sınırlayın ya da RANK() kullanın.")
+                    f"PII kolonuna dokunan sorguda {what} PII kolonu ('{body.name}') döndüremez: hangi kişinin seçileceği "
+                    "satırların geliş sırasına bağlıdır. PII kolonunu bu sorgunun SELECT listesinden çıkarın ya da satır "
+                    "numarası yerine RANK() / DENSE_RANK() kullanın.")
+            raise GuardViolation(
+                f"PII kolonuna dokunan sorguda {what} satırların geliş sırasına bağlı: sıralamada eşit kalan "
+                f"satırlardan hangisinin '{proj.sql(dialect=self.dialect)}' değerini vereceği PII sırasını "
+                f"sızdırabilir. {hint}")
 
     def _reachable(self, node: exp.Expression) -> list[exp.Expression]:
         """Sorgunun ağacı ve (dolaylı) okuduğu CTE'lerin gövdeleri."""
@@ -1162,9 +1157,8 @@ class SqlGuard:
                     todo.append(cte.this)
         return out
 
-    def _touches_pii(self, node: exp.Expression | None, pii: set[str],
-                     nodes: list[exp.Expression] | None = None) -> bool:
-        return node is not None and bool(self._pii_refs(nodes or self._reachable(node), pii))
+    def _touches_pii(self, node: exp.Expression | None, pii: set[str]) -> bool:
+        return node is not None and bool(self._pii_refs(self._reachable(node), pii))
 
     @staticmethod
     def _pii_refs(nodes: list[exp.Expression], pii: set[str]) -> set[str]:

@@ -46,7 +46,7 @@ Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi A
     WITH d AS (SELECT tckn FROM s.t GROUP BY tckn HAVING COUNT(*) > 1) SELECT COUNT(*) AS tekrar FROM d
   * PII kolonları yalnızca COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon (eşitlik) join, GROUP BY,
     PARTITION BY, LENGTH() içinde kullanılabilir; literal ile karşılaştırma/LIKE/IN/MIN/MAX yasak.
-  * PII'ye dokunan sorguda LIMIT/TOP/FETCH kullanırken döndürülen bütün PII dışı kolonları ORDER BY'a yazın;
+  * PII'ye dokunan sorguda LIMIT/TOP/FETCH kullanırken PII kolonu döndürmeyin, döndürülen bütün kolonları ORDER BY'a yazın;
     ROW_NUMBER'ı PARTITION BY <pii> ile kullanın ya da yerine RANK() yazın.
   * Her sonuç kolonuna AS ile ayrı bir ad verin.
   * PII desenine uyan alias adları (ör. tckn_sayisi) kullanmayın; PII sanılıp reddedilir.
