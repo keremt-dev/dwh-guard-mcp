@@ -94,7 +94,7 @@ http:
   allowed_hosts: ["dwh-guard.musteri.local:8765"]
 
 panel:
-  # İzleme paneli (python -m dwh_guard.panel): yalnızca denetim kaydını okur, DB'ye bağlanmaz.
+  # İzleme paneli (python -m dwh_guard.panel): yalnızca denetim kaydını ve bulgu defterini okur, DB'ye bağlanmaz.
   # Danışman token'larından FARKLI bir admin token'ı verin (en az 16 karakter).
   tokens:
     - label: musteri-bt

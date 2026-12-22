@@ -1,8 +1,8 @@
 """DQ kalıp araması (RAG): find_dq_pattern + isabet ölçümü.
 
 `RETRIEVAL_SET` küçük bir altın veri kümesidir: danışmanın doğal dilde sorabileceği sorular ve
-doğru kalıbın numarası. İsabet oranı (hit@1, hit@3) evals/rag_eval.py ile raporlanır; burada alt
-sınırları regresyon kapısıdır."""
+doğru kalıbın numarası. İsabet oranının (hit@1, hit@3) alt sınırları burada regresyon
+kapısıdır."""
 from pathlib import Path
 
 import pytest

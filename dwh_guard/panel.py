@@ -1,12 +1,12 @@
 """dwh-guard izleme paneli: denetim kaydını (JSONL) okuyup özetleyen, salt-okur bir web arayüzü.
 
 Güvenlik sınırları
-  * Veritabanına BAĞLANMAZ; DB kimlik bilgisini yüklemez. Yalnızca `audit.path` ve onun
-    döndürülmüş kopyalarını (`.1`, `.2`, ...) okur.
+  * Veritabanına BAĞLANMAZ; DB kimlik bilgisini yüklemez. Yalnızca `audit.path`'i, onun
+    döndürülmüş kopyalarını (`.1`, `.2`, ...) ve DQ bulgu defterini (`findings.path`) okur.
   * Ayrı süreç, ayrı port (varsayılan 127.0.0.1:8766) ve AYRI admin token'ı (`panel.tokens`).
     MCP danışman token'ları (`http.tokens`) paneli açamaz; iki liste çakışırsa panel başlamaz.
   * `/health` dışındaki her yol kimlik doğrulama ister (Basic: parola=token, ya da Bearer).
-  * Kayıttaki `result` alanı hiç okunmaz/gösterilmez. SQL metnindeki TÜM literal'ler ve
+  * Denetim kaydındaki `result` alanı hiç okunmaz/gösterilmez. SQL metnindeki TÜM literal'ler ve
     yorumlar `?` / `/*…*/` ile değiştirilir; serbest metinler (`reason`, `purpose`, client
     etiketi) `masking.py` ile maskelenir ve tırnak içi değerler gizlenir. Temizlik okuma
     anında yapılır; ham kayıt bellekte tutulmaz.
