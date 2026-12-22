@@ -23,12 +23,13 @@ from typing import Any, Callable
 import sqlglot
 from sqlglot import exp
 from mcp.server.mcpserver import MCPServer
+from sqlalchemy import types as sqltypes
 
 from .audit import CLIENT, CLIENT_SCHEMAS, AuditLog, Timer
 from .config import Config
 from .db import Database, sanitize_error, to_jsonable, type_family
 from .findings import FindingStore, clean_name
-from .guard import GuardViolation, SqlGuard
+from .guard import GuardViolation, SqlGuard, to_sql
 from .masking import mask_value, numbered_key
 from .patterns import default_index
 from .risk import THROTTLE_REASON, RiskMonitor
@@ -278,7 +279,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
         return exp.column(db.denormalize(column), quoted=True)
 
     def run_built(select: exp.Select, max_rows: int) -> tuple[list[str], list[tuple]]:
-        return db.execute(select.sql(dialect=cfg.dialect), max_rows)
+        return db.execute(to_sql(select, cfg.dialect), max_rows)
 
     # ---------- keşif araçları ----------
     @server.tool()
@@ -395,6 +396,11 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             fam = type_family(info["type"])
             pii = guard.is_pii_column(s, table, column)
             c = col(column)
+
+            def avg(e: exp.Expression, integer: bool) -> exp.Expression:
+                # T-SQL AVG(tamsayı) tamsayı döndürür, ondalığı atar (#62). DECIMAL/FLOAT olduğu gibi kalır.
+                return exp.Avg(this=exp.cast(e, "double") if integer and cfg.dialect == "tsql" else e)
+
             exprs = [
                 exp.Count(this=exp.Star()).as_("satir_sayisi"),
                 exp.Count(this=c.copy()).as_("dolu_sayisi"),
@@ -403,11 +409,11 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
             if fam == "string":
                 exprs += [exp.Min(this=exp.Length(this=c.copy())).as_("min_uzunluk"),
                           exp.Max(this=exp.Length(this=c.copy())).as_("max_uzunluk"),
-                          exp.Avg(this=exp.Length(this=c.copy())).as_("ort_uzunluk")]
+                          avg(exp.Length(this=c.copy()), True).as_("ort_uzunluk")]
             elif fam in ("numeric", "temporal") and not pii:
                 exprs += [exp.Min(this=c.copy()).as_("min_deger"), exp.Max(this=c.copy()).as_("max_deger")]
                 if fam == "numeric":
-                    exprs.append(exp.Avg(this=c.copy()).as_("ortalama"))
+                    exprs.append(avg(c.copy(), isinstance(info["type"], sqltypes.Integer)).as_("ortalama"))
             cols, rows = run_built(exp.select(*exprs).from_(tbl(s, table)), 1)
             out = {k: to_jsonable(v) for k, v in zip(cols, rows[0])}
             n = out.get("satir_sayisi") or 0
@@ -485,7 +491,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 guard.check_tables(g.tree, set(effective_allowed_schemas() or []))
                 # Oracle: token şemalarıyla yapılan denetim şemasız adları niteleyebilir; çalıştırılan
                 # SQL denetlenen ağaçtan üretilsin.
-                g.sql = g.tree.sql(dialect=cfg.dialect)
+                g.sql = to_sql(g.tree, cfg.dialect)
             exec_sql = g.sql
             hidden: list[str] = []
             if cfg.run_check_min_rows > 0 and g.has_value_aggs and g.tree is not None:
@@ -498,7 +504,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 for i, cnt in enumerate(counts):
                     hidden.append(f"{tag}{i}")
                     checked.append("expressions", cnt.as_(hidden[-1]))
-                exec_sql = checked.sql(dialect=cfg.dialect)
+                exec_sql = to_sql(checked, cfg.dialect)
             cols, rows = db.execute(exec_sql, 1)
             row = rows[0] if rows else tuple(None for _ in cols)
             pairs = list(zip(cols, row))
@@ -580,7 +586,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 out["derleme"] = f"{type(tree).__name__} türü EXPLAIN ile doğrulanmaz."
             elif mode is None:
                 try:
-                    cols, rows = db.execute(prefix + tree.sql(dialect=cfg.dialect), 200)
+                    cols, rows = db.execute(prefix + to_sql(tree, cfg.dialect), 200)
                     out["derleme"] = "OK"
                     out["plan"] = scrub_plan(cols, rows)
                 except Exception as e:
@@ -590,7 +596,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 # SQL Server / Oracle: DDL bu yollara HİÇ gönderilmez (Oracle'da DBMS_SQL.PARSE DDL'i
                 # ayrıştırırken çalıştırır). CREATE ... AS SELECT için yalnızca içteki sorgu derlenir.
                 target = tree.expression if create_as_select else tree
-                stmt = target.sql(dialect=cfg.dialect)
+                stmt = to_sql(target, cfg.dialect)
                 if mode == "showplan" and isinstance(target, exp.Merge):
                     stmt += ";"   # SQL Server MERGE'ü noktalı virgülsüz derlemez (Msg 10713)
                 try:

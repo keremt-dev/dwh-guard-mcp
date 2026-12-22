@@ -199,6 +199,14 @@ class TestOracle(GuardContract):
         finally:
             kit.cfg.run_check_min_rows = old
 
+    def test_reconciliation_with_minus(self, kit):
+        """#61: MINUS olduğu gibi gönderilir (EXCEPT 21c ile geldi)."""
+        sql = ("SELECT COUNT(*) AS eksik FROM (SELECT musteri_id FROM dwh.musteri MINUS "
+               "SELECT musteri_id FROM dwh.musteri WHERE musteri_id > 3)")
+        r = kit.check(sql)
+        assert r["durum"] == "OK" and r["sonuc"]["eksik"] == 3 and " MINUS " in r["calistirilan_sql"], r
+        assert kit.call("validate_sql", {"sql": sql})["derleme"] == "OK"
+
     # ---------- validate_sql: DBMS_SQL.PARSE ----------
     def test_validate_reports_method_and_no_plan(self, kit):
         r = kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri"})
