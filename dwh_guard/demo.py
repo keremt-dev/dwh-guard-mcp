@@ -76,6 +76,23 @@ AFTER_FIX = [
 ]
 
 
+MARKER = ".dwh-guard-demo"
+
+
+def prepare_dir(run_dir: Path, force: bool = False) -> None:
+    """Klasörü demo için hazırlar; önceki demonun denetim kaydını siler. Demo config.yaml ve demo.db'nin üzerine de
+    yazar: işaret dosyası olmayan dolu bir klasör gerçek bir kurulum olabilir, dokunulmaz (#69)."""
+    marker = run_dir / MARKER
+    if run_dir.exists() and not marker.exists() and any(run_dir.iterdir()) and not force:
+        raise ValueError(f"{run_dir} boş değil ve demo klasörü olarak işaretli değil. Demo config.yaml, demo.db ve "
+                         "logs/*.jsonl dosyalarının üzerine yazar. Başka bir --dir verin; bu dosyaların silinmesini "
+                         "istiyorsanız --force ekleyin.")
+    (run_dir / "logs").mkdir(parents=True, exist_ok=True)
+    marker.write_text("dwh_guard.demo bu klasörü her çalıştırmada yeniden üretir.\n", encoding="utf-8")
+    for f in (run_dir / "logs").glob("*.jsonl*"):
+        f.unlink()
+
+
 def write_config(run_dir: Path, mcp_token: str, panel_token: str, mcp_port: int, panel_port: int) -> Path:
     cfg = {
         "database": {"url": "sqlite:///demo.db", "allowed_schemas": ["main"], "default_schema": "main",
@@ -155,6 +172,8 @@ def main(argv: list[str] | None = None) -> None:
     utf8_output()
     ap = argparse.ArgumentParser(prog="python -m dwh_guard.demo", description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default="demo-run", help="çalışma klasörü (her çalıştırmada yeniden üretilir)")
+    ap.add_argument("--force", action="store_true",
+                    help="--dir dolu ve demo klasörü değilse de config.yaml, demo.db ve logs/*.jsonl üzerine yaz")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--mcp-port", type=int, default=8765)
     ap.add_argument("--panel-port", type=int, default=8766)
@@ -163,9 +182,10 @@ def main(argv: list[str] | None = None) -> None:
     a = ap.parse_args(argv)
 
     run_dir = Path(a.dir).resolve()
-    (run_dir / "logs").mkdir(parents=True, exist_ok=True)
-    for f in (run_dir / "logs").glob("*.jsonl*"):
-        f.unlink()
+    try:
+        prepare_dir(run_dir, a.force)
+    except ValueError as e:
+        ap.error(str(e))
     db_path = build(run_dir / "demo.db")
     mcp_token = os.environ.get("DWH_GUARD_DEMO_TOKEN") or "demo-" + secrets.token_urlsafe(18)
     panel_token = os.environ.get("DWH_GUARD_DEMO_PANEL_TOKEN") or "panel-" + secrets.token_urlsafe(18)

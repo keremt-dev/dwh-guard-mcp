@@ -1,5 +1,10 @@
 """Tek komutluk demo (python -m dwh_guard.demo --no-serve): veri + örnek oturum + hafıza değişimi."""
 import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
 
 from dwh_guard import demo
 
@@ -29,3 +34,44 @@ def test_demo_tokens_from_env(tmp_path, monkeypatch):
     demo.main(["--dir", str(tmp_path / "run"), "--no-serve", "--quiet"])
     cfg = json.loads((tmp_path / "run" / "config.yaml").read_text(encoding="utf-8"))
     assert cfg["http"]["tokens"][0]["token"] == "ortamdan-gelen-token-123"
+
+
+# ---------- #69: demo, kendisinin olmayan klasöre dokunmaz ----------
+def _snapshot(d):
+    return {p.relative_to(d).as_posix(): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("files", [
+    {"config.yaml": "ONEMLI: kullanicinin ayari", "logs/audit.jsonl": '{"eski":1}'},
+    {"logs/audit.jsonl.1": '{"eski":1}'},
+    {"demo.db": "x"},
+    {"notlar.txt": "x"},
+], ids=["kurulum", "yalniz-kayit", "yalniz-db", "ilgisiz"])
+def test_demo_refuses_foreign_folder(tmp_path, capsys, files):
+    d = tmp_path / "mevcut"
+    for name, text in files.items():
+        (d / name).parent.mkdir(parents=True, exist_ok=True)
+        (d / name).write_text(text, encoding="utf-8")
+    before = _snapshot(d)
+    with pytest.raises(SystemExit) as e:
+        demo.main(["--dir", str(d), "--no-serve", "--quiet"])
+    assert e.value.code == 2 and "--force" in capsys.readouterr().err
+    assert _snapshot(d) == before
+
+
+def test_demo_reruns_in_its_own_folder_and_accepts_force(tmp_path):
+    d = tmp_path / "run"
+    d.mkdir()                                                      # boş klasör kabul edilir
+
+    def run(*extra):                                               # ayrı süreç: Windows açık demo.db'yi sildirmez
+        return subprocess.run([sys.executable, "-m", "dwh_guard.demo", "--dir", str(d), "--no-serve", "--quiet", *extra],
+                              cwd=Path(__file__).resolve().parent.parent, capture_output=True).returncode
+
+    assert run() == 0
+    lines = (d / "logs" / "audit.jsonl").read_text(encoding="utf-8").count("\n")
+    assert run() == 0
+    assert (d / "logs" / "audit.jsonl").read_text(encoding="utf-8").count("\n") == lines     # yeniden üretildi, eklenmedi
+    (d / demo.MARKER).unlink()
+    assert run() == 2
+    assert run("--force") == 0
+    assert (d / demo.MARKER).exists()
