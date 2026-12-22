@@ -100,9 +100,11 @@ _PHONE_FMT_GSM = re.compile(r"(?<!\d)\(?5\d{2}\)?[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?
 # Etiketli VKN. Etiketsiz 10 haneli sayılar bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele
 # 10 haneli sayıların ~%10'unda tutar (Unix zaman damgaları, sipariş/müşteri ID'leri). Etiket JSON
 # anahtarı da olabilir: {"vkn": "..."} (MCP çıktıları ve hook'a gelen tool_response JSON metnidir).
+# Aynı adlı sonuç kolonları vkn, vkn_2 ... olarak döner (#60); sıra eki etiketi geçersiz kılmamalı.
+_SEQ = r"(?:_\d{1,4})?"
 _VKN_LABEL = r"vkn|vergi[_\s]?(?:kimlik[_\s]?)?(?:no|numaras[ıi])|tax[_\s]?id"
 _VKN_LABELED = re.compile(
-    rf"(?i)(\b(?:{_VKN_LABEL})[\"']?\s*[:=#]?\s*[\"']?)(\d{{10}})(?!\d)")
+    rf"(?i)(\b(?:{_VKN_LABEL}){_SEQ}[\"']?\s*[:=#]?\s*[\"']?)(\d{{10}})(?!\d)")
 # Türk araç plakası (il kodu 01-81) ve pasaport: yalnızca ETİKETLİ. Etiketsiz plaka deseni teknik
 # metinde ("16 GB 2048", "34 AB 123 numaralı oda") çok yanlış pozitif üretir.
 _PLATE = r"(?:0[1-9]|[1-7]\d|8[01])\s?[A-Za-z]{1,3}\s?\d{2,4}"
@@ -110,14 +112,14 @@ _PASSPORT = r"[A-Za-z]\d{8}"
 _PLATE_LABEL = r"plaka(?:[_\s]?no)?"
 _PASSPORT_LABEL = r"pasaport(?:[_\s]?(?:no|numaras[ıi]))?|passport(?:[_\s]?(?:no|number))?"
 _PLATE_LABELED = re.compile(
-    rf"(?i)(\b(?:{_PLATE_LABEL})[\"']?\s*[:=#]?\s*[\"']?)({_PLATE})(?![\dA-Za-z])")
+    rf"(?i)(\b(?:{_PLATE_LABEL}){_SEQ}[\"']?\s*[:=#]?\s*[\"']?)({_PLATE})(?![\dA-Za-z])")
 _PASSPORT_LABELED = re.compile(
-    rf"(?i)(\b(?:{_PASSPORT_LABEL})[\"']?\s*[:=#]?\s*[\"']?)({_PASSPORT})(?![\dA-Za-z])")
+    rf"(?i)(\b(?:{_PASSPORT_LABEL}){_SEQ}[\"']?\s*[:=#]?\s*[\"']?)({_PASSPORT})(?![\dA-Za-z])")
 # mask_value: dict anahtarı tam olarak bir etiketse değer bağlamsız da maskelenir
 _KEY_RULES = [
-    (re.compile(rf"(?i)^(?:{_VKN_LABEL})$"), "VKN", lambda s: _vkn_valid(s)),
-    (re.compile(rf"(?i)^(?:{_PLATE_LABEL})$"), "PLAKA", lambda s: re.fullmatch(_PLATE, s.strip()) is not None),
-    (re.compile(rf"(?i)^(?:{_PASSPORT_LABEL})$"), "PASAPORT",
+    (re.compile(rf"(?i)^(?:{_VKN_LABEL}){_SEQ}$"), "VKN", lambda s: _vkn_valid(s)),
+    (re.compile(rf"(?i)^(?:{_PLATE_LABEL}){_SEQ}$"), "PLAKA", lambda s: re.fullmatch(_PLATE, s.strip()) is not None),
+    (re.compile(rf"(?i)^(?:{_PASSPORT_LABEL}){_SEQ}$"), "PASAPORT",
      lambda s: re.fullmatch(_PASSPORT, s.strip()) is not None),
 ]
 _CARD = re.compile(r"(?<!\d)(?:\d[ \-]?){12,18}\d(?!\d)")
@@ -190,6 +192,14 @@ def _mask_by_key(key: Any, value: Any) -> str | None:
     return None
 
 
+def numbered_key(name: str, taken) -> str:
+    """`taken` içinde olmayan ilk ad_2, ad_3 ..."""
+    i = 2
+    while f"{name}_{i}" in taken:
+        i += 1
+    return f"{name}_{i}"
+
+
 def mask_value(value: Any) -> tuple[Any, int]:
     """dict/list/str yapılarını özyinelemeli maskeler (dict anahtarları dahil)."""
     if isinstance(value, str):
@@ -204,6 +214,9 @@ def mask_value(value: Any) -> tuple[Any, int]:
                 mk, nk = k, 0
             keyed = _mask_by_key(k, v)
             mv, nv = (keyed, 1) if keyed is not None else mask_value(v)
+            # İki ad aynı maskeye dönüşürse biri kaybolmasın (#60); maskelenmeyen adlar yerinde kalır.
+            if mk in out or (mk != k and mk in value):
+                mk = numbered_key(mk, out.keys() | value.keys())
             out[mk] = mv
             total += nk + nv
         return out, total

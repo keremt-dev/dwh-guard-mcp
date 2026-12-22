@@ -5,6 +5,29 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Aynı adlı sonuç kolonları kaybolmaz (#60)
+
+`run_check` sonucu kolon adını anahtar yapan bir sözlüğe çevirdiği için aynı adlı kolonlardan yalnızca sonuncusu
+kalıyordu: 500 satırlık tabloda `COUNT(*) AS n, …, COUNT(DISTINCT tckn) AS n` sorusuna `n = 477` dönüyordu. Bulgu
+defterine ve denetim kaydına da eksik sonuç yazılıyordu.
+
+- Kolonlar konuma göre ayrılır: `n`, `n_2`, `n_3`; adsız kolon `kolon_1` olur. Sorguda geçen bir ad üretilmez,
+  `kolon_notu` yeni adları söyler.
+- **Neden ret değil:** sorgu doğrudur ve sonucu bellidir; ret, ajana bir tur kaybettirirdi. SQL'e takma ad eklemek de
+  seçilmedi, çünkü `calistirilan_sql` ajanın yazdığından farklılaşırdı.
+- **Aynı kayıp maskelemede de vardı** (issue'da yoktu): iki ayrı e-posta biçimli ad aynı `[MASKED:EMAIL]` anahtarına
+  dönüşüyor, biri siliniyordu.
+- **Düzeltmenin açacağı boşluk:** `vkn_2` adı `vkn` etiket kuralına uymuyordu, ikinci değer maskesiz geçerdi. VKN,
+  plaka ve pasaport etiketleri artık sıra ekini de tanır.
+
+**Bilinen etki:** eski bir bulgu kaydı eksik sonuçla yazılmışsa, aynı kontrolün ilk yeni kaydında `degisim` farklı iki
+kolonu karşılaştırabilir (eski `n` sonuncu, yeni `n` ilk kolondur).
+
+**Ölçüm:** `tests/test_duplicate_columns.py` 16 test; eski kodda 12'si düşüyordu. PostgreSQL, SQL Server, Oracle ve
+Trino için entegrasyon testleri yazıldı ama container'lar çalıştırılmadı; sürücü adları taklit edilerek sınandı.
+
+---
+
 ## 2026-12-22 — Hatalı config ile sunucu başlamaz (#59)
 
 `alowed_schemas` ya da `colum_patterns` gibi tek harflik bir hata şema sınırını ya da bütün PII kurallarını kapatıyor,

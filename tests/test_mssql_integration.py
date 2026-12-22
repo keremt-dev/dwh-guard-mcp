@@ -112,6 +112,11 @@ class TestMssql(GuardContract):
         assert kit.count("siparis") > 0 and kit.count("musteri") == 500
 
     # ---------- lehçeye özgü guard kararları, gerçek motorda ----------
+    def test_unnamed_counts_are_all_returned(self, kit):
+        """#60: SQL Server adsız kolon için boş ad döndürür."""
+        r = kit.check("SELECT COUNT(*), COUNT(tckn) FROM dwh.musteri")
+        assert r["durum"] == "OK" and r["sonuc"] == {"kolon_1": 500, "kolon_2": 487}, r
+
     def test_top(self, kit):
         ok = kit.check("SELECT TOP 1 COUNT(*) AS n FROM dwh.musteri")
         assert ok["durum"] == "OK" and ok["sonuc"]["n"] == 500, ok

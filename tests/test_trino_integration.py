@@ -111,6 +111,11 @@ def test_duplicates_survive_hash_mask(tcfg):
     assert r["durum"] == "OK" and r["sonuc"]["tekrar"] == 10
 
 
+def test_same_named_columns_keep_every_value(tcfg):
+    r = call(tcfg, "run_check", {"sql": "SELECT COUNT(*) AS n, COUNT(tckn) AS n FROM musteri"})
+    assert r["durum"] == "OK" and r["sonuc"] == {"n": 500, "n_2": 487}, r
+
+
 def test_orphans(tcfg):
     r = call(tcfg, "run_check", {"sql": "SELECT COUNT(*) AS yetim FROM siparis s LEFT JOIN musteri m "
                                         "ON m.musteri_id = s.musteri_id WHERE m.musteri_id IS NULL"})
