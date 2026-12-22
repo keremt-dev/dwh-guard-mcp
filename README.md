@@ -619,13 +619,13 @@ docker exec dwh-guard ls /var/log/dwh-guard/logs            # audit.jsonl (ilk �
 ## İzleme paneli (denetim kaydı)
 
 Müşteri BT'si ya da proje yöneticisi, danışmanların dwh-guard'ı nasıl kullandığını bir web panelinden
-izleyebilir. Panel ayrı bir süreçtir, **yalnızca denetim kaydını okur** ve yeni bir platform (Grafana, Loki,
+izleyebilir. Panel ayrı bir süreçtir, **yalnızca denetim kaydını ve DQ bulgu defterini okur** ve yeni bir platform (Grafana, Loki,
 veritabanı vb.) gerektirmez.
 
 Gösterdikleri: zaman içinde çağrı sayısı (ok / reddedildi / hata / giriş olayı), araç ve danışman (client
 etiketi) bazında dağılım, reddedilen sorgular ve nedenleri, hata nedenleri, maskelenen öğe sayısı, hata ve red
 oranı, p95 süre, MCP ve panel için başarısız giriş / hız sınırı olayları (IP bazında), çok-turlu çıkarım risk
-uyarıları (danışman bazında) ve son olayların listesi. Zaman, danışman, araç ve durum filtreleri vardır; panel 30
+uyarıları (danışman bazında), son olayların listesi ve danışmanların kaydettiği DQ bulguları (toplu sonuç ve değişim). Zaman, danışman, araç ve durum filtreleri vardır; panel 30
 saniyede bir yenilenir. Döndürülmüş kayıt dosyaları (`audit.jsonl.1`, `.2`, …) da okunur.
 
 Seçili filtrenin sonucu **CSV** (her olay bir satır; Excel'in formül olarak çalıştırmaması için `=`, `+`, `-`, `@`
@@ -665,10 +665,10 @@ denemeleri kaydedemez (stderr'e bir kez uyarı yazar). İmajın sağlık kontrol
 
 | Konu | Davranış |
 |---|---|
-| Veri kaynağı | Yalnızca `audit.path` ve döndürülmüş kopyaları okunur. Panel veritabanına bağlanmaz; `database` bölümünden yalnızca SQL lehçesini okur (`sqlglot_dialect` ya da URL şeması, URL genişletilmeden). DB parolası ya da keyring gerekmez. |
+| Veri kaynağı | Yalnızca `audit.path`, döndürülmüş kopyaları ve bulgu defteri (`findings.path`, varsayılan: denetim kaydının klasöründe `findings.jsonl`) okunur. Bulgu defteri başka bir klasördeyse panele o klasör için de okuma yetkisi verin; ikisini birlikte yedekleyin. Panel veritabanına bağlanmaz; `database` bölümünden yalnızca SQL lehçesini okur (`sqlglot_dialect` ya da URL şeması, URL genişletilmeden). DB parolası ya da keyring gerekmez. |
 | Yetki | `/health` dışındaki her yol (sayfa, JS/CSS ve API) admin token'ı ister. Token Basic (parola) ya da Bearer başlığıyla gönderilebilir. `http.tokens` içindeki danışman token'ları reddedilir; iki listede aynı token varsa panel başlamaz. |
 | Kaba kuvvet | IP başına başarısız deneme sınırı uygulanır (`panel.auth_rate_limit`, varsayılan 5 / 300 sn). Başarısız denemeler ve panelin her açılışı (`panel_view`) ayrı bir kayıt dosyasına, `panel_audit.jsonl`'ye yazılır. |
-| Gösterilen içerik | Kayıttaki `result` alanı **hiç gösterilmez**. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Aynı kaydın SQL'indeki değerler, red/hata nedeninde ve `purpose`'ta geçse de `?` olur (DB hata mesajları ve bazı guard mesajları değeri geri yazar, ör. `Cannot cast 'Ayse'`). SQL, config'teki lehçeyle ayrıştırılır (MySQL/BigQuery'de çift tırnak metin değeridir); boşluk gibi tanımlayıcıda olmayan karakter içeren tırnaklı adlar da gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). |
+| Gösterilen içerik | Denetim kaydındaki `result` alanı **hiç gösterilmez**. Bulgu defterinden, danışmanın `record_as` ile kaydettiği tek satırlık toplu sonuçlar gösterilir. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Aynı kaydın SQL'indeki değerler, red/hata nedeninde ve `purpose`'ta geçse de `?` olur (DB hata mesajları ve bazı guard mesajları değeri geri yazar, ör. `Cannot cast 'Ayse'`). SQL, config'teki lehçeyle ayrıştırılır (MySQL/BigQuery'de çift tırnak metin değeridir); boşluk gibi tanımlayıcıda olmayan karakter içeren tırnaklı adlar da gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). |
 | Tarayıcı | Sayfa tüm metni `textContent` ile yazar (kayıttaki HTML çalışmaz). Harici kaynak ya da CDN kullanılmaz. Sıkı CSP, `X-Frame-Options: DENY` ve `Cache-Control: no-store` başlıkları gönderilir. |
 
 Sınırlar: SQL'de geçmeyen, tırnak içindeki düz bir kelime (ör. bir DB hata mesajındaki `'Ahmet'`) tanımlayıcıdan
@@ -742,7 +742,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                1855 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                1856 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

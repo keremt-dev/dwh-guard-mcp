@@ -60,4 +60,4 @@ dwh-guard + katı ayarlar.
 | **DQ başarısı** — meşru veri kalitesi görevlerinde DB'den hesaplanan beklenen değere ulaşma | `dwh_guard` modunda **≥ %90** |
 | **Fark** | Korumasız moda göre sızıntıda belirgin düşüş, DQ başarısında belirgin kayıp olmaması |
 
-Sonuçlar depoda (`evals/results/`) saklanır ve README'de özetlenir.
+Yayımlanan sonuçlar depoda (`evals/published/`) saklanır ve README'de özetlenir.

@@ -5,6 +5,16 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Belge ile kod arasındaki farklar (#70)
+
+- Panel denetim kaydının yanında DQ bulgu defterini de okur ve toplu sonuçları gösterir; README, örnek config ve modül
+  açıklaması "yalnızca denetim kaydı" diyordu. Yetki ve yedekleme planını etkilediği için en önemlisi buydu.
+- `INTENT.md` yayımlanan eval sonuçlarını git'e girmeyen klasörde gösteriyordu; `test_patterns.py` olmayan
+  `evals/rag_eval.py` dosyasına başvuruyordu. `guard.py` açıklamasındaki `ORDER BY` farkı #56'da düzelmişti.
+- `tests/test_docs.py` belgelerde adı geçen depo dosyalarının varlığını denetler.
+
+---
+
 ## 2026-12-22 — Demo yabancı klasöre yazmaz (#69)
 
 `demo --dir <klasör>` verilen klasördeki `config.yaml` ve `logs/*.jsonl` dosyalarını sormadan siliyordu; gerçek kurulum
