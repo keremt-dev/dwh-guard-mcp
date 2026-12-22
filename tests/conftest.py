@@ -10,6 +10,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 
 import demo_db  # noqa: E402
 from dwh_guard.config import Config  # noqa: E402
+from skip_policy import (  # noqa: E402,F401  (pytest hook'ları)
+    pytest_collectreport, pytest_runtest_logreport, pytest_sessionfinish, pytest_terminal_summary,
+)
 
 PII_PATTERNS = [
     "(?i)tc_?kimlik|tckn|tc_no|kimlik_no",

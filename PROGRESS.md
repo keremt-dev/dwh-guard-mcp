@@ -5,6 +5,20 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — CI Windows'ta da koşar, beklenmeyen atlama hatadır (#67)
+
+Ana hedef Windows, ama CI yalnızca Linux'taydı; `cryptography`, `keyring` ve `trino` kurulmadığı için kasa testlerinin
+tamamı sessizce atlanıyordu.
+
+- `platform` işi Linux ve Windows'ta koşar; `test` işi yalnızca ikisinin sonucunu bekler. Matris doğrudan `test`'e
+  konsaydı zorunlu kontrolün adı değişirdi (`test (ubuntu-latest)`) ve birleştirme kilitlenirdi.
+- Atlanan test sayısını sabitlemek yerine nedenler denetlenir (`tests/skip_policy.py`): sayı her yeni container testinde
+  değişirdi.
+
+**Ölçüm:** `tests/test_ci_policy.py` 7 test.
+
+---
+
 ## 2026-12-22 — sqlglot aralığı sınırlı, eksik sınıf guard'ı açtırmaz (#66)
 
 Guard kuralları sqlglot sınıf adlarına dayanıyor; kurulu sürümde olmayan ad sessizce atlanıyordu. Sınıf yeniden

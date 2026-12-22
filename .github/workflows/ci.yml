@@ -8,14 +8,29 @@ permissions:
   contents: read
 
 jobs:
+  # Zorunlu kontrolün adı `test`; dal koruması bu ada bakar. İki platform da geçmeden yeşil olmaz.
+  # always(): platform işi düşünce bu iş atlanırdı ve atlanan zorunlu kontrol geçmiş sayılırdı.
   test:
+    needs: platform
+    if: always()
     runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.platform.result }}" = success
+
+  platform:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      DWH_GUARD_STRICT_SKIPS: "1"      # beklenmeyen atlama hatadır (tests/conftest.py)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev,vault,keyring,trino]"
       - name: pytest
         run: python -m pytest -q tests
       - name: Eval kapısı (mock sürücü; bilinen sınırlar dışında sızıntı = hata)

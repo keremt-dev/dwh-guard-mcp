@@ -43,12 +43,15 @@ Gerçek modelle eval (anahtar yalnızca `.env` içinde; bkz. `.env.example`):
 .\.venv\Scripts\python.exe -m evals.run_eval --driver openai --model <model> --repeats 3 --save-traces --out-dir evals/published
 ```
 
+CI `DWH_GUARD_STRICT_SKIPS=1` ile koşar: beklenmeyen bir atlama (ör. kurulmamış paket) hatadır. Bilerek atlanan yeni bir
+test türünün nedenini `tests/skip_policy.py` listesine ekleyin.
+
 Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerleri `mssql-test/`,
 `oracle-test/`, `trino-test/`). `test.env` parolaları ilk çalıştırmada üretilir.
 
 ## Nasıl yayına alınır
 
-- `main` dalına doğrudan push yok: dal aç → PR → CI (pytest + mock eval `--fail-on-leak`) yeşil → merge.
+- `main` dalına doğrudan push yok: dal aç → PR → CI (Linux ve Windows'ta pytest + mock eval `--fail-on-leak`) yeşil → merge.
 - Container imajı: `Dockerfile`; müşteri kurulumu README'deki kontrol listesine göre yapılır.
 
 ## Kurallar
