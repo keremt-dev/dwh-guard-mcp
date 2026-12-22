@@ -387,10 +387,11 @@ def test_password_record_is_bound_to_first_server(app, tmp_path, monkeypatch):
     assert set(opened) == {"crm-db.ornek.local"}
 
 
-def test_environment_variable_of_config_yaml_cannot_be_used(tmp_path, raw, monkeypatch):
+@pytest.mark.parametrize("written", ["DWH_DB_PASSWORD_DWH", "dwh_db_password_dwh"])
+def test_environment_variable_of_config_yaml_cannot_be_used(tmp_path, raw, monkeypatch, written):
     """config.yaml'daki URL'nin parolası, yönetimden yazılan başka bir sunucuya gönderilemez."""
-    monkeypatch.setenv("DWH_DB_PASSWORD_DWH", PAROLA)
-    raw["connections"].append({"name": "dwh", "database": {"url": "postgresql+psycopg://a:${DWH_DB_PASSWORD_DWH}@dwh.ornek/d",
+    monkeypatch.setenv(written, PAROLA)
+    raw["connections"].append({"name": "dwh", "database": {"url": f"postgresql+psycopg://a:${{{written}}}@dwh.ornek/d",
                                                           "allowed_schemas": ["dwh"], "default_schema": "dwh"}})
     app = build_admin_app(AdminConfig.load(write(tmp_path, raw)))
     monkeypatch.setattr(db_check, "open_db", lambda cfg: pytest.fail("parola dışarı gönderildi"))

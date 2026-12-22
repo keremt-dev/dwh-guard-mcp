@@ -77,7 +77,8 @@ class AdminConfig:
             raise SystemExit("admin.tokens, http.tokens ya da panel.tokens ile aynı token'ı içeriyor; yönetim için ayrı token verin.")
         custom = _expand(admin.get("audit_path"))            # göreli yol, audit.path ve panel.audit_path gibi çözülür
         audit_path = log_base(Path(path).resolve().parent) / str(custom) if custom else Path(cfg.audit_log).with_name("admin_audit.jsonl")
-        used = frozenset(re.findall(r"\$\{(\w+)", json.dumps(raw, default=str)))
+        # Windows'ta değişken adı büyük/küçük harf ayırmaz: ${dwh_db_password_x} de aynı parolayı okur
+        used = frozenset(n.upper() for n in re.findall(r"\$\{(\w+)", json.dumps(raw, default=str)))
         return AdminConfig(cfg, access, str(audit_path), used, int(admin.get("auth_rate_limit", 5)), int(admin.get("auth_rate_window_s", 300)))
 
 
