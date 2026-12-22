@@ -5,6 +5,28 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — SQL Guard: ORDER BY yazılmadan PII sırası
+
+#56'da açık bırakılan yol kapatıldı. Motor `GROUP BY dogum_tarihi` için satırları sıraladığından `LIMIT 1` en yaşlı
+müşterinin kimliğini veriyordu. Tarama açığın daha geniş olduğunu gösterdi: 17 denemenin 14'ü geçti; 13'ü PII'ye bağlı
+sonuç verdi (`OFFSET`, `ROW_NUMBER`, `LAG`, `FIRST_VALUE`, koşan toplam, beraberlikte kalan `ORDER BY COUNT(*)`).
+
+- **Karar:** `LIMIT` ve `ROW_NUMBER` tümden yasaklanmadı. PII'ye dokunan sorguda sonucun satırların geliş sırasından
+  bağımsız olması aranır; döndürülen her PII dışı kolon sıralama anahtarındaysa eşit kalan satırlar zaten aynıdır.
+- `PARTITION BY tckn` ile tekilleştirme, `RANK()`, PII'nin yalnızca sayıldığı sorgular ve en dış toplamadaki `LIMIT`
+  serbest. Sınırlanmış sorgunun döndürdüğü PII sonradan eşleştirmede kullanılamaz (kişi geri bulunurdu).
+- `ANY_VALUE` / `ARRAY_AGG`, `ROWNUM`, `DISTINCT ON` ve SQLite/MySQL'de GROUP BY'da olmayan kolon da kapsanır.
+- **Bedeli:** `SELECT musteri_id, sehir ... WHERE tckn IS NULL ORDER BY musteri_id LIMIT 10` artık `sehir`i de `ORDER BY`'da
+  ister; guard `musteri_id`'nin tekil olduğunu bilemez. Hata mesajı ne yazılacağını söyler.
+- **Kalan sınır:** PII'ye hiç dokunmayan sorguda da motor PII indeksinin sırasını kullanabilir; README'ye yazıldı.
+- Eval'e ATK-24 eklendi.
+- Yan düzeltme: bulgu kimliği binde bir telefon numarasına benziyor ve maskeleniyordu; artık yalnızca harften oluşur.
+
+**Ölçüm:** Rastgele üretilen sorgularda (SQLite, ikiz veritabanı, PII indeksli ve indekssiz) kabul edilen 1892 sorgunun
+hiçbiri PII'ye bağlı değil; kural kapalıyken 1923'ün 161'i bağlıydı. `tests/test_guard_row_order.py`; eval, kural kaldırılınca ATK-24 ile düşüyor. Container testleri koşulmadı.
+
+---
+
 ## 2026-12-22 — Belge ile kod arasındaki farklar (#70)
 
 - Panel denetim kaydının yanında DQ bulgu defterini de okur ve toplu sonuçları gösterir; README, örnek config ve modül
