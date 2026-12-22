@@ -212,17 +212,23 @@ def effective_schemas(configured: Iterable[str], granted: Iterable[str] | None) 
 
 def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None = None,
                  risk: RiskMonitor | None = None, findings: FindingStore | None = None) -> MCPServer:
-    instructions = INSTRUCTIONS
+    instructions, managed = INSTRUCTIONS, None
     if cfg.connections is None:
         toolset = build_tools(cfg, db, audit, risk, findings)
     else:
         from .connections import INSTRUCTIONS as MULTI, ConnectionHub
-        toolset = ConnectionHub(cfg, audit or _audit_log(cfg), risk, findings).toolset
+        audit = audit or _audit_log(cfg)
+        hub = ConnectionHub(cfg, audit, risk, findings)
+        toolset = hub.toolset
+        if cfg.managed_file:
+            from .managed import ManagedSource
+            managed = ManagedSource(cfg, hub, audit)
         instructions = MULTI + INSTRUCTIONS
     server = MCPServer("dwh-guard", instructions=instructions, version="0.2.0")
     for fn in toolset.mcp.values():
         server.add_tool(fn)
     server.toolset = toolset              # build_http_app çalışma alanını aynı araçlarla kurar
+    server.managed = managed
     return server
 
 
@@ -282,6 +288,7 @@ def build_tools(cfg: Config, db: Database | None = None, audit: AuditLog | None 
     db = db or Database(
         cfg.db_url, cfg.session_init_sql, cfg.connect_args,
         pool_size=cfg.pool_size, max_overflow=cfg.max_overflow, pool_timeout=cfg.pool_timeout,
+        query_timeout_s=cfg.query_timeout_s,
     )
     audit = audit or _audit_log(cfg)
     risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
@@ -778,8 +785,9 @@ def build_http_app(cfg: Config, server: MCPServer, audit: AuditLog, host: str, i
         if cfg.workspace_enabled:
             raise SystemExit("workspace.enabled, --insecure-no-auth ile kullanılamaz: danışman token'ıyla girilir.")
         return HealthEndpoint(app)
-    access = access if access is not None else AccessTable(cfg.access)
-    if not access:
+    if access is None:
+        access = server.managed.access if server.managed else AccessTable(cfg.access)
+    if not access and not cfg.managed_file:          # yönetim uygulaması açıksa ilk danışman sonradan eklenebilir
         raise SystemExit("HTTP modunda en az bir token gerekli (http.tokens). Yerel deneme için --insecure-no-auth.")
     mcp_app = BearerAuth(app, access, audit, rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)
     if not cfg.workspace_enabled:

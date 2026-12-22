@@ -218,3 +218,18 @@ def test_web_browse_and_profile_table(tcfg):
     r = web["profile_table"](table="musteri")
     print("profile_table:", r)
     assert r.get("satir_sayisi") == 500 and r["bos_orani"]["sehir"] == 0, r
+
+
+def test_permission_check_does_not_claim_certainty(tcfg):
+    """Yönetim uygulamasının yetki denetimi: Trino'da yetki katalogdan kesin bilinemez, "uygun" denmez."""
+    from dwh_guard import db_check
+    db = db_check.open_db(tcfg)
+    try:
+        assert "dwh" in {s["ad"] for s in db_check.schemas(db)}
+        cols = db_check.columns(db, ["dwh"])
+        assert "dwh.musteri.tckn" in {c.qualified for c in cols}
+        items = db_check.check(db, tcfg, cols)
+        assert not [i for i in items if "Katalog okunamadı" in i["ayrinti"]], items
+        assert items[1]["durum"] in (db_check.UNKNOWN, db_check.BLOCK) and items[4]["durum"] == db_check.UNKNOWN, items
+    finally:
+        db.engine.dispose()

@@ -13,7 +13,8 @@ from typing import Any
 
 import yaml
 
-from .config import ALL_SCHEMAS, _expand, _list, read_config
+from .config import ALL_SCHEMAS, _expand, _list, managed_path, read_config
+from .managed import ENGINES, ManagedFile
 from .masking import mask_text
 from .risk import RiskConfig
 
@@ -53,6 +54,22 @@ def _int(section: dict, key: str, default: int) -> int | None:
         return int(section.get(key, default))
     except (TypeError, ValueError):
         return None
+
+
+def managed_data(raw: dict, config_path: str | Path) -> dict | None:
+    """Yönetim uygulamasının dosyası: kapalıysa None. Okunamıyorsa hata yükselir."""
+    admin = _section(raw, "admin")
+    path = managed_path(admin, Path(config_path).resolve().parent)
+    return None if path is None else ManagedFile(path, str(admin.get("sqlite_dir") or "")).read()
+
+
+def managed_dialects(config_path: str | Path) -> dict[str, str]:
+    """Yönetimden eklenen bağlantıların lehçeleri; panel SQL'deki değerleri bunlarla gizler."""
+    try:
+        data = managed_data(read_config(config_path), config_path)
+        return {c["name"]: ENGINES[c["type"]].dialect for c in (data or {}).get("connections", [])}
+    except _READ_ERRORS:
+        return {}
 
 
 def protection_rows(config_path: str | Path) -> tuple[list[dict], str]:
@@ -119,6 +136,21 @@ def protection_rows(config_path: str | Path) -> tuple[list[dict], str]:
         suffix = f" ({c.get('name')})"
         add_schemas(_section(c, "database"), suffix)
         add_pii(pii, _section(c, "pii"), suffix=suffix)
+    try:
+        managed = managed_data(raw, path)
+    except _READ_ERRORS:
+        managed = None
+        add("Yönetim uygulaması", "dosya okunamadı", False, "Yönetimden eklenen bağlantı ve erişimler kapalıdır.",
+            "Yönetim uygulamasının bağlantı dosyası okunamıyor")
+    else:
+        add("Yönetim uygulaması", "kapalı" if managed is None else "açık", True,
+            "Bağlantı ve erişimler yalnızca config dosyasından değişir." if managed is None else
+            "Bağlantı ve erişimler sunucunun kendisinden, ayrı girişle değiştirilebilir; koruma ayarları değiştirilemez.")
+    own = {str(c.get("name")).strip().lower() for c in connections or []}
+    for c in (managed or {}).get("connections", []):
+        if c["name"] not in own:
+            add_schemas({"allowed_schemas": c["schemas"]}, f" ({c['name']})")
+            add_pii(pii, {"columns": c["pii_columns"]}, suffix=f" ({c['name']})")
 
     web = str(_section(raw, "workspace").get("enabled", False)).strip().lower() == "true"
     add("Çalışma alanı", "açık" if web else "kapalı", True,
@@ -148,9 +180,14 @@ def _safe_list(section: dict, key: str) -> list[str]:
 def access_rows(config_path: str | Path, events: list[dict]) -> list[dict]:
     """Danışman etiketi, şeması ve son çağrısı. Başarısız girişte token tanınmadığı için kimin denediği bilinemez."""
     try:
-        tokens = (read_config(config_path).get("http") or {}).get("tokens") or []
+        raw = read_config(config_path)
+        tokens = (raw.get("http") or {}).get("tokens") or []
     except _READ_ERRORS:
         return []
+    try:
+        tokens = [*tokens, *((managed_data(raw, config_path) or {}).get("access", []))]
+    except _READ_ERRORS:
+        pass                                    # "Yönetim uygulaması" satırı söyler
     last = {e["client"]: e["ts"] for e in events if e["event"] == "tool_call"}
     rows = []
     for item in tokens:

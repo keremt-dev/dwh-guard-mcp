@@ -57,6 +57,7 @@ class ConnectionHub:
         self._gate = CallPipeline(audit, self.risk)
         self._audit = audit
         self._runtimes: dict[str, _Runtime] = {}
+        self.refresh: Callable[[], None] = lambda: None      # yönetim dosyası değiştiyse `update` çağırır
 
         def build(c: Config):
             return build_tools(c, None, audit, self.risk.scoped(c.dialect, c.default_schema, c.name), findings.scoped(c.name))
@@ -81,6 +82,7 @@ class ConnectionHub:
 
     def visible(self) -> dict[str, tuple[str, ...] | None]:
         """Bu danışmanın bağlantıları -> şema kısıtı. Kimliksiz yerel kullanımda (stdio) hepsi."""
+        self.refresh()
         grants, runtimes = CLIENT_CONNECTIONS.get(), self._runtimes
         if grants is None:
             return {n: None for n in runtimes}

@@ -117,6 +117,16 @@ workspace:
   # bütün kurallar ajanla aynıdır.
   enabled: false
 
+# Yönetim uygulaması (python -m dwh_guard.admin): bağlantı ve danışman erişimi ekler. Yalnızca bu makineden (127.0.0.1) açılır.
+# Çoklu kurulum ister: database: yerine connections: kullanın. Token'ı danışman ve panel token'larından FARKLI olmalıdır.
+# admin:
+#   enabled: true
+#   tokens:
+#     - label: yonetici-1
+#       token_sha256: "<özet>"          # python -m dwh_guard.access
+#   file: connections.json              # yönetimin yazdığı bağlantı/erişim dosyası (göreli yol bu dosyanın klasörüne göredir)
+#   audit_path: logs/admin_audit.jsonl  # varsayılan: denetim kaydının klasöründe admin_audit.jsonl
+
 panel:
   # İzleme paneli (python -m dwh_guard.panel): yalnızca denetim kaydını ve bulgu defterini okur, DB'ye bağlanmaz.
   # Danışman token'larından FARKLI bir admin token'ı verin (en az 16 karakter).

@@ -30,3 +30,7 @@ evals/results/
 
 # Tek komutluk demo çıktıları (python -m dwh_guard.demo)
 demo-run/
+
+# Yönetim uygulamasının yazdığı dosya (sunucu adları, token özetleri)
+/connections.json*
+*audit.jsonl

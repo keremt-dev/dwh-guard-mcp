@@ -26,19 +26,20 @@ import re
 import sys
 import threading
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .access import token_digest
+from .access import token_digest, token_digests
 from .audit import AuditLog
 from .config import _DIALECTS, CONNECTION_NAME, _expand, _list, log_base, read_config
 from .console import utf8_output
 from .dq_report import findings_csv, findings_markdown, findings_view, md_cell as _md, md_table as _md_table, to_csv
 from .findings import ALL_CONNECTIONS, FindingStore
 from .masking import mask_text
-from .panel_status import access_rows, attention, protection_rows
+from .panel_status import access_rows, attention, managed_dialects, protection_rows
 from .patterns import fold
 from .redact import redact_sql, redact_text, sql_literals
 from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
@@ -81,6 +82,10 @@ class PanelConfig:
     findings_path: str = ""                     # DQ bulgu defteri (hafıza); salt-okunur gösterilir
     config_path: str = ""                       # "Koruma durumu" config'i buradan okur
 
+    def all_dialects(self) -> dict[str, str]:
+        """config.yaml'daki ve yönetim uygulamasından o an tanımlı bağlantıların lehçeleri."""
+        return {**managed_dialects(self.config_path), **self.dialects}
+
     @staticmethod
     def load(path: str | Path) -> "PanelConfig":
         """Yalnızca `audit` ve `panel` bölümlerini (çakışma kontrolü için `http.tokens`'ı)
@@ -108,18 +113,10 @@ class PanelConfig:
         for tok in tokens:
             if len(tok) < 16:
                 raise SystemExit("Panel token'ı en az 16 karakter olmalı.")
-        # MCP danışman token'ları paneli açamamalı: aynı değer iki listede olamaz.
-        digests = set()
-        for item in ((raw.get("http") or {}).get("tokens") or []):
-            for key in ("token", "token_sha256"):
-                try:
-                    value = str(_expand(item.get(key)) or "")
-                except ValueError:    # ortam değişkeni bu süreçte tanımlı değil -> karşılaştırılamaz
-                    continue
-                if value:
-                    digests.add(token_digest(value) if key == "token" else value.strip().lower())
-        if any(token_digest(t) in digests for t in tokens):
-            raise SystemExit("panel.tokens ile http.tokens aynı token'ı içeriyor; panel için ayrı token verin.")
+        # Danışman ve yönetim token'ları paneli açamamalı: aynı değer iki listede olamaz.
+        for section in ("http", "admin"):
+            if token_digests((raw.get(section) or {}).get("tokens")) & {token_digest(t) for t in tokens}:
+                raise SystemExit(f"panel.tokens ile {section}.tokens aynı token'ı içeriyor; panel için ayrı token verin.")
         default_panel_audit = str(Path(audit_path).with_name("panel_audit.jsonl"))
         # Lehçe: database.sqlglot_dialect ya da URL şeması. URL genişletilmez (ortam değişkeni /
         # keyring gerekmez); `${...}` ile başlayan URL'de şema bilinemez, lehçe boş kalır.
@@ -257,9 +254,9 @@ class AuditReader:
     """Dosya bazlı önbellek: (yol, boyut, mtime) değişmedikçe dosya yeniden ayrıştırılmaz.
     Önbellekte yalnızca TEMİZLENMİŞ olaylar tutulur."""
 
-    def __init__(self, *paths: str | Path, dialect: str | None = None, dialects: dict[str, str] | None = None):
+    def __init__(self, *paths: str | Path, dialect: str | None = None, dialects: Callable[[], dict[str, str]] = dict):
         self.paths = [Path(p) for p in paths if p]
-        self.dialect, self.dialects = dialect, dialects or {}
+        self.dialect, self._dialects, self.dialects = dialect, dialects, dialects()
         self._cache: dict[str, tuple[tuple[int, int], list[dict], int]] = {}
         self._lock = threading.Lock()
 
@@ -302,6 +299,10 @@ class AuditReader:
         return events, bad
 
     def read(self) -> tuple[list[dict], dict]:
+        if (dialects := self._dialects()) != self.dialects:         # yeni bağlantının SQL'i doğru lehçeyle gizlensin
+            with self._lock:
+                self.dialects = dialects
+                self._cache.clear()
         events: list[dict] = []
         files_info = []
         bad_total = 0
@@ -584,7 +585,7 @@ def build_panel_app(cfg: PanelConfig):
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    reader = AuditReader(cfg.audit_path, cfg.panel_audit_path, dialect=cfg.dialect, dialects=cfg.dialects)
+    reader = AuditReader(cfg.audit_path, cfg.panel_audit_path, dialect=cfg.dialect, dialects=cfg.all_dialects)
     panel_audit = _PanelAuditLog(cfg.panel_audit_path, include_results=False)
     findings = FindingStore(cfg.findings_path or Path(cfg.audit_path).with_name("findings.jsonl"), create_dir=False
                             ).scoped(ALL_CONNECTIONS)
@@ -657,7 +658,7 @@ def build_panel_app(cfg: PanelConfig):
 
     def findings_of(request: Request) -> dict:
         q = request.query_params
-        return findings_view(findings.history(), cfg.dialect, dialects=cfg.dialects, query=(q.get("q") or "")[:200], trend=q.get("trend") or "")
+        return findings_view(findings.history(), cfg.dialect, dialects=cfg.all_dialects(), query=(q.get("q") or "")[:200], trend=q.get("trend") or "")
 
     async def api_findings(request: Request) -> Response:
         return JSONResponse(findings_of(request))

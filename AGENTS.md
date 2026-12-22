@@ -12,7 +12,7 @@ sonuçları döner; ham satır, kişisel veri (PII) ve DB'den gelen serbest meti
 
 | Klasör | İçerik |
 |---|---|
-| `dwh_guard/` | `server.py` (MCP araçları, HTTP/Bearer), `guard.py` (SQL kuralları), `masking.py`, `risk.py`, `audit.py`, `findings.py` (DQ bulgu hafızası), `patterns.py` (DQ kalıp araması), `panel.py` + `panel_static/` (izleme paneli), `workspace.py` + `workspace_static/` (danışman çalışma alanı), `connections.py` (çoklu bağlantı), `access.py` (danışman token'ı, süre, yetki), `web.py` + `web_static/` (web girişi, oturum, ortak ön yüz), `demo.py` (tek komutluk demo) |
+| `dwh_guard/` | `server.py` (MCP araçları, HTTP/Bearer), `guard.py` (SQL kuralları), `masking.py`, `risk.py`, `audit.py`, `findings.py` (DQ bulgu hafızası), `patterns.py` (DQ kalıp araması), `panel.py` + `panel_static/` (izleme paneli), `workspace.py` + `workspace_static/` (danışman çalışma alanı), `admin.py` + `admin_static/` (yönetim uygulaması), `managed.py` (onun yazdığı dosya), `db_check.py` (yetki denetimi), `connections.py` (çoklu bağlantı), `access.py` (danışman token'ı, süre, yetki), `web.py` + `web_static/` (web girişi, oturum, ortak ön yüz), `demo.py` (tek komutluk demo) |
 | `claude-config/` | Claude Code hook'ları, Skill, managed-settings ve MCP örnekleri |
 | `evals/` | Red-team + DQ eval harness'ı; resmi sonuçlar `evals/published/` |
 | `tests/` | pytest; DB container'ı gerektirenler ortam yoksa atlanır |
@@ -68,6 +68,10 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
 4. Hafızaya (`findings.py`) yalnızca toplu sonuç ve literal'leri maskelenmiş SQL yazılır.
 - Web arayüzleri `web.py`'deki `WebAuth` + `SecurityHeaders` arkasında çalışır; metin DOM'a yalnızca `textContent` ile
    yazılır, CDN ve satır içi betik/stil kullanılmaz (`tests/test_web_auth.py` denetler).
+
+- Yönetim uygulaması yalnızca bağlantı, şema, EK PII kolonu ve erişim değiştirir; koruma ayarı ekleyen bir uç yazılmaz. Yalnızca
+   loopback'i dinler, parola alanı içermez, veritabanında yalnızca `db_check.py`'deki katalog sorgularını çalıştırır. Belirlenemeyen yetki
+   "uygun" gösterilmez.
 
 **Veri ve gizli bilgi**
 

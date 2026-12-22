@@ -6,7 +6,7 @@ import decimal
 import re
 from typing import Any
 
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, event, inspect
 from sqlalchemy import types as sqltypes
 
 
@@ -15,10 +15,15 @@ from sqlalchemy import types as sqltypes
 _NO_PARAMS = {"no_parameters": True}
 
 
+# Zaman aşımı oturum SQL'iyle verilemeyen motorlar: sürücü bağlantısının özelliği ve saniye çarpanı
+# (pyodbc Connection.timeout saniye, python-oracledb Connection.call_timeout milisaniye; tek gidiş-dönüş içindir).
+CLIENT_TIMEOUT = {"mssql": ("timeout", 1), "oracle": ("call_timeout", 1000)}
+
+
 class Database:
     def __init__(self, url: str, session_init_sql: list[str], connect_args: dict | None = None,
                  pool_size: int | None = None, max_overflow: int | None = None,
-                 pool_timeout: int | None = None):
+                 pool_timeout: int | None = None, query_timeout_s: int | None = None):
         # connect_args örn. Trino: {"session_properties": {"query_max_execution_time": "30s"},
         #                          "http_scheme": "https", "verify": "C:/certs/ca.pem"}
         kwargs: dict[str, Any] = {"pool_pre_ping": True, "connect_args": connect_args or {}}
@@ -31,6 +36,19 @@ class Database:
                 kwargs["pool_timeout"] = pool_timeout
         self.engine = create_engine(url, **kwargs)
         self.session_init_sql = session_init_sql
+        attr = CLIENT_TIMEOUT.get(self.engine.dialect.name)
+        if query_timeout_s and attr:
+            @event.listens_for(self.engine, "connect")
+            def _set_timeout(dbapi_conn, record):
+                setattr(dbapi_conn, attr[0], query_timeout_s * attr[1])
+
+    def client_timeout_s(self) -> float | None:
+        """Sürücü tarafındaki sorgu zaman aşımı (saniye); bu motorda oturum ayarı kullanılıyorsa ya da kapalıysa None."""
+        attr = CLIENT_TIMEOUT.get(self.engine.dialect.name)
+        if attr is None:
+            return None
+        with self.engine.connect() as conn:
+            return (getattr(conn.connection.dbapi_connection, attr[0], 0) or 0) / attr[1] or None
 
     def inspector(self):
         return inspect(self.engine)
