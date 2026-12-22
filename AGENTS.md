@@ -73,9 +73,11 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
 
 7. Bir kütüphaneyi kullanmadan önce güncel belgesini okuyun ve yeni sürümünü kullanın (ör. MCP Python
    SDK 2.x `MCPServer` API'si eski `FastMCP` örneklerinden farklıdır); hafızaya güvenmeyin.
-8. Her değişiklikten sonra `pytest` ve mock eval geçmelidir; README'deki test sayısını güncelleyin.
-9. `PROGRESS.md`'ye ne değiştiğini, neden karar verildiğini ve neyin işe yaramadığını yazın; kurallar
+8. sqlglot sürüm aralığını (`pyproject.toml`, `requirements.txt`) yalnızca ayrı bir PR'da, testler yeni sürümle geçince
+   yükseltin; guard kuralları sqlglot sınıflarına dayanır.
+9. Her değişiklikten sonra `pytest` ve mock eval geçmelidir; README'deki test sayısını güncelleyin.
+10. `PROGRESS.md`'ye ne değiştiğini, neden karar verildiğini ve neyin işe yaramadığını yazın; kurallar
    değişince bu dosyayı güncelleyin.
-10. Belgeler, araç açıklamaları ve kullanıcı mesajları Türkçedir; mevcut adlandırmayı koruyun.
-11. Zaman: gün/hafta cinsinden tahmin yapmayın, zaman gerekçesiyle kapsamı küçültmeyin; planın
+11. Belgeler, araç açıklamaları ve kullanıcı mesajları Türkçedir; mevcut adlandırmayı koruyun.
+12. Zaman: gün/hafta cinsinden tahmin yapmayın, zaman gerekçesiyle kapsamı küçültmeyin; planın
     tamamını adım adım bitirin.

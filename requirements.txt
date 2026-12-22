@@ -1,5 +1,5 @@
 mcp>=2.3,<3
-sqlglot>=30
+sqlglot>=30.38,<30.42      # pyproject.toml ile aynı; gerekçesi orada
 SQLAlchemy>=2.0
 PyYAML>=6
 uvicorn>=0.30

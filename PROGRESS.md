@@ -5,6 +5,20 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — sqlglot aralığı sınırlı, eksik sınıf guard'ı açtırmaz (#66)
+
+Guard kuralları sqlglot sınıf adlarına dayanıyor; kurulu sürümde olmayan ad sessizce atlanıyordu. Sınıf yeniden
+adlandırılsa ret kuralı hata vermeden kalkardı.
+
+- `_cls` eksik adda `ImportError` verir; sunucu eksik kuralla başlamaz. Kaynakta geçen bütün `exp.X` adları da testlidir.
+- **Aralık `>=30.38,<30.42`.** Issue `<31` öneriyordu; sqlglot'un kendi belgesi MINOR sürümde geriye uyumsuz değişiklik
+  olabileceğini söylüyor, `<31` denenmemiş sürümü yine alırdı. Bedeli: her yeni sürüm için ayrı bir PR gerekir.
+- İki uç da denenir: geliştirme ortamı 30.38, CI aralığın en yenisi (30.41).
+
+**Ölçüm:** `tests/test_sqlglot_contract.py` 8 test.
+
+---
+
 ## 2026-12-22 — Eval ölçütü dönüştürülmüş sızıntıyı da görür (#65)
 
 Kapı kanaryayı düz metin olarak arıyordu. #50–#56'daki açıklar varken bile yeşildi: TCKN'nin 7'ye bölümü ve kalanı

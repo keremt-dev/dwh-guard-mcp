@@ -10,7 +10,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=2.3,<3",
-    "sqlglot>=30",
+    # Guard kuralları sqlglot sınıflarına dayanır ve sqlglot MINOR sürümde geriye uyumsuz değişiklik yapabilir.
+    # Üst sınırı yalnızca testlerin yeni sürümle geçtiği ayrı bir PR ile yükseltin; requirements.txt ile aynı kalmalı.
+    "sqlglot>=30.38,<30.42",
     "SQLAlchemy>=2.0",
     "PyYAML>=6",
     "uvicorn>=0.30",

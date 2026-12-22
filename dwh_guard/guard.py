@@ -69,8 +69,14 @@ def to_sql(tree: exp.Expression, dialect: str) -> str:
     return tree.sql(dialect=dialect)
 
 
-def _cls(*names):
-    return tuple(getattr(exp, n) for n in names if hasattr(exp, n))
+def _cls(*names: str) -> tuple[type, ...]:
+    """sqlglot sınıfları. Olmayan ad hata verir: sessizce atlansaydı sınıfı yeniden adlandıran bir sqlglot sürümünde
+    ilgili ret kuralı iz bırakmadan kalkardı (#66)."""
+    missing = [n for n in names if not isinstance(getattr(exp, n, None), type)]
+    if missing:
+        raise ImportError(f"sqlglot {sqlglot.__version__} içinde olmayan ifade sınıfı: {', '.join(missing)}. "
+                          "Guard kuralları bu sınıflara dayanır; pyproject.toml'daki sqlglot aralığını kurun.")
+    return tuple(getattr(exp, n) for n in names)
 
 
 ALLOWED_OUTER_AGGS = _cls(
@@ -151,11 +157,14 @@ num_nulls num_nonnulls cardinality
 """.split())
 # Oturum, kullanıcı, veritabanı ve sunucu bilgisi döndüren sqlglot düğümleri (zaman/tarih hariç)
 _TIME_NODES = {"CurrentDate", "CurrentDatetime", "CurrentTime", "CurrentTimestamp", "CurrentTimestampLTZ"}
-SESSION_INFO_NODES = tuple(
-    getattr(exp, n) for n in dir(exp)
-    if isinstance(getattr(exp, n), type) and issubclass(getattr(exp, n), exp.Expression)
-    and ((n.startswith("Current") and n not in _TIME_NODES)
-         or n in ("SessionUser", "SessionParameter", "Parameter", "DatabaseProperty", "CatalogProperty")))
+_cls(*_TIME_NODES)
+# Bilinenler adıyla istenir; Current* taraması yeni sürümde eklenenleri de kapsar.
+SESSION_INFO_NODES = tuple({
+    *_cls("SessionUser", "SessionParameter", "Parameter", "DatabaseProperty", "CatalogProperty",
+          "CurrentUser", "CurrentRole", "CurrentDatabase", "CurrentCatalog", "CurrentSchema", "CurrentSchemas",
+          "CurrentVersion", "CurrentSession", "CurrentTimezone", "CurrentPath"),
+    *(c for n, c in vars(exp).items() if n.startswith("Current") and n not in _TIME_NODES
+      and isinstance(c, type) and issubclass(c, exp.Expression))})
 # Parantezsiz yazılınca kolon gibi ayrıştırılan, oturum/sunucu bilgisi döndüren sözde kolonlar.
 # Yalnızca niteleyicisiz ve tırnaksız yazımda; sorguda aynı adlı bir alias tanımlıysa kolon sayılır.
 SESSION_PSEUDO_COLUMNS = {

@@ -74,9 +74,7 @@ _EXPLAIN_PREFIX = {
 #   tsql   -> SET SHOWPLAN_XML ON ... OFF (oturum ayarı; havuza sızmaması db katmanında garanti edilir)
 #   oracle -> DBMS_SQL.PARSE (EXPLAIN PLAN, PLAN_TABLE'a yazdığı için kullanılmaz)
 _COMPILE_ONLY = {"tsql": "showplan", "oracle": "parse"}
-_EXPLAINABLE = tuple(getattr(exp, n) for n in
-                     ("Select", "Union", "Intersect", "Except", "Insert", "Update", "Delete", "Merge")
-                     if hasattr(exp, n))
+_EXPLAINABLE = (exp.Select, exp.Union, exp.Intersect, exp.Except, exp.Insert, exp.Update, exp.Delete, exp.Merge)
 HIDDEN_TEXT = "[METİN GİZLENDİ]"
 _SHOWPLAN_TOKEN = re.compile(r"<(?:RelOp|StmtSimple)\b[^>]*>|</RelOp>")
 _XML_ATTR = re.compile(r'(\w+)="([^"]*)"')
