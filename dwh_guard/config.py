@@ -54,6 +54,8 @@ _KEYS: dict[str, Any] = {
                          "connections": None}], "allowed_hosts": None,
              "auth_rate_limit": None, "auth_rate_window_s": None},
     "workspace": {"enabled": None},
+    "admin": {"enabled": None, "tokens": [{"label": None, "token": None, "token_sha256": None, "expires": None}], "file": None,
+              "audit_path": None, "auth_rate_limit": None, "auth_rate_window_s": None, "sqlite_dir": None},
     "panel": {"tokens": [{"label": None, "token": None}], "allowed_hosts": None, "auth_rate_limit": None,
               "auth_rate_window_s": None, "recent_limit": None, "audit_path": None},
 }
@@ -210,10 +212,21 @@ class Config:
 
     name: str = ""                         # çoklu kurulumda bağlantının adı
     credentials: tuple[str, str | None] | None = None      # (keyring servisi, kullanıcı): ilk bağlantıda okunur
+    password_env: str | None = None        # parola bu ortam değişkeninden (yönetim uygulamasıyla eklenen bağlantı)
+    query_timeout_s: int | None = None     # sürücü tarafında sorgu zaman aşımı (SQL Server, Oracle)
+    managed_file: str = ""                 # yönetim uygulamasının yazdığı bağlantı/erişim dosyası; boş = kapalı
+    managed_sqlite_dir: str = ""           # yalnızca yerel deneme: yönetimden eklenebilen SQLite dosyalarının klasörü
     connections: dict[str, "Config"] | None = None         # çoklu kurulum; None = tek bağlantı (`database` bölümü)
 
     def with_credentials(self) -> "Config":
         """Parolası parola kasasından eklenmiş hâli. Kayıt yoksa ValueError."""
+        if self.password_env:
+            password = os.environ.get(self.password_env)
+            if not password:
+                raise ValueError(f"Ortam değişkeni tanımlı değil: {self.password_env}")
+            from sqlalchemy.engine import make_url
+            url = make_url(self.db_url).set(password=password).render_as_string(hide_password=False)
+            return replace(self, db_url=url, password_env=None)
         if not self.credentials:
             return self
         return replace(self, db_url=_with_keyring_credentials(self.db_url, *self.credentials), credentials=None)
@@ -226,7 +239,12 @@ class Config:
     def load(path: str | os.PathLike) -> "Config":
         base = Path(path).resolve().parent
         source = read_config(path)
-        multi = source.get("connections") is not None
+        admin = source.pop("admin", None) or {}   # token'larını yalnızca yönetim süreci okur; burada ortam değişkeni aranmaz
+        managed = managed_path(admin, base)
+        multi = source.get("connections") is not None or managed is not None
+        if managed and source.get("database") is not None:
+            raise ValueError("admin.enabled çoklu kurulum ister: database bölümünü connections altında adlandırılmış bir "
+                             "bağlantıya taşıyın.")
         if multi and source.get("database") is not None:
             raise ValueError("Config'te hem database hem connections var. Çoklu kurulumda database bölümünü connections "
                              "altında adlandırılmış bir bağlantıya taşıyın.")
@@ -265,10 +283,15 @@ class Config:
             risk=RiskConfig.from_dict(raw.get("risk")),
             workspace_enabled=_bool(raw.get("workspace") or {}, "enabled", "workspace", False),
             findings_path=fnd_path,
+            managed_file=str(managed or ""),
+            managed_sqlite_dir=str(base / str(admin["sqlite_dir"])) if managed and admin.get("sqlite_dir") else "",
         )
+        if managed and not (cfg.pii_patterns or cfg.pii_columns or _bool(pii, "allow_no_pii_rules", "pii", False)):
+            raise ValueError("pii.column_patterns boş: yönetim uygulamasından eklenen bağlantılar ortak kişisel veri "
+                             "kurallarını kullanır. Desenleri config.example.yaml'dan alın.")
         if multi:
             cfg.connections = {}
-            for i, item in enumerate(raw["connections"]):
+            for i, item in enumerate(raw.get("connections") or []):
                 name = connection_name(item.get("name"), f"connections[{i}].name")
                 if name in cfg.connections:
                     raise ValueError(f"connections[{i}].name: {name} iki kez yazılmış")
@@ -282,6 +305,13 @@ class Config:
         return cfg
 
 
+def managed_path(admin: dict, base: Path) -> Path | None:
+    """Yönetim uygulaması açıksa bağlantı/erişim dosyasının yolu (göreli yol config'in klasörüne göredir)."""
+    if not _bool(admin, "enabled", "admin", False):
+        return None
+    return base / str(_expand(admin.get("file") or "connections.json"))
+
+
 def connection_name(value: Any, where: str) -> str:
     name = str(value or "").strip().lower()
     if not CONNECTION_NAME.fullmatch(name):
@@ -293,7 +323,7 @@ def _database_fields(db: dict, url_raw: str, pii_sections: list[dict], base: Pat
     """Bir veritabanı bağlantısının Config alanları. PII kuralları birleşir: bağlantı ek kural yazar, ortak kuralı kaldıramaz."""
     url = _expand(url_raw, url_quote=True)
     # Göreli SQLite yolu config dosyasına göre çözülür
-    if url.startswith("sqlite:///") and not Path(url[10:]).is_absolute():
+    if url.startswith("sqlite:///") and not url.startswith("sqlite:///file:") and not Path(url[10:]).is_absolute():
         url = "sqlite:///" + (base / url[10:]).as_posix()
     scheme = url.split(":", 1)[0].split("+", 1)[0].lower()
     dialect = db.get("sqlglot_dialect") or _DIALECTS.get(scheme)
@@ -329,6 +359,7 @@ def _database_fields(db: dict, url_raw: str, pii_sections: list[dict], base: Pat
         "pool_size": int(pool["size"]) if "size" in pool else None,
         "max_overflow": int(pool["max_overflow"]) if "max_overflow" in pool else None,
         "pool_timeout": int(pool["timeout"]) if "timeout" in pool else None,
+        "query_timeout_s": db.get("query_timeout_s"), "password_env": db.get("password_env"),
         "credentials": (cred["keyring_service"], cred.get("username")) if cred.get("keyring_service") else None,
     }
 

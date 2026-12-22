@@ -75,3 +75,18 @@ def test_demo_reruns_in_its_own_folder_and_accepts_force(tmp_path):
     assert run() == 2
     assert run("--force") == 0
     assert (d / demo.MARKER).exists()
+
+
+def test_admin_demo_is_opt_in(tmp_path, monkeypatch):
+    """--admin çoklu kurulum yazar ve örnek oturum onunla da çalışır; seçenek verilmezse yönetim kapalıdır."""
+    from dwh_guard.admin import AdminConfig
+    monkeypatch.setenv("DWH_GUARD_DEMO_ADMIN_TOKEN", "yonetim-deneme-0123456789")
+    demo.main(["--dir", str(tmp_path / "a"), "--no-serve", "--quiet"])
+    with pytest.raises(SystemExit, match="kapalı"):
+        AdminConfig.load(tmp_path / "a" / "config.yaml")
+    demo.main(["--dir", str(tmp_path / "b"), "--no-serve", "--quiet", "--admin"])
+    ac = AdminConfig.load(tmp_path / "b" / "config.yaml")
+    assert list(ac.cfg.connections) == ["satis"] and (tmp_path / "b" / "eklenebilir" / "crm.db").exists()
+    (tmp_path / "b" / "connections.json").write_text("{", encoding="utf-8")
+    demo.prepare_dir(tmp_path / "b")                          # sonraki çalıştırma önceki bağlantı dosyasını temizler
+    assert not (tmp_path / "b" / "connections.json").exists()

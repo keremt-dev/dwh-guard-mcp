@@ -5,6 +5,32 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Web arayüzü 4/4: yönetim uygulaması
+
+Bağlantı listesi, dört adımlı bağlantı ekleme, danışman erişimi verme ve iptal, değişiklik kaydı. Ayrı süreç (`dwh_guard.admin`),
+varsayılan kapalı, yalnızca `127.0.0.1`.
+
+- **Karar:** yönetim config.yaml'a yazmaz; ayrı bir JSON dosyası (`managed.py`) yazar. Elle yazılan config'in yorumları ve
+  `${...}` ifadeleri korunur, koruma ayarları yönetimin yazabildiği dosyada hiç bulunmaz. Aynı adda config.yaml kazanır.
+- **Karar:** MCP sunucusu dosyayı her istekte yoklar; iptal yeniden başlatmadan geçerlidir. Bozuk dosya yalnızca kendi kayıtlarını kapatır.
+- **Karar:** yetki denetimi yalnızca katalog okur. Hata, tanınmayan yetki ve Trino'da görünmeyen erişim kuralları "belirlenemedi"dir,
+  "uygun" değil. Kaydetme sırasında sunucu denetimi yeniden yapar; istemcinin gönderdiği sonuca bakmaz.
+- **Karar:** yalnızca dwh-guard'a ayrılmış parola kayıtları kullanılabilir ve her kayıt ilk kaydedildiği sunucuya bağlanır. Yoksa
+  yönetim oturumunu ele geçiren biri, kayıtlı parolayı kendi sunucusuna gönderterek öğrenebilirdi.
+- **Karar:** değişiklik önce kayda, sonra dosyaya yazılır; iz bırakmadan değişiklik yapılamaz.
+- SQL Server ve Oracle'da sorgu zaman aşımı oturum SQL'iyle verilemediğinden sürücü bağlantısına yazılır.
+- Panel, yönetimden gelen bağlantı ve erişimleri de gösterir; SQL'deki değerleri o bağlantının lehçesiyle gizler.
+- **İşe yaramayan:** dört adımlı formda Enter tuşu ilerletmiyordu (düğmeler formun dışında); geri dönünce kolon seçimi yanlış
+  bayrakla gidiyordu. İkisi de yalnızca gerçek tarayıcıda görüldü.
+
+**Doğrulama:** PostgreSQL sorguları yerel PostgreSQL 17 container'ında psql ile dokuz farklı yetki durumunda (rol, kolon, sahiplik,
+sıra, DDL, SECURITY DEFINER, SUPERUSER) denendi; üretilen yetki komutları orada çalıştırılıp sonucun "uygun"a döndüğü görüldü. Trino
+denetimi container'da koştu (21 test). SQL Server ve Oracle sorguları yalnızca sahte yanıtlarla ve sözdizimi ayrıştırmasıyla sınandı,
+gerçek sunucuda çalıştırılmadı (`test_permission_check` container kitlerinde hazır). Arayüz 1360 ve 375 piksel genişlikte, açık ve
+koyu temada, klavyeyle denendi.
+
+---
+
 ## 2026-12-22 — Web arayüzü 3/4: çoklu bağlantı, token özeti ve süresi
 
 Birden çok adlandırılmış bağlantı (`connections:`), danışman başına bağlantı ve şema yetkisi, token'da bitiş tarihi ve yalnızca

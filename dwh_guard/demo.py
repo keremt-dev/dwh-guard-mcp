@@ -1,6 +1,7 @@
 """Tek komutluk demo: sentetik veri + MCP sunucusu (HTTP) + izleme paneli, aynı süreçte.
 
     python -m dwh_guard.demo                    # http://127.0.0.1:8765/mcp ve http://127.0.0.1:8766/
+    python -m dwh_guard.demo --admin            # ek olarak yönetim uygulaması: http://127.0.0.1:8767/
     docker compose up --build                   # aynısı container'da
 
 Adımlar:
@@ -89,12 +90,12 @@ def prepare_dir(run_dir: Path, force: bool = False) -> None:
                          "istiyorsanız --force ekleyin.")
     (run_dir / "logs").mkdir(parents=True, exist_ok=True)
     marker.write_text("dwh_guard.demo bu klasörü her çalıştırmada yeniden üretir.\n", encoding="utf-8")
-    for f in (run_dir / "logs").glob("*.jsonl*"):
-        f.unlink()
+    for f in [*(run_dir / "logs").glob("*.jsonl*"), run_dir / "connections.json"]:
+        f.unlink(missing_ok=True)
 
 
-def write_config(run_dir: Path, mcp_token: str, panel_token: str, mcp_port: int, panel_port: int) -> Path:
-    cfg = {
+def write_config(run_dir: Path, mcp_token: str, panel_token: str, mcp_port: int, panel_port: int, admin_token: str = "") -> Path:
+    cfg: dict = {
         "database": {"url": "sqlite:///demo.db", "allowed_schemas": ["main"], "default_schema": "main",
                      "session_init_sql": []},
         "pii": {"column_patterns": PII_PATTERNS, "columns": ["main.musteri.notlar"]},
@@ -108,6 +109,11 @@ def write_config(run_dir: Path, mcp_token: str, panel_token: str, mcp_port: int,
         "panel": {"tokens": [{"label": "demo-musteri-bt", "token": panel_token}],
                   "allowed_hosts": [f"localhost:{panel_port}", f"127.0.0.1:{panel_port}"]},
     }
+    if admin_token:                        # yönetim uygulaması çoklu kurulum ister
+        cfg["connections"] = [{"name": "satis", "database": cfg.pop("database"), "pii": {"columns": cfg["pii"].pop("columns")}}]
+        cfg["http"]["tokens"][0]["connections"] = {"satis": ["main"]}
+        cfg["admin"] = {"enabled": True, "tokens": [{"label": "demo-yonetici", "token": admin_token}], "sqlite_dir": "eklenebilir",
+                        "audit_path": str(run_dir / "logs" / "admin_audit.jsonl")}
     p = run_dir / "config.yaml"
     p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")   # JSON geçerli YAML'dır
     return p
@@ -155,7 +161,8 @@ async def run_session(cfg: Config, db_path: Path, quiet: bool = False) -> list[d
     return log
 
 
-async def serve(cfg: Config, cfg_path: Path, host: str, mcp_port: int, panel_port: int) -> None:
+async def serve(cfg: Config, cfg_path: Path, host: str, mcp_port: int, panel_port: int,
+                admin_port: int | None = None) -> None:
     import uvicorn
 
     from .panel import PanelConfig, build_panel_app
@@ -166,6 +173,10 @@ async def serve(cfg: Config, cfg_path: Path, host: str, mcp_port: int, panel_por
     panel_app = build_panel_app(PanelConfig.load(cfg_path))
     servers = [uvicorn.Server(uvicorn.Config(mcp_app, host=host, port=mcp_port, log_level="warning")),
                uvicorn.Server(uvicorn.Config(panel_app, host=host, port=panel_port, log_level="warning"))]
+    if admin_port:
+        from .admin import AdminConfig, build_admin_app
+        servers.append(uvicorn.Server(uvicorn.Config(build_admin_app(AdminConfig.load(cfg_path), admin_port), host="127.0.0.1",
+                                                     port=admin_port, log_level="warning", proxy_headers=False)))
     await asyncio.gather(*(s.serve() for s in servers))
 
 
@@ -178,6 +189,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--mcp-port", type=int, default=8765)
     ap.add_argument("--panel-port", type=int, default=8766)
+    ap.add_argument("--admin", action="store_true", help="yönetim uygulamasını da aç (yalnızca 127.0.0.1)")
+    ap.add_argument("--admin-port", type=int, default=8767)
     ap.add_argument("--no-serve", action="store_true", help="yalnızca veri + örnek oturum (CI / test)")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
@@ -190,7 +203,11 @@ def main(argv: list[str] | None = None) -> None:
     db_path = build(run_dir / "demo.db")
     mcp_token = os.environ.get("DWH_GUARD_DEMO_TOKEN") or "demo-" + secrets.token_urlsafe(18)
     panel_token = os.environ.get("DWH_GUARD_DEMO_PANEL_TOKEN") or "panel-" + secrets.token_urlsafe(18)
-    cfg_path = write_config(run_dir, mcp_token, panel_token, a.mcp_port, a.panel_port)
+    admin_token = (os.environ.get("DWH_GUARD_DEMO_ADMIN_TOKEN") or "yonetim-" + secrets.token_urlsafe(18)) if a.admin else ""
+    if a.admin:
+        (run_dir / "eklenebilir").mkdir(exist_ok=True)
+        build(run_dir / "eklenebilir" / "crm.db")
+    cfg_path = write_config(run_dir, mcp_token, panel_token, a.mcp_port, a.panel_port, admin_token)
     cfg = Config.load(cfg_path)
 
     print("dwh-guard demo — yalnızca sentetik veri")
@@ -209,8 +226,11 @@ Claude Code'a bağlamak için:
   claude mcp add --transport http dwh-guard-demo http://{shown_host}:{a.mcp_port}/mcp --header "Authorization: Bearer {mcp_token}"
 Sonra Claude'a sorun: "musteri ve siparis tablolarında veri kalitesi sorunlarını dwh-guard ile incele"
 Durdurmak için Ctrl+C.""", flush=True)
+    if a.admin:
+        print(f"Yönetim      : http://127.0.0.1:{a.admin_port}/    (giriş token'ı: {admin_token})\n"
+              "               Denemek için “Yeni bağlantı” → SQLite, dosya adı: crm.db", flush=True)
     try:
-        asyncio.run(serve(cfg, cfg_path, a.host, a.mcp_port, a.panel_port))
+        asyncio.run(serve(cfg, cfg_path, a.host, a.mcp_port, a.panel_port, a.admin_port if a.admin else None))
     except KeyboardInterrupt:
         pass
 

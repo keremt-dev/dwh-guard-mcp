@@ -49,6 +49,8 @@ oluşturmadığı dolu bir klasöre dokunmaz. Eski sürümden kalan `demo-run/` 
 | Danışman çalışma alanı | `http://localhost:8765/` | giriş sayfasına danışman token'ı |
 | İzleme paneli | `http://localhost:8766/` | giriş sayfasına panel token'ı |
 
+Yönetim uygulamasını da denemek için: `python -m dwh_guard.demo --admin` (`http://127.0.0.1:8767/`, varsayılan kapalı).
+
 Token'lar açılışta konsola yazılır; arka planda (`docker compose up -d`) çalıştırdıysanız
 `docker compose logs dwh-guard-demo` ile görebilirsiniz. Her açılışta değişmemeleri için `.env` içinde
 `DWH_GUARD_DEMO_TOKEN` / `DWH_GUARD_DEMO_PANEL_TOKEN` ile sabitleyin (şablon: `.env.example`). Claude Code'a bağlamak için konsoldaki
@@ -655,6 +657,64 @@ http:
   Elle uydurulmuş kısa bir token'ın özeti tahmin edilebilir; bu yüzden token'ı komuta ürettirin.
 - **Tekten çokluya geçerken** eski bulgular bağlantı adı taşımadığından danışmana görünmez, izleme panelinde görünmeye devam eder.
 
+## Yönetim uygulaması (web)
+
+Bağlantı eklemeyi ve danışman erişimi vermeyi/iptal etmeyi config dosyasını elle düzenlemeden yapar. **Varsayılan kapalıdır**, ayrı
+süreçtir, ayrı girişi vardır ve yalnızca çalıştığı makineden (`127.0.0.1`) açılır; dinlenen adres değiştirilemez.
+
+```yaml
+admin:                         # çoklu kurulum ister: database: yerine connections: (boş da olabilir)
+  enabled: true
+  tokens:
+    - {label: yonetici-1, token_sha256: "<özet>"}      # python -m dwh_guard.access; danışman ve panel token'larından farklı
+  file: connections.json       # yönetimin yazdığı dosya; göreli yol config'in klasörüne göredir
+```
+
+```powershell
+python -m dwh_guard.admin --config config.yaml
+```
+
+Uzaktan kullanmak için SSH tüneli açın, sonra kendi tarayıcınızda `http://127.0.0.1:8767/` adresine gidin:
+
+```powershell
+ssh -L 8767:127.0.0.1:8767 kullanici@dwh-guard-sunucusu
+```
+
+| Sayfa | İçerik |
+|---|---|
+| Bağlantılar | Bağlantıların durumu, şemaları, son güvenlik denetimi ve danışman sayısı; "Denetle", "Tümünü denetle"; son 20 değişiklik |
+| Yeni bağlantı | Dört adım: bağlantı bilgileri, şemalar, kişisel veri kolonları, yetki denetimi. Düzenleme ve kaldırma da buradadır |
+| Danışman erişimleri | Kim, hangi bağlantının hangi şemalarına, ne zamana kadar erişir; yeni token (bir kez gösterilir), iptal |
+
+- **Değiştirebildikleri:** bağlantılar, şemalar, EK kişisel veri kolonları ve erişimler. Maskeleme, k-anonimlik, sınırlar, risk
+  eşikleri ve ortak `pii` kuralları burada yoktur; kolon adına göre işaretlenen kolonun koruması kaldırılamaz. config.yaml'daki
+  bağlantı ve erişimler listede görünür ama yalnızca dosyadan değişir; aynı adda config.yaml geçerlidir.
+- **Parola hiçbir ekrana yazılmaz.** Ekran kayıt adını ve sunucuda çalıştırılacak komutu gösterir:
+  `python -m keyring set dwh-guard-crm ai_readonly`. Yalnızca `dwh-guard-` ile başlayan kasa kayıtları ve `DWH_DB_PASSWORD` ile
+  başlayan ortam değişkenleri kullanılabilir. Bir kayıt, bağlantının ilk kaydedildiği sunucuya bağlanır; başka bir sunucu adresiyle
+  kullanılamaz, bağlantı silinse de bu eşleme kalır. Sunucunun adresi değiştiyse yeni kayıt açın.
+- **Yetki denetimi** yalnızca katalog okur, veritabanına deneme amaçlı bir şey yazmaz. Yazma yetkisi (doğrudan, rolden ya da
+  PUBLIC'ten) bulunursa bağlantı **kaydedilmez**. Okunabilen kişisel veri kolonu, fazladan şema, şifresiz bağlantı ve
+  belirlenemeyen maddeler uyarıdır; "Uyarıyla kaydet" bunu değişiklik kaydına yazar. Sunucu kaydederken denetimi yeniden yapar.
+
+  | Motor | Yazma yetkisi | Kişisel veri kolonunu okuma |
+  |---|---|---|
+  | PostgreSQL | kesin; sahibinin yetkisiyle çalışan fonksiyon çağrılabiliyorsa "belirlenemedi" | kolon düzeyinde kesin |
+  | SQL Server | kesin; çalıştırılabilir yordam ya da tanınmayan yetki varsa "belirlenemedi" | kolon düzeyinde kesin |
+  | Oracle | kesin; çalıştırılabilir paket ya da etkin olmayan rol varsa "belirlenemedi" | tablo düzeyinde (Oracle'da kolon SELECT yetkisi yoktur) |
+  | Trino | "belirlenemedi": erişim kuralları katalogda görünmez, Trino yöneticisiyle doğrulayın | "belirlenemedi" |
+
+- **Buradan eklenemeyenler:** özel sertifika otoritesi, HTTPS'siz Trino, birden çok katalog gibi sürücü ayarları isteyen bağlantılar
+  config.yaml'a yazılır.
+- **Yeniden başlatma gerekmez:** MCP sunucusu dosyayı izler. İptal edilen erişim bir sonraki istekte geçmez, açık oturumu kapanır.
+  Dosya bozulursa yalnızca ondan gelen bağlantı ve erişimler kapanır (`managed_config_error`); config.yaml'dakiler çalışır. Parola
+  değişirse MCP sunucusunu yeniden başlatın.
+- **Kayıt:** her değişiklik dosyadan önce `admin_audit.jsonl`'ye (denetim kaydının klasörü) yazılır; yazılamıyorsa değişiklik
+  yapılmaz. Token yalnızca oluşturulduğu yanıtta bulunur, dosyada SHA-256 özeti durur. Dosyada sunucu adları vardır; depoya koymayın.
+- **Kurulum:** yönetimi MCP sunucusuyla aynı işletim sistemi kullanıcısıyla çalıştırın (parola kasası kullanıcıya özeldir) ve
+  config'in istediği ortam değişkenlerini ona da verin. Container içinde açılan yönetim dışarıdan görünmez; container kurulumunda
+  onu makinenin kendisinde çalıştırın, config klasörünü (dosyayı değil) container'a bağlayın ve parola için ortam değişkeni kullanın.
+
 ## Danışman çalışma alanı (web)
 
 Danışman, yapay zekâ ajanı kullanmadan da tarayıcıdan keşif ve veri kalitesi kontrolü yapabilir. Varsayılan **kapalıdır**;
@@ -694,7 +754,7 @@ Dört sayfası vardır; telefonda da kullanılabilir:
 | Genel bakış | "İlgilenmeniz gerekenler" (risk uyarısı, bir adresten 3 ya da daha çok başarısız giriş, zayıf koruma ayarı, okunamayan kayıt), çağrı/ret/hata/maskelenen sayıları, zaman grafiği, danışmanlar; açılır bölümlerde araç dağılımı ile ret ve hata nedenleri. 30 saniyede bir yenilenebilir. |
 | Olaylar | Her çağrı, ret, risk uyarısı ve başarısız giriş. Metin araması; danışman, kaynak (ajan / web), bağlantı (çoklu kurulumda), araç, durum ve zaman filtresi; sayfalama; seçilen olayın ayrıntısı. |
 | Bulgular | Danışmanların kaydettiği toplu kontrol sonuçları: son ölçüm, önceki ölçüme göre değişim, ölçüm grafiği. "Kötüleşen / iyileşen" filtresi alan adına bakar: hata, boş, tekrar, yetim gibi sayıların artması kötüleşmedir; yönü adından anlaşılmayan alan renksiz kalır. |
-| Koruma durumu | Config'teki koruma ayarlarının ve danışman erişimlerinin (bağlantı, şema, bitiş tarihi) salt okunur özeti. Token değerleri hiçbir biçimde gösterilmez; ayarlar buradan değiştirilemez. |
+| Koruma durumu | Config'teki ve yönetim uygulamasından gelen koruma ayarlarının ve danışman erişimlerinin (bağlantı, şema, bitiş tarihi) salt okunur özeti. Token değerleri hiçbir biçimde gösterilmez; ayarlar buradan değiştirilemez. |
 
 Döndürülmüş kayıt dosyaları (`audit.jsonl.1`, `.2`, …) da okunur.
 
@@ -743,7 +803,7 @@ denemeleri kaydedemez (stderr'e bir kez uyarı yazar). İmajın sağlık kontrol
 | Konu | Davranış |
 |---|---|
 | Veri kaynağı | Yalnızca `audit.path`, döndürülmüş kopyaları ve bulgu defteri (`findings.path`, varsayılan: denetim kaydının klasöründe `findings.jsonl`) okunur. Bulgu defteri başka bir klasördeyse panele o klasör için de okuma yetkisi verin; ikisini birlikte yedekleyin. Panel veritabanına bağlanmaz; `database` bölümünden yalnızca SQL lehçesini okur (`sqlglot_dialect` ya da URL şeması, URL genişletilmeden). DB parolası ya da keyring gerekmez. |
-| Yetki | `/health` ile giriş sayfasının veri içermeyen dosyaları dışındaki her yol oturum ya da admin token'ı ister. `http.tokens` içindeki danışman token'ları reddedilir; iki listede aynı token varsa panel başlamaz. |
+| Yetki | `/health` ile giriş sayfasının veri içermeyen dosyaları dışındaki her yol oturum ya da admin token'ı ister. `http.tokens` ve `admin.tokens` içindeki token'lar reddedilir; iki listede aynı token varsa panel başlamaz. |
 | Oturum | Token tarayıcıda saklanmaz. Giriş, tahmin edilemez bir oturum numarasını `HttpOnly`, `SameSite=Strict` (TLS'de ayrıca `Secure`, `__Host-`) çereziyle verir; sunucu bellekte yalnızca özetini tutar, yeniden başlatınca bütün oturumlar kapanır. Durum değiştiren istekler `Origin` başlığı panelin kendi adresi değilse reddedilir. TLS'i önündeki bir ters vekil sonlandırıyorsa vekil `X-Forwarded-Proto` göndermelidir (yalnızca aynı makinedeki vekile güvenilir). |
 | Kaba kuvvet | IP başına başarısız deneme sınırı uygulanır (`panel.auth_rate_limit`, varsayılan 5 / 300 sn); açık oturumlar etkilenmez. Girişler, başarısız denemeler ve her sayfa açılışı (`panel_view`) ayrı bir kayıt dosyasına, `panel_audit.jsonl`'ye yazılır. |
 | Gösterilen içerik | Denetim kaydındaki `result` alanı **hiç gösterilmez**. Bulgu defterinden, danışmanın `record_as` ile kaydettiği tek satırlık toplu sonuçlar gösterilir. SQL metnindeki tüm literal'ler `?` ile, yorumlar `/*…*/` ile değiştirilir; ardından `masking.py` uygulanır. Böylece reddedilmiş bir `WHERE tckn = '…'` sorgusu panelde `tckn = ?` olarak görünür. Red/hata nedenleri, `purpose` alanı ve client etiketleri `masking.py` ile maskelenir; tırnak içindeki tanımlayıcı olmayan değerler ve 4 haneden uzun sayılar gizlenir. Aynı kaydın SQL'indeki değerler, red/hata nedeninde ve `purpose`'ta geçse de `?` olur (DB hata mesajları ve bazı guard mesajları değeri geri yazar, ör. `Cannot cast 'Ayse'`). SQL, config'teki lehçeyle ayrıştırılır (MySQL/BigQuery'de çift tırnak metin değeridir); boşluk gibi tanımlayıcıda olmayan karakter içeren tırnaklı adlar da gizlenir. Yalnızca bilinen alanlar gösterilir (beyaz liste). Arama da bu temizlenmiş metinde yapılır: ekranda görünmeyen bir değer aranarak kayıtta geçip geçmediği öğrenilemez. |
@@ -819,13 +879,15 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       demo.py + demo_data.py (tek komutluk demo, sentetik veri)
                       panel.py + panel_status.py + panel_static/ (izleme paneli, ayrı süreç)
                       workspace.py + workspace_static/ (danışman çalışma alanı, MCP sunucusunun sürecinde)
+                      admin.py + admin_static/ (yönetim uygulaması, ayrı süreç) · managed.py (yönetimin yazdığı bağlantı dosyası)
+                      db_check.py (bağlantının yetki denetimi, yalnızca katalog okur)
                       connections.py (çoklu bağlantı yönlendirmesi), access.py (token özeti, bitiş, yetki)
                       web.py + web_static/ (web arayüzlerinin ortak girişi, oturumu ve ön yüz parçaları)
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2168 test (+20 Trino, +124 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
-                      guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, eval,
+tests/                2332 test (+21 Trino, +127 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+                      guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, yönetim, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
                       şemasız adlar (PostgreSQL, SQL Server, SQLite),

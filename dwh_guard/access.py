@@ -20,6 +20,21 @@ def token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def token_digests(items: Any) -> set[str]:
+    """Config'teki bir token listesinin özetleri. Bu süreçte tanımlı olmayan ortam değişkeni karşılaştırılamaz ve atlanır."""
+    from .config import _expand
+    out = set()
+    for item in items or []:
+        for key in ("token", "token_sha256"):
+            try:
+                value = str(_expand(item.get(key)) or "")
+            except ValueError:
+                continue
+            if value:
+                out.add(token_digest(value) if key == "token" else value.strip().lower())
+    return out
+
+
 def new_token() -> str:
     return "dwhg_" + secrets.token_urlsafe(32)
 
@@ -36,8 +51,9 @@ class Access:
 class AccessTable:
     """Geçerli erişimler. Liste çalışırken değişebilir (`replace`); iptal edilen token bir sonraki istekte geçmez."""
 
-    def __init__(self, accesses: Iterable[Access] = (), today: Callable[[], date] = date.today):
-        self._today = today
+    def __init__(self, accesses: Iterable[Access] = (), today: Callable[[], date] = date.today,
+                 refresh: Callable[[], None] = lambda: None):
+        self._today, self._refresh = today, refresh          # refresh: liste bir dosyadan geliyorsa değişikliği okur
         self.replace(accesses)
 
     def replace(self, accesses: Iterable[Access]) -> None:
@@ -50,6 +66,7 @@ class AccessTable:
         return a is not None and (a.expires is None or self._today() <= a.expires)
 
     def lookup(self, token: str) -> Access | None:
+        self._refresh()
         a = self._items.get(token_digest(token))
         return a if self._live(a) else None
 
@@ -60,6 +77,7 @@ class AccessTable:
 
     def current(self, access: Access) -> bool:
         """Açık oturum: erişim iptal edildiyse, yetkisi değiştiyse ya da süresi dolduysa False."""
+        self._refresh()
         return self._items.get(access.digest) == access and self._live(access)
 
 

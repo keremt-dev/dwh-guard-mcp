@@ -155,6 +155,23 @@ def lower_keys(d: dict) -> dict:
 class GuardContract:
     """Her veritabanı modülü bu sınıftan türetir ve modül kapsamlı bir `kit` fixture'ı sağlar."""
 
+    # ---------- yönetim uygulamasının yetki denetimi ----------
+    def test_permission_check(self, kit):
+        """Salt okunur kullanıcı engellenmez, yönetici kullanıcı kaydedilemez; komut metni çalıştırılmaz."""
+        from dwh_guard import db_check
+        for cfg, blocked in ((kit.cfg, False), (kit.cfg_rw, True)):
+            db = db_check.open_db(cfg)
+            try:
+                assert set(cfg.allowed_schemas) <= {s["ad"].lower() for s in db_check.schemas(db)}
+                cols = db_check.columns(db, cfg.allowed_schemas)
+                assert {"dwh.musteri.tckn", "dwh.siparis.tutar"} <= {c.qualified for c in cols}
+                items = db_check.check(db, cfg, cols)
+                assert not [i for i in items if "Katalog okunamadı" in i["ayrinti"]], items
+                assert (items[1]["durum"] == db_check.BLOCK) is blocked, items
+                assert "tckn" in db_check.commands(db, cfg, cols)
+            finally:
+                db.engine.dispose()
+
     # ---------- keşif ----------
     def test_schemas_filtered(self, kit):
         names = {s.lower() for s in kit.call("list_schemas", {})["semalar"]}
