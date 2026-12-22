@@ -209,6 +209,7 @@ def test_main_passes_audit_rotation_settings(cfg, tmp_path, monkeypatch):
     p = tmp_path / "rot_config.yaml"
     p.write_text(json.dumps({
         "database": {"url": cfg.db_url, "allowed_schemas": ["main"], "default_schema": "main"},
+        "pii": {"column_patterns": ["tckn"]},
         "audit": {"path": str(tmp_path / "rot_audit.jsonl"), "max_bytes": 1234, "backup_count": 2},
     }), encoding="utf-8")
     seen = {}

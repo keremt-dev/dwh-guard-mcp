@@ -157,14 +157,15 @@ def test_risk_config_loaded_from_yaml(tmp_path, demo_path):
     from dwh_guard.config import Config
     p = tmp_path / "c.yaml"
     p.write_text(json.dumps({
-        "database": {"url": f"sqlite:///{demo_path.as_posix()}"},
-        "audit": {"path": "a.jsonl"},
+        "database": {"url": f"sqlite:///{demo_path.as_posix()}", "allowed_schemas": ["main"]},
+        "pii": {"column_patterns": ["tckn"]}, "audit": {"path": "a.jsonl"},
         "risk": {"action": "throttle", "window_s": 120, "max_rejections": 4, "cooldown_s": 30},
     }), encoding="utf-8")
     c = Config.load(p)
     assert (c.risk.action, c.risk.window_s, c.risk.max_rejections, c.risk.cooldown_s) == ("throttle", 120, 4, 30)
     assert c.risk.enabled and c.risk.max_literal_variants == RiskConfig().max_literal_variants
-    p.write_text(json.dumps({"database": {"url": "sqlite:///x.db"}, "risk": {"action": "engelle"}}),
+    p.write_text(json.dumps({"database": {"url": "sqlite:///x.db", "allowed_schemas": ["main"]},
+                             "pii": {"column_patterns": ["tckn"]}, "risk": {"action": "engelle"}}),
                  encoding="utf-8")
     import pytest
     with pytest.raises(ValueError, match="risk.action"):

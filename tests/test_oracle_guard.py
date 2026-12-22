@@ -337,7 +337,7 @@ def test_run_check_sends_schema_qualified_sql(tmp_path):
 def test_token_schema_restriction_also_pins_and_rejects(tmp_path):
     """Yapılandırmada allowed_schemas yok, şema sınırı yalnızca token'dan (RBAC) geliyor: sözlük
     görünümü yine reddedilir ve veritabanına giden SQL nitelenmiş olandır."""
-    cfg, db, eng = oracle_setup(tmp_path, allowed_schemas=[])
+    cfg, db, eng = oracle_setup(tmp_path, allowed_schemas=[], allow_all_schemas=True)
     reset = CLIENT_SCHEMAS.set(["dwh"])
     try:
         r = call(cfg, db, "run_check", {"sql": "SELECT COUNT(*) AS n FROM all_tables"})

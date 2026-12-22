@@ -33,10 +33,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
 
 from .audit import AuditLog
-from .config import _DIALECTS, _expand
+from .config import _DIALECTS, _expand, _list, read_config
 from .masking import mask_text
 from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
 from .server import BearerAuth
@@ -66,7 +65,10 @@ class PanelConfig:
         okur. `database` bölümüne dokunmaz: DB URL'si/parolası için ortam değişkeni ya da
         keyring gerekmez."""
         base = Path(path).resolve().parent
-        raw = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        try:
+            raw = read_config(path)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
         aud = _expand(raw.get("audit") or {})
         pnl = _expand(raw.get("panel") or {})
 
@@ -106,7 +108,7 @@ class PanelConfig:
             audit_path=audit_path,
             tokens=tokens,
             panel_audit_path=resolve(pnl["audit_path"]) if pnl.get("audit_path") else default_panel_audit,
-            allowed_hosts=[h.lower() for h in pnl.get("allowed_hosts", []) or []],
+            allowed_hosts=[h.lower() for h in _list(pnl, "allowed_hosts", "panel")],
             auth_rate_limit=int(pnl.get("auth_rate_limit", 5)),
             auth_rate_window_s=int(pnl.get("auth_rate_window_s", 300)),
             recent_limit=max(1, min(int(pnl.get("recent_limit", 200)), 2000)),

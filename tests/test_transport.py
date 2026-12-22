@@ -111,7 +111,7 @@ def test_http_rate_limit_and_token_schema_rbac(demo_path, tmp_path):
     cfg_file.write_text(json.dumps({
         "database": {"url": f"sqlite:///{demo_path.as_posix()}", "allowed_schemas": ["main", "diger"],
                      "default_schema": "main", "session_init_sql": []},
-        "pii": {"column_patterns": []},
+        "pii": {"column_patterns": ["tckn"]},
         "audit": {"path": audit_path, "include_results": True},
         "http": {
             "tokens": [
