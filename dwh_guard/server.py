@@ -29,7 +29,7 @@ from .config import Config
 from .db import Database, sanitize_error, to_jsonable, type_family
 from .findings import FindingStore, clean_name
 from .guard import GuardViolation, SqlGuard
-from .masking import mask_value
+from .masking import mask_value, numbered_key
 from .patterns import default_index
 from .risk import THROTTLE_REASON, RiskMonitor
 
@@ -44,6 +44,7 @@ Bu sunucu müşteri veri ambarına KORUMALI erişim sağlar. Ham satır verisi A
     WITH d AS (SELECT tckn FROM s.t GROUP BY tckn HAVING COUNT(*) > 1) SELECT COUNT(*) AS tekrar FROM d
   * PII kolonları yalnızca COUNT/COUNT(DISTINCT), IS [NOT] NULL, kolon=kolon (eşitlik) join, GROUP BY,
     PARTITION BY, LENGTH() içinde kullanılabilir; literal ile karşılaştırma/LIKE/IN/MIN/MAX yasak.
+  * Her sonuç kolonuna AS ile ayrı bir ad verin.
   * PII desenine uyan alias adları (ör. tckn_sayisi) kullanmayın; PII sanılıp reddedilir.
   * Sonuçta DB'den gelen serbest metin gizlenir; SQL'de sizin yazdığınız literal'ler ('OK'/'HATA') döner.
 - validate_sql: ETL/DML SQL'ini ÇALIŞTIRMADAN derler (EXPLAIN; SQL Server'da SHOWPLAN, Oracle'da
@@ -135,6 +136,22 @@ def scrub_plan(cols: list[str] | None, rows: list[tuple], max_lines: int = 80) -
             if len(lines) >= max_lines:
                 return lines
     return lines
+
+
+def unique_columns(cols: list[str]) -> list[str]:
+    """Sonuç sözlüğünde değer kaybolmasın diye aynı adlı (n, n_2) ve adsız (kolon_1) kolonları ayırır (#60).
+
+    PostgreSQL adsız sayımların hepsine `count` der, SQL Server boş ad döndürür. Sıra korunur; sorguda
+    zaten geçen bir ad üretilmez."""
+    names = [str(c or "") or f"kolon_{i}" for i, c in enumerate(cols, 1)]
+    taken, seen, out = set(names), set(), []
+    for n in names:
+        if n in seen:
+            n = numbered_key(n, taken)
+            taken.add(n)
+        seen.add(n)
+        out.append(n)
+    return out
 
 
 def hidden_count_alias(tree: exp.Expression) -> str:
@@ -498,8 +515,13 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                         "(k-anonimlik); değer agregatları gizlendi."
                     )
                 pairs = user_pairs
-            out = {k: suppress_free_text(to_jsonable(v), g.string_literals) for k, v in pairs}
-            return {"durum": "OK", "sonuc": out, "calistirilan_sql": g.sql}
+            names = unique_columns([k for k, _ in pairs])
+            out = {n: suppress_free_text(to_jsonable(v), g.string_literals) for n, (_, v) in zip(names, pairs)}
+            res = {"durum": "OK", "sonuc": out, "calistirilan_sql": g.sql}
+            if names != [k for k, _ in pairs]:
+                res["kolon_notu"] = ("Aynı adlı ya da adsız sonuç kolonları SELECT sırasıyla şöyle adlandırıldı: "
+                                     f"{', '.join(names)}. Her kolona AS ile ayrı bir ad verin.")
+            return res
         return call("run_check", {"sql": sql, "purpose": purpose}, fn, sql_for_errors=sql)
 
     # ---------- hafıza ve kalıp araçları ----------

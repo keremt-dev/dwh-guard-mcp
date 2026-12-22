@@ -125,6 +125,11 @@ class TestPostgres(GuardContract):
             assert kit.call("validate_sql", {"sql": sql}, rw=True)["derleme"] == "OK", sql
 
     # ---------- lehçeye özgü guard kararları, gerçek motorda ----------
+    def test_unnamed_counts_are_all_returned(self, kit):
+        """#60: PostgreSQL adsız sayımların hepsine `count` adını verir."""
+        r = kit.check("SELECT COUNT(*), COUNT(tckn) FROM dwh.musteri")
+        assert r["durum"] == "OK" and r["sonuc"] == {"count": 500, "count_2": 487}, r
+
     def test_ilike(self, kit):
         ok = kit.check("SELECT COUNT(*) AS n FROM dwh.musteri WHERE sehir ILIKE 'ank%'")
         assert ok["durum"] == "OK" and ok["sonuc"]["n"] > 0, ok

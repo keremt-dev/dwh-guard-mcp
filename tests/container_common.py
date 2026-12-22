@@ -239,6 +239,12 @@ class GuardContract:
         s = r["sonuc"]
         assert s["s"] == "[METİN GİZLENDİ]" and s["n"] > 0 and str(s["son"]).startswith("2025-"), r
 
+    def test_same_named_columns_keep_every_value(self, kit):
+        """#60: aynı adlı kolonların hepsi, SELECT sırasıyla döner."""
+        r = kit.check("SELECT COUNT(*) AS n, COUNT(tckn) AS n, COUNT(DISTINCT tckn) AS n FROM dwh.musteri")
+        assert r["durum"] == "OK" and list(lower_keys(r["sonuc"])) == ["n", "n_2", "n_3"], r
+        assert list(r["sonuc"].values()) == [500, 487, 477] and r["kolon_notu"], r
+
     def test_run_check_min_rows(self, kit):
         """#31: run_check_min_rows açıkken değer agregatlı kontrol çalışır (Oracle'da ORA-00911 yok),
         eşik altındaki sonuç gizlenir, kullanıcının takma adı gizli sayacın adıyla çakışabilir."""
