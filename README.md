@@ -238,7 +238,10 @@ izinlerini, PostToolUse hook'unu ve `DWH_HOOK_DEBUG=1` ayarını içerir. Bu kla
 oturumu açınca ikisi de yüklenir; hook'a gelen ham JSON `.claude/hooks/hook_stdin.log` dosyasına yazılır.
 
 Sonra Claude'a örneğin şunu sorun: *"musteri tablosunda veri kalitesi sorunlarını dwh-guard ile incele"*.
-Denetim kaydı `logs/audit.jsonl` dosyasına yazılır.
+Denetim kaydı `logs/audit.jsonl` dosyasına yazılır. Dosya `audit.max_bytes` sınırını aşınca `.1`, `.2`, … olarak
+döndürülür ve en eskisi (`audit.backup_count`) silinir. Dosya o anda başka bir süreçte açıksa (Windows'ta panel, log
+toplayıcı, yedekleme) hiçbir yedek silinmez; kayıt mevcut dosyaya yazılmaya devam eder ve döndürme sonraki yazmada
+yeniden denenir. Aynı kaydı kullanan süreçler `audit.jsonl.lock` dosyasıyla sıraya girer; bu boş dosya kalıcıdır.
 
 ## Desteklenen veritabanları
 
@@ -684,7 +687,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                1207 test (+18 Trino, +114 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                1218 test (+18 Trino, +114 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
