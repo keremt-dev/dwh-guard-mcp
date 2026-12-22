@@ -121,6 +121,16 @@ def _bool(section: dict, key: str, where: str, default: bool) -> bool:
     return v
 
 
+def log_base(config_dir: Path) -> Path:
+    """Göreli denetim kaydı / bulgu defteri yollarının klasörü: DWH_GUARD_LOG_DIR varsa o, yoksa config'in klasörü.
+
+    Container'da config salt okunur bağlanır (/etc/dwh-guard); kayıtlar yazılabilir ve kalıcı bir klasöre gitmelidir."""
+    d = os.environ.get("DWH_GUARD_LOG_DIR", "").strip()
+    if d and not Path(d).is_absolute():
+        raise ValueError("DWH_GUARD_LOG_DIR mutlak bir yol olmalı.")
+    return Path(d) if d else config_dir
+
+
 def _expand(value, url_quote: bool = False):
     """${VAR} -> ortam değişkeni. url_quote=True iken (veritabanı URL'si) değişken metnin
     TAMAMI değilse değeri URL-kodlanır: parola/kullanıcı adındaki & @ : / gibi karakterler
@@ -203,16 +213,16 @@ class Config:
         kr = (db.get("credentials") or {}).get("keyring_service")
         if kr:
             url = _with_keyring_credentials(url, kr, (db.get("credentials") or {}).get("username"))
-        # Göreli SQLite yolu ve denetim kaydı yolu config dosyasına göre çözülür
+        # Göreli SQLite yolu config dosyasına göre, denetim kaydı yolu log_base'e göre çözülür
         if url.startswith("sqlite:///") and not Path(url[10:]).is_absolute():
             url = "sqlite:///" + (base / url[10:]).as_posix()
         aud_path = raw.get("audit", {}).get("path", "audit.jsonl")
         if not Path(aud_path).is_absolute():
-            raw.setdefault("audit", {})["path"] = str(base / aud_path)
+            raw.setdefault("audit", {})["path"] = str(log_base(base) / aud_path)
         fnd_path = (raw.get("findings") or {}).get("path") or str(
             Path(raw["audit"]["path"]).with_name("findings.jsonl"))
         if not Path(fnd_path).is_absolute():
-            fnd_path = str(base / fnd_path)
+            fnd_path = str(log_base(base) / fnd_path)
         scheme = url.split(":", 1)[0].split("+", 1)[0].lower()
         dialect = db.get("sqlglot_dialect") or _DIALECTS.get(scheme)
         if not dialect:

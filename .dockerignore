@@ -1,0 +1,6 @@
+# Yalnızca imaja girenler gönderilir: .env, config.<ad>.yaml, test.env, logs ve .venv derleyiciye hiç ulaşmaz.
+*
+!pyproject.toml
+!README.md
+!dwh_guard
+**/__pycache__

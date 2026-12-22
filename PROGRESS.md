@@ -5,6 +5,27 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Container imajı üretimde kullanılabilir (#64)
+
+README imajı müşteri kurulumu için öneriyordu, ama imaj yalnızca SQLite demosuna uygundu: veritabanı sürücüsü yoktu,
+`pytest` vardı, örnek config'in denetim yolu yazılamayan `/etc` altına düşüyordu ve TLS'te sağlık kontrolü hep
+başarısızdı. CI imajı hiç derlemiyordu.
+
+- **Sürücüler:** paket `EXTRAS` derleme argümanıyla kurulur (varsayılan `postgres,trino,oracle`). SQL Server dahil
+  edilmedi: ODBC sürücüsünün lisansını kabul etmek kuran kişinin kararıdır.
+- **Denetim yolu:** `DWH_GUARD_LOG_DIR` göreli kayıt yollarını taşır; sunucu ve panel aynı kuralı kullanır. Config'e
+  mutlak yol yazdırmak yerine bu seçildi: aynı config container içinde ve dışında çalışır.
+- **Sağlık kontrolü** ayrı modül oldu. Önce HTTP, sonra HTTPS dener; ters sıra düz sunucunun günlüğüne her 30 saniyede
+  uyarı yazdırırdı. `urllib` bırakıldı, çünkü `HTTP_PROXY` tanımlıyken isteği proxy'ye gönderirdi.
+- **`.dockerignore` yoktu:** `.env`, `config.<ad>.yaml` ve `test.env` derleyiciye gönderiliyordu (imaja girmiyordu).
+  Artık yalnızca imaja giren dosyalar gönderilir.
+- **CI:** `tests/check_container_image.sh` imajı derler ve README'deki sertleştirme seçenekleriyle çalıştırır. Zorunlu
+  `mcp-inspector` işinin içindedir; ayrı iş olsaydı otomatik birleştirme onu beklemezdi.
+
+**Ölçüm:** `tests/test_container_image.py` 9 test; imajın kendisi CI'da denenir.
+
+---
+
 ## 2026-12-22 — Hook'larda maskesiz geçen hata yolu kalmadı (#63)
 
 Claude Code 0 ve 2 dışındaki çıkış kodunu engelleyici saymaz: çöken hook, çıktıyı maskesiz ve istemi taranmadan

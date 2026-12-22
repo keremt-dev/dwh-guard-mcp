@@ -1,2 +1,4 @@
 # Container env dosyaları her platformda LF kalmalı: CRLF olursa --env-file parolaya \r ekler.
 *-test/test.env text eol=lf
+# Linux kabuğunda çalışır: CRLF olursa bash satır sonundaki \r yüzünden düşer.
+*.sh text eol=lf

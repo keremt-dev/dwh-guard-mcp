@@ -35,7 +35,7 @@ from typing import Any
 
 
 from .audit import AuditLog
-from .config import _DIALECTS, _expand, _list, read_config
+from .config import _DIALECTS, _expand, _list, log_base, read_config
 from .masking import mask_text
 from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
 from .server import BearerAuth
@@ -67,6 +67,7 @@ class PanelConfig:
         base = Path(path).resolve().parent
         try:
             raw = read_config(path)
+            base = log_base(base)
         except ValueError as e:
             raise SystemExit(str(e)) from None
         aud = _expand(raw.get("audit") or {})
