@@ -178,6 +178,8 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
     )
     risk = risk or RiskMonitor(cfg.risk, audit, cfg.dialect, cfg.default_schema)
     findings = findings or FindingStore(cfg.findings_path or str(Path(cfg.audit_log).with_name("findings.jsonl")))
+    # Şemasız sorguda DB hatası varsayılan şemayı da yazar; bu adlar veri değildir, gizlenmesin.
+    schema_names = {s for s in (cfg.default_schema, *cfg.allowed_schemas) if s}
     guard = SqlGuard(cfg.dialect, cfg.pii_patterns, cfg.pii_columns, cfg.allowed_schemas, cfg.default_schema,
                      cfg.allowed_catalogs, cfg.allowed_qualified_functions, cfg.allowed_functions)
     server = MCPServer("dwh-guard", instructions=INSTRUCTIONS, version="0.2.0")
@@ -219,7 +221,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                 result = {"durum": "HATA", "hata": str(e)}
                 status, reason = "error", str(e)
             except Exception as e:  # DB hataları: mesaj temizlenir
-                msg = sanitize_error(e, sql_for_errors)
+                msg = sanitize_error(e, sql_for_errors, schema_names)
                 result = {"durum": "HATA", "hata": msg}
                 status, reason = "error", msg
         result, masked = mask_value(result)
@@ -561,7 +563,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                     out["plan"] = scrub_plan(cols, rows)
                 except Exception as e:
                     out["derleme"] = "HATA"
-                    out["hata"] = sanitize_error(e, sql)
+                    out["hata"] = sanitize_error(e, sql, schema_names)
             else:
                 # SQL Server / Oracle: DDL bu yollara HİÇ gönderilmez (Oracle'da DBMS_SQL.PARSE DDL'i
                 # ayrıştırırken çalıştırır). CREATE ... AS SELECT için yalnızca içteki sorgu derlenir.
@@ -584,7 +586,7 @@ def build_server(cfg: Config, db: Database | None = None, audit: AuditLog | None
                         out["derleme_notu"] = "CREATE çalıştırılmadı; yalnızca içteki SELECT derlendi."
                 except Exception as e:
                     out["derleme"] = "HATA"
-                    out["hata"] = sanitize_error(e, sql)
+                    out["hata"] = sanitize_error(e, sql, schema_names)
             if out.get("plan") and (reason := guard.plan_probe_reason(tree)):
                 out["plan"] = []
                 out["plan_notu"] = reason

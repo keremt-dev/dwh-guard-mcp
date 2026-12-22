@@ -214,7 +214,25 @@ def to_jsonable(v: Any) -> Any:
     return v
 
 
-_QUOTED = re.compile(r"(\"[^\"]*\"|'[^']*')")
+# Tırnak karakterleri. "doesn't" / "can't" içindeki kesme işareti sayılmaz.
+_QUOTE = re.compile(r"(?<=n)'(?=t\b)|([\"'“”„«»])")
+_WORD = re.compile(r"[^\W\d_]+")
+# Hata şablonlarının tırnaktan SONRA gelen sözcükleri. Listede olmayan sözcük veri sayılır ve gizlenir; eksik
+# sözcük yalnızca mesajı kısaltır, sızıntı yaratmaz.
+_TEMPLATE_WORDS = frozenset("""
+a aggregate ambiguous an and appear are argument as at because be bigint boolean but by bytea cannot cast char clause
+column columns contained conversion convert converted converting data database date datetime decimal denied didn does
+doesn double either exist exists expected expression failed field float for found from function group having identifier
+if implicit in incorrect int integer into invalid is isn it json line list missing must name named no not number numeric
+nvarchar object of on operator or order out permission position precision range real reference referenced relation
+required resolved schema select smallint specified sqlexecdirectw sqlexecute sqlfetch sqlgetdata statement string
+subquery syntax t table text the there this time timestamp tinyint to type unknown unsupported used user valid value
+varchar view was were where with without zone
+""".split())
+# Değeri tırnaksız, iki noktadan sonra yazan mesajlar (Trino DateOperators: "Value cannot be cast to date: <değer>").
+_UNQUOTED_VALUE = re.compile(r"(?i)\b(?:cannot be cast to [\w ()]+|bad \w+ value)\s*:")
+_VALUE_ERRORS = {"INVALID_CAST_ARGUMENT", "INVALID_FUNCTION_ARGUMENT", "NUMERIC_VALUE_OUT_OF_RANGE"}   # Trino
+_TRINO_LINE = re.compile(r"line \d+:\d+: ")
 _SQLSTATE = re.compile(r"[0-9A-Z]{5}")
 
 
@@ -224,11 +242,15 @@ def _is_odbc_args(args: Any) -> bool:
 
 
 def sanitize_error(err: Exception, submitted_sql: str = "", known_names: set[str] | None = None) -> str:
-    """DB hata mesajlarından veri sızıntısını önler: yalnızca ilk satır tutulur; tırnak
-    içindeki ifadeler, gönderilen SQL'de ya da bilinen isimlerde geçmiyorsa gizlenir
-    (ör. `invalid input syntax: "Ahmet"` -> `invalid input syntax: "<gizli>"`)."""
+    """DB hata mesajlarından veri sızıntısını önler. Yalnızca ilk satır tutulur.
+
+    Tırnaklı bir ad gönderilen SQL'de ya da bilinen adlarda geçiyorsa görünür kalır. Tanınmayan ilk tırnaktan son
+    tırnağa kadar her şey gizlenir: hücredeki metin de tırnak içerebilir (`'Ankara'da oturan ...'`, #57). Tırnaktan
+    sonra gelen metin de yalnızca bilinen hata sözcüklerinden oluşuyorsa kalır; böylece satır sonu ya da kesilme
+    yüzünden kapanmayan bir değer dışarıda kalmaz."""
     orig = getattr(err, "orig", None) or err
     inner = getattr(orig, "message", None)
+    name = None
     if isinstance(inner, str) and inner.strip():
         # Trino vb. sürücüler tüm mesajı message="..." içinde verir; tırnak kuralı onu
         # bütünüyle gizlemesin diye iç mesaj alınır (örn. "PERMISSION_DENIED: Access Denied: ...")
@@ -240,14 +262,41 @@ def sanitize_error(err: Exception, submitted_sql: str = "", known_names: set[str
         msg = orig.args[1].strip().splitlines()[0]
     else:
         msg = str(orig).strip().splitlines()[0] if str(orig).strip() else type(err).__name__
+    if name in _VALUE_ERRORS:
+        start = len(name) + 2                        # "<hata adı>: "
+        if m := _TRINO_LINE.match(msg, start):       # yalnızca başta: değerin içinde de geçebilir
+            start = m.end()
+        cut = msg.find(":", start) + 1
+    else:
+        cut = m.end() if (m := _UNQUOTED_VALUE.search(msg)) else 0
+    if cut:
+        return _hide_unknown(msg[:cut], submitted_sql, known_names)[:480] + " <gizli>"
+    return _hide_unknown(msg, submitted_sql, known_names)[:500]
+
+
+def _hide_unknown(msg: str, submitted_sql: str, known_names: set[str] | None) -> str:
     sql_l = submitted_sql.lower()
     known = {n.lower() for n in (known_names or set())}
+    allowed = _TEMPLATE_WORDS | set(_WORD.findall(sql_l)) | {w for n in known for w in _WORD.findall(n)}
+    quotes = [m.start() for m in _QUOTE.finditer(msg) if m.group(1)]
 
-    def repl(m: re.Match) -> str:
-        q = m.group(0)
-        inner = q[1:-1]
-        if inner and (inner.lower() in sql_l or inner.lower() in known):
-            return q
-        return f"{q[0]}<gizli>{q[-1]}"
+    def is_known(s: str) -> bool:
+        s = s.lower()
+        return bool(s) and (s in sql_l or s in known or (
+            "." in s and all(p and (p in sql_l or p in known) for p in s.split("."))))
 
-    return _QUOTED.sub(repl, msg)[:500]
+    def is_template(s: str) -> bool:
+        return not re.search(r"\d{6}", s) and all(w.lower() in allowed for w in _WORD.findall(s))
+
+    k = 0
+    while k < len(quotes):
+        i = quotes[k]
+        j = quotes[k + 1] if k + 1 < len(quotes) else -1
+        after = quotes[k + 2] if k + 2 < len(quotes) else len(msg)
+        if (msg[i] in "\"'" and j > 0 and msg[j] == msg[i] and is_known(msg[i + 1:j])
+                and is_template(msg[j + 1:after])):
+            k += 2
+            continue
+        tail = msg[quotes[-1] + 1:] if quotes[-1] > i else ""
+        return f"{msg[:i]}{msg[i]}<gizli>{msg[i]}{tail if is_template(tail) else ''}"
+    return msg

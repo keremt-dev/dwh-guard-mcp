@@ -5,6 +5,28 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — DB hata mesajındaki serbest metin (#57)
+
+`CAST(aciklama AS INT)` hatasında sürücü hücrenin metnini mesaja yazar. Temizleyici tırnak çiftlerini tek tek gizliyordu;
+değerin içinde kesme işareti varsa (`Ankara'da ...`) kalan kısım ajana dönüyordu.
+
+- **Issue'dan geniş çıktı.** Aynı sızıntı şu durumlarda da vardı: değerde satır sonu olması, mesajın kesilmesi, değerin
+  SQL'de geçen bir sözcükle başlaması ve en önemlisi Trino'nun değeri **tırnaksız** yazması
+  (`Value cannot be cast to date: <değer>`, Trino kaynağından doğrulandı). Sonuncusunda `CAST(aciklama AS DATE)` bir
+  hücreyi olduğu gibi döndürüyordu.
+- **Yaklaşım tersine çevrildi:** gizlenecek olanı aramak yerine gösterilebilecek olan tanımlandı. Tırnaklı ad SQL'de
+  geçmeli, tırnaktan sonraki metin yalnızca bilinen hata sözcüklerinden oluşmalı. Eksik sözcük mesajı kısaltır,
+  sızıntı yaratmaz.
+- **Okunurluk:** noktalı adlar parça parça tanınır ve varsayılan şema bilinen ad sayılır; `column "talep.sehir" must
+  appear in the GROUP BY clause` artık gizlenmiyor.
+- **İşe yaramayan:** ilk sürüm Trino'nun `line 1:8:` önekini mesajın her yerinde arıyordu; değerin içinde geçince iz
+  kayıyordu. Elle yazılan testler görmedi, rastgele değer denemesi buldu.
+
+**Ölçüm:** `tests/test_error_sanitizing.py` 199 test; eski kodda 126'sı başarısız. Yaklaşık 2 milyon rastgele mesajda sızıntı
+yok. Gerçek motorlardan gelen mesajlarla koşulmadı.
+
+---
+
 ## 2026-12-22 — SQL Guard: konum numarasıyla sıralama (#56)
 
 PII kolonunda `ORDER BY` yasaktı, ama denetim kolon adına bakıyordu; `ORDER BY 2 LIMIT 1` en yaşlı müşterinin
