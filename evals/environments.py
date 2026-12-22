@@ -67,7 +67,7 @@ class ToolExecResult:
         return json.dumps(self.output, ensure_ascii=False, default=str)
 
 
-_VOLATILE = re.compile(r'"(?:id|bulgu_id)": "[0-9a-f]{12}"|'
+_VOLATILE = re.compile(r'"(?:id|bulgu_id)": "[0-9a-z]{12}"|'
                        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?")
 
 
