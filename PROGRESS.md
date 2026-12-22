@@ -5,6 +5,27 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — SQL Guard: sıraya bağlı sorgu PII de döndüremez; dört motorda ölçüm
+
+PR #88'deki kural gerçek motorlarda sınandı ve SQL Server'da bir açık bulundu. `LIMIT` / `ROW_NUMBER` ile seçilen PII
+kolonu join'de yasaktı, ama `COUNT(DISTINCT p)` ve `GROUP BY p` serbestti. Bir kişi 3 kez, öbürü bir kez çoğaltılıp PII
+sırasındaki ilk 3 satırda kaç farklı değer olduğu sayılınca hangisinin yaşlı olduğu çıkıyordu (SQL Server ve Oracle'da
+30 denemenin 30'unda doğru).
+
+- **Karar:** sıraya bağlı işlem PII kolonu döndüremez (PII, `PARTITION BY` anahtarıysa döndürebilir). Kullanıldığı yeri
+  tek tek yasaklamak yerine bu seçildi: çıktı geliş sırasından tümüyle bağımsız olunca sonradan ne yapıldığı önemsizdir.
+- **Bedeli:** `SELECT musteri_id, tckn, ROW_NUMBER() OVER (PARTITION BY musteri_id ORDER BY tarih DESC)` artık reddedilir;
+  `RANK()` ile yazılır. `SELECT tckn ... LIMIT 1000` örneklemi de reddedilir.
+- **İşe yaramayan:** ilk rastgele sınama SQLite'ta bu açığı göstermedi; sıfır sonuç, eski kuralı da aynı sorgularla koşup
+  fark görmeden kanıt sayılmadı.
+
+**Ölçüm:** Entegrasyon testleri bu kodla geçti: PostgreSQL 17 38/38, Trino 484 19/19, SQL Server 2022 42/42, Oracle Free
+41/41. PII'si değiştirilmiş ikiz tabloyla kabul edilen rastgele sorgularda fark yok: PostgreSQL 1360, Oracle 955,
+SQL Server 871, Trino 80, SQLite 1119. Aynı hedefli sorgularda eski kural PostgreSQL'de 5, SQL Server'da 7, Trino'da 1
+fark veriyordu.
+
+---
+
 ## 2026-12-22 — SQL Guard: ORDER BY yazılmadan PII sırası
 
 #56'da açık bırakılan yol kapatıldı. Motor `GROUP BY dogum_tarihi` için satırları sıraladığından `LIMIT 1` en yaşlı

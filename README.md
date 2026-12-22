@@ -197,7 +197,7 @@ Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez
 
   Bunlar yasaktır:
   - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`, `ORDER BY` (konum numarasıyla `ORDER BY 2` ve `ORDER BY ALL` dahil)
-  - satırların geliş sırasına bağlı seçim (`LIMIT`/`TOP`/`FETCH`, `ROW_NUMBER`, `LAG`, `ANY_VALUE`, `ROWNUM` …): `GROUP BY dogum_tarihi LIMIT 1` sıralama yazılmadan en yaşlı kişiyi verebilir. `LIMIT`, döndürülen bütün PII dışı kolonlar `ORDER BY`'daysa serbesttir. `ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY …)` tekilleştirmesi ve `RANK()` de serbesttir
+  - satırların geliş sırasına bağlı seçim (`LIMIT`/`TOP`/`FETCH`, `ROW_NUMBER`, `LAG`, `ANY_VALUE`, `ROWNUM` …): `GROUP BY dogum_tarihi LIMIT 1` sıralama yazılmadan en yaşlı kişiyi verebilir. `LIMIT`, sorgu PII kolonu döndürmüyorsa ve döndürdüğü bütün kolonlar `ORDER BY`'daysa serbesttir. `ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY …)` tekilleştirmesi ve `RANK()` de serbesttir
   - iki PII kolonu arasında sıralama karşılaştırması (`<`, `<=`, `>`, `>=`): self-join ile bir kişinin sırası çıkarılabilir
   - PII olmayan kolonla join
   - PII adlı alias'a hesaplanmış değer verme
@@ -744,7 +744,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       panel.py + panel_static/ (denetim kaydı izleme paneli, ayrı süreç)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                1991 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2020 test (+19 Trino, +121 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

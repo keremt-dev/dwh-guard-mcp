@@ -109,10 +109,7 @@ def test_order_dependent_aggregate_is_rejected(dialect, expr):
                  f"(PARTITION BY t.tckn ORDER BY kayit_tarihi) AS rn FROM t) SELECT COUNT(*) AS n FROM r WHERE rn > 1"),
     ("postgres", f"SELECT COUNT(*) AS n FROM (SELECT tckn, ANY_VALUE(sehir) AS s FROM {M} GROUP BY tckn) x WHERE s IS NULL"),
     ("sqlite", f"SELECT COUNT(*) AS n FROM (SELECT tckn, sehir FROM {M} GROUP BY tckn) x WHERE sehir IS NULL"),
-    # geçerli sürüm: PII yalnızca sayılıyor
-    ("postgres", f"SELECT COUNT(DISTINCT tckn) AS n FROM (SELECT musteri_id, tckn, ROW_NUMBER() OVER (PARTITION BY musteri_id "
-                 f"ORDER BY kayit_tarihi DESC) AS rn FROM {M}) x WHERE rn = 1"),
-    # RANK beraberlikten etkilenmez, seçilen PII eşleştirilebilir
+    # geçerli sürüm: RANK beraberlikten etkilenmez, seçilen PII eşleştirilebilir
     ("postgres", f"WITH s AS (SELECT musteri_id, tckn, sehir, RANK() OVER (PARTITION BY musteri_id ORDER BY kayit_tarihi DESC) AS r FROM {M}) "
                  f"SELECT COUNT(*) AS n FROM s JOIN {M} m ON m.tckn = s.tckn WHERE s.r = 1"),
     ("postgres", f"SELECT MAX(n) AS n FROM (SELECT sehir, COUNT(*) OVER (PARTITION BY dogum_tarihi) AS n FROM {M}) x"),
@@ -120,8 +117,9 @@ def test_order_dependent_aggregate_is_rejected(dialect, expr):
     ("postgres", _max(f"SELECT musteri_id AS i, sehir FROM {M} WHERE tckn IS NULL ORDER BY i, sehir LIMIT 10")),
     ("postgres", _max(f"SELECT m.musteri_id AS i, sehir FROM {M} m WHERE tckn IS NULL ORDER BY 2, musteri_id LIMIT 10")),
     ("postgres", f"SELECT MAX(n) AS n FROM (SELECT COUNT(*) AS n FROM {M} GROUP BY tckn ORDER BY COUNT(*) DESC LIMIT 5) x"),
-    # örneklem: yalnızca PII ve sabit dönüyor, sayılıyor
-    ("postgres", f"SELECT COUNT(tckn) AS n FROM (SELECT tckn FROM {M} LIMIT 1000) x"),
+    # bölüm anahtarı olan PII döndürülebilir
+    ("postgres", f"SELECT COUNT(DISTINCT tckn) AS n FROM (SELECT tckn, ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY kayit_tarihi) AS rn "
+                 f"FROM {M}) x WHERE rn > 1"),
     ("postgres", f"SELECT COUNT(*) AS n FROM {M} m WHERE EXISTS (SELECT 1 FROM {M} b WHERE b.tckn = m.tckn LIMIT 1)"),
     # en dış toplama tek satırdır
     ("postgres", f"SELECT COUNT(*) AS n FROM {M} WHERE tckn IS NULL LIMIT 1"),
@@ -136,6 +134,29 @@ def test_order_dependent_aggregate_is_rejected(dialect, expr):
 ])
 def test_legitimate_queries_are_accepted(dialect, sql):
     _check(sql, dialect)
+
+
+def _pair(limited):
+    """Biri 3 kez, öbürü bir kez çoğaltılmış iki kişi; PII sırasındaki ilk 3 satır hangisinin yaşlı olduğunu söyler."""
+    src = (f"SELECT m.dogum_tarihi AS p, s.musteri_id AS k FROM {M} m JOIN {M} s ON s.musteri_id <= CASE WHEN m.musteri_id = 10 "
+           f"THEN 3 ELSE 1 END WHERE m.musteri_id IN (10, 11) GROUP BY m.dogum_tarihi, s.musteri_id")
+    return limited.format(src=src)
+
+
+@pytest.mark.parametrize("outer", [
+    "SELECT COUNT(DISTINCT p) AS n FROM ({q}) z", "SELECT COUNT(p) AS n FROM ({q}) z", "SELECT MAX(LENGTH(p)) AS n FROM ({q}) z",
+    "SELECT COUNT(*) AS n FROM ({q}) z WHERE p IS NULL", "SELECT COUNT(*) AS n FROM (SELECT p FROM ({q}) y GROUP BY p) z",
+])
+@pytest.mark.parametrize("dialect,limited", [
+    ("postgres", "SELECT p FROM ({src}) x LIMIT 3"), ("tsql", "SELECT TOP 3 p FROM ({src}) x"),
+    ("oracle", "SELECT p FROM ({src}) x FETCH FIRST 3 ROWS ONLY"), ("oracle", "SELECT p FROM ({src}) x WHERE ROWNUM <= 3"),
+    ("postgres", "SELECT p, ROW_NUMBER() OVER (ORDER BY 1) AS r FROM ({src}) x"),
+    ("tsql", "SELECT p, NTILE(3) OVER (ORDER BY (SELECT NULL)) AS r FROM ({src}) x"),
+])
+def test_pii_picked_by_row_order_cannot_be_returned(dialect, limited, outer):
+    """SQL Server ve Oracle'da `COUNT(DISTINCT p)` iki kişinin yaş sırasını 30 denemenin 30'unda doğru veriyordu."""
+    with pytest.raises(GuardViolation, match="PII"):
+        _check(outer.format(q=_pair(limited)), dialect)
 
 
 def test_partition_by_forged_pii_name_is_not_trusted():

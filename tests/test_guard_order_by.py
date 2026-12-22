@@ -62,7 +62,7 @@ def test_other_spellings_are_rejected(dialect, sql):
 @pytest.mark.parametrize("dialect", DIALECTS)
 @pytest.mark.parametrize("order", ["1", "1 DESC", "i", "musteri_id"])
 def test_order_by_non_pii_is_accepted(dialect, order):
-    _check(_limited(dialect, order), dialect)
+    _check(_limited(dialect, order).replace(", dogum_tarihi FROM dwh.musteri", " FROM dwh.musteri WHERE dogum_tarihi IS NOT NULL"), dialect)
 
 
 @pytest.mark.parametrize("dialect,sql", [
@@ -71,12 +71,12 @@ def test_order_by_non_pii_is_accepted(dialect, order):
     # PII'nin yalnızca uzunluğu ya da sayısı döner
     ("postgres", "SELECT MAX(n) AS m FROM (SELECT sehir, COUNT(tckn) AS n FROM dwh.musteri GROUP BY sehir ORDER BY 2 LIMIT 3) x"),
     ("postgres", "SELECT MAX(u) AS m FROM (SELECT musteri_id, LENGTH(tckn) AS u FROM dwh.musteri ORDER BY 2, 1 LIMIT 3) x"),
-    # en çok tekrar eden kimlikler: PII 1. konumda, sıralama sayıya göre
-    ("postgres", "SELECT MAX(n) AS m FROM (SELECT tckn, COUNT(*) AS n FROM dwh.musteri GROUP BY tckn ORDER BY 2 DESC LIMIT 5) x"),
+    # en çok tekrar eden kimliklerin sayıları
+    ("postgres", "SELECT MAX(n) AS m FROM (SELECT COUNT(*) AS n FROM dwh.musteri GROUP BY tckn ORDER BY 1 DESC LIMIT 5) x"),
     # pencere içindeki sabit konum değildir
     ("tsql", "SELECT MAX(r) AS m FROM (SELECT tckn, ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY (SELECT NULL)) AS r FROM dwh.musteri) x"),
     ("postgres", "SELECT MAX(r) AS m FROM (SELECT tckn, ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY 1) AS r FROM dwh.musteri) x"),
-    ("tsql", "SELECT COUNT(*) AS n FROM (SELECT dogum_tarihi FROM dwh.musteri ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY) x"),
+    ("tsql", "SELECT COUNT(*) AS n FROM (SELECT 1 AS bir FROM dwh.musteri WHERE dogum_tarihi IS NOT NULL ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY) x"),
 ])
 def test_legitimate_order_by_is_accepted(dialect, sql):
     _check(sql, dialect)
