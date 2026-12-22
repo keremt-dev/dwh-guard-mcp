@@ -10,10 +10,8 @@ kapalıdır (`workspace.enabled`).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import time
-from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -21,16 +19,18 @@ from typing import Any
 
 import anyio.to_thread
 
-from .audit import CLIENT, CLIENT_SCHEMAS, SOURCE, AuditLog
+from .access import Access, AccessTable
+from .audit import AuditLog, acting_as
 from .config import Config
 from .dq_report import findings_csv, findings_markdown
 from .masking import mask_value
-from .web import SecurityHeaders, StaticFile, WebAuth, match_token, read_body
+from .web import SecurityHeaders, StaticFile, WebAuth, expired_note, read_body
 
 STATIC_DIR = Path(__file__).resolve().parent / "workspace_static"
 PAGES = ("/", "/kesif", "/bulgular")
 _MAX_BODY = 256 * 1024
 _MAX_TEXT = 200_000
+NO_CONNECTION = ("find_dq_pattern",)          # çoklu kurulumda da bağlantı almaz (bkz. connections.py)
 # Tarayıcının çağırabildiği araçlar ve alanları. Burada olmayan araç ya da alan reddedilir.
 TOOLS: dict[str, dict[str, type]] = {
     "list_schemas": {},
@@ -49,18 +49,7 @@ REQUIRED = {"describe_table": ("table",), "get_view_definition": ("view",), "pro
             "run_check": ("sql",), "validate_sql": ("sql",), "find_dq_pattern": ("query",)}
 
 
-@dataclass(frozen=True)
-class Consultant:
-    label: str
-    schemas: tuple[str, ...] | None        # None = token'da şema kısıtı yok
-    token_id: str                          # token'ın özeti; oturum bellekte token'ın kendisini tutmaz
-
-
-def _token_id(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
-
-
-def parse_args(tool: str, body: bytes | None) -> dict[str, Any]:
+def parse_args(tool: str, body: bytes | None, multi: bool = False) -> dict[str, Any]:
     """İstek gövdesindeki alanlar; beklenmeyen biçimde ValueError. Mesaj gelen değeri tekrarlamaz."""
     if body is None:
         raise ValueError("İstek çok büyük.")
@@ -68,7 +57,7 @@ def parse_args(tool: str, body: bytes | None) -> dict[str, Any]:
         raw = json.loads(body or b"{}")
     except (ValueError, RecursionError):
         raise ValueError("İstek JSON olmalı.") from None
-    spec = TOOLS[tool]
+    spec = {**TOOLS[tool], **({"connection": str} if multi and tool not in NO_CONNECTION else {})}
     if not isinstance(raw, dict) or set(raw) - set(spec):
         raise ValueError(f"Bilinmeyen alan. İzinli alanlar: {', '.join(spec) or '(yok)'}.")
     args = {k: v for k, v in raw.items() if v is not None}
@@ -81,30 +70,25 @@ def parse_args(tool: str, body: bytes | None) -> dict[str, Any]:
     return args
 
 
-def build_workspace_app(cfg: Config, toolset, audit: AuditLog):
+def build_workspace_app(cfg: Config, toolset, audit: AuditLog, access: AccessTable):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
     tools = {**toolset.mcp, **toolset.web}
+    multi = toolset.connections is not None
     index = StaticFile(STATIC_DIR / "index.html")
 
     async def invoke(request: Request, tool: str, args: dict[str, Any]) -> tuple[dict, int]:
         """Aracı danışmanın kimliğiyle çalıştırır: (maskeli sonuç, HTTP durumu)."""
-        user: Consultant = request.scope["state"]["user"]
-        resets = [(var, var.set(value)) for var, value in (
-            (CLIENT, user.label), (SOURCE, "web"),
-            (CLIENT_SCHEMAS, None if user.schemas is None else list(user.schemas)))]
         start = time.perf_counter()
-        try:
-            out = await anyio.to_thread.run_sync(partial(tools[tool], **args))   # bağlam iş parçacığına kopyalanır
-        except Exception as e:                       # araç hataları call() içinde yakalanır; bu, beklenmeyen durumdur
-            audit.write("web_error", tool=tool, error=type(e).__name__)
-            return {"hata": "Beklenmeyen bir hata oluştu. Ayrıntı sunucunun denetim kaydındadır."}, 500
-        finally:
-            for var, token in resets:
-                var.reset(token)
+        with acting_as(request.scope["state"]["user"], "web"):
+            try:
+                out = await anyio.to_thread.run_sync(partial(tools[tool], **args))   # bağlam iş parçacığına kopyalanır
+            except Exception as e:                   # araç hataları call() içinde yakalanır; bu, beklenmeyen durumdur
+                audit.write("web_error", tool=tool, error=type(e).__name__)
+                return {"hata": "Beklenmeyen bir hata oluştu. Ayrıntı sunucunun denetim kaydındadır."}, 500
         out = {**mask_value(out)[0], "sure_ms": round((time.perf_counter() - start) * 1000, 1)}
         return out, 200
 
@@ -112,15 +96,17 @@ def build_workspace_app(cfg: Config, toolset, audit: AuditLog):
         return index
 
     async def api_me(request: Request) -> Response:
-        user: Consultant = request.scope["state"]["user"]
-        reset = CLIENT_SCHEMAS.set(None if user.schemas is None else list(user.schemas))
-        try:
-            schemas = toolset.allowed_schemas()
-        finally:
-            CLIENT_SCHEMAS.reset(reset)
+        user: Access = request.scope["state"]["user"]
+        with acting_as(user, "web"):
+            if multi:
+                connections = toolset.connections()
+            else:
+                schemas, default = toolset.allowed_schemas(), cfg.default_schema
+                visible = default if default and (schemas is None or default.lower() in schemas) else None
+                connections = [{"ad": None, "semalar": schemas, "varsayilan_sema": visible}]
         return JSONResponse(mask_value({
-            "kullanici": user.label, "semalar": schemas, "varsayilan_sema": cfg.default_schema, "k": cfg.k_anonymity,
-            "en_cok_farkli_deger": cfg.max_distinct_for_distribution})[0])
+            "kullanici": user.label, "bitis": user.expires.isoformat() if user.expires else None, "baglantilar": connections,
+            "k": cfg.k_anonymity, "en_cok_farkli_deger": cfg.max_distinct_for_distribution})[0])
 
     async def api_tool(request: Request) -> Response:
         tool = request.path_params["tool"]
@@ -129,7 +115,7 @@ def build_workspace_app(cfg: Config, toolset, audit: AuditLog):
         if not request.headers.get("content-type", "").lower().startswith("application/json"):
             return JSONResponse({"hata": "application/json gerekli."}, status_code=415)
         try:
-            args = parse_args(tool, await read_body(request.receive, _MAX_BODY))
+            args = parse_args(tool, await read_body(request.receive, _MAX_BODY), multi)
         except ValueError as e:
             return JSONResponse({"hata": str(e)}, status_code=400)
         out, status = await invoke(request, tool, args)
@@ -137,8 +123,10 @@ def build_workspace_app(cfg: Config, toolset, audit: AuditLog):
 
     async def findings(request: Request) -> tuple[dict, int]:
         q = request.query_params
-        return await invoke(request, "findings_history",
-                            {"query": (q.get("q") or "")[:200], "trend": (q.get("trend") or "")[:20]})
+        args = {"query": (q.get("q") or "")[:200], "trend": (q.get("trend") or "")[:20]}
+        if multi:
+            args["connection"] = (q.get("connection") or "")[:100]
+        return await invoke(request, "findings_history", args)
 
     async def api_findings(request: Request) -> Response:
         out, status = await findings(request)
@@ -151,7 +139,7 @@ def build_workspace_app(cfg: Config, toolset, audit: AuditLog):
         view, status = await findings(request)
         if status != 200 or "bulgular" not in view:
             return JSONResponse(view, status_code=status if status != 200 else 409)
-        user: Consultant = request.scope["state"]["user"]
+        user: Access = request.scope["state"]["user"]
         body = findings_csv(view) if fmt == "csv" else findings_markdown(view, viewer=user.label)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
         return Response(body.encode("utf-8"), headers={
@@ -167,14 +155,7 @@ def build_workspace_app(cfg: Config, toolset, audit: AuditLog):
         Route("/api/findings/export", api_findings_export),
     ])
 
-    def verify(token: str) -> Consultant | None:
-        tok = match_token(cfg.tokens, token)
-        if tok is None:
-            return None
-        schemas = cfg.token_schemas.get(tok)
-        return Consultant(cfg.tokens[tok], None if schemas is None else tuple(schemas), _token_id(tok))
-
-    auth = WebAuth(app, verify, audit, cookie="dwh_guard_calisma", event="web", pages=PAGES,
+    auth = WebAuth(app, access.lookup, audit, cookie="dwh_guard_calisma", event="web", pages=PAGES,
                    rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s, label=lambda u: u.label,
-                   still_valid=lambda u: any(_token_id(t) == u.token_id for t in cfg.tokens))
+                   still_valid=access.current, note=partial(expired_note, access))
     return SecurityHeaders(auth, allowed_hosts=cfg.allowed_hosts)

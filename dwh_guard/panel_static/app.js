@@ -100,7 +100,7 @@ function describe(e) {
   if (e.event === "risk_alert") {
     return { kind: "bad", status: "Risk", tool: e.tool || "—", reason: `${SIGNAL[e.signal] || "Risk uyarısı"}: ${e.count ?? "?"} / ${e.threshold ?? "?"}` };
   }
-  if (e.event !== "tool_call") return { kind: "warn", status: "Giriş", tool: "—", reason: `${AUTH[e.event] || e.event} (${e.remote})` };
+  if (e.event !== "tool_call") return { kind: "warn", status: "Giriş", tool: "—", reason: `${AUTH[e.event] || e.event} (${e.remote})${e.expired ? ": token'ın süresi dolmuş" : ""}` };
   const [kind, status] = STATUS[e.status];
   return { kind, status, tool: e.tool, reason: e.reason || (e.args || {}).purpose || target(e) || "—" };
 }
@@ -120,7 +120,7 @@ function events() {
 
   function params() {
     const p = range.params();
-    for (const k of ["client", "tool", "status", "source", "q"]) if (form.elements[k].value.trim()) p.set(k, form.elements[k].value.trim());
+    for (const k of ["client", "tool", "status", "source", "connection", "q"]) if (form.elements[k].value.trim()) p.set(k, form.elements[k].value.trim());
     return p;
   }
   function show(i, focus) {
@@ -131,13 +131,14 @@ function events() {
         const d = describe(r);
         return { selected: j === i, cells: [
           el("button", { type: "button", class: "linkbtn", text: fmtTime(r.ts), "aria-pressed": String(j === i), "aria-label": `${fmtTime(r.ts)} olayının ayrıntısı`, onclick: () => show(j, true) }),
-          el("span", { class: "mono", text: d.tool }), pill(d.kind, d.status), el("span", { class: "clamp", text: d.reason }), r.source ? r.client : "—", SOURCE[r.source] || "—"] };
+          el("span", { class: "mono", text: d.tool }), pill(d.kind, d.status), el("span", { class: "clamp", text: d.reason }), r.source || r.expired ? r.client : "—", SOURCE[r.source] || "—"] };
       }), "Olaylar") : empty("Bu süzgeçte olay yok."));
     detail.hidden = !e;
     if (!e) return;
     const d = describe(e), args = e.args || {};
-    const facts = [["Araç", d.tool], ["Danışman", e.source ? e.client : "bilinmiyor"]];
+    const facts = [["Araç", d.tool], ["Danışman", e.source || e.expired ? e.client : "bilinmiyor"]];
     if (e.source) facts.push(["Kaynak", e.source === "web" ? "Web (çalışma alanı)" : "Yapay zekâ ajanı"]);
+    if (e.connection) facts.push(["Bağlantı", e.connection]);
     if (e.event === "risk_alert") facts.push(["Tablolar", (e.tables || []).join(", ") || "—"], ["Pencere", `${nf.format(e.window_s ?? 0)} saniye`], ["Davranış", e.action === "throttle" ? "veri araçları durduruldu" : "yalnızca uyarı"]);
     else if (e.event === "tool_call") {
       facts.push(["Amaç / hedef", args.purpose || target(e) || "—"], ["Süre", e.duration_ms === null ? "—" : nf.format(e.duration_ms) + " ms"], ["Maskelenen öğe", nf.format(e.masked_items)]);
@@ -166,6 +167,8 @@ function events() {
       rows = d.olaylar;
       fillSelect(form.elements.client, d.secenekler.clientlar);
       fillSelect(form.elements.tool, d.secenekler.araclar);
+      fillSelect(form.elements.connection, d.secenekler.baglantilar);
+      $("baglanti-sec").hidden = form.elements.connection.options.length < 2;
       const first = (d.sayfa - 1) * d.adet + 1;
       $("olay-sayi").textContent = d.toplam ? `${nf.format(first)}–${nf.format(first + rows.length - 1)} / ${nf.format(d.toplam)} olay` : "0 olay";
       $("onceki").disabled = d.sayfa <= 1;
@@ -184,7 +187,7 @@ function events() {
   }
   form.addEventListener("submit", (e) => { e.preventDefault(); reload(); });
   form.elements.q.addEventListener("input", debounce(reload));
-  for (const k of ["client", "tool", "status", "source"]) form.elements[k].addEventListener("change", reload);
+  for (const k of ["client", "tool", "status", "source", "connection"]) form.elements[k].addEventListener("change", reload);
   $("onceki").addEventListener("click", () => { page -= 1; load(); });
   $("sonraki").addEventListener("click", () => { page += 1; load(); });
   load();
@@ -192,14 +195,16 @@ function events() {
 
 // ---------------------------------------------------------------- koruma durumu
 const PROTECTION = { uygun: ["good", "Uygun"], dikkat: ["warn", "Dikkat"], bilinmiyor: ["", "Bilinmiyor"] };
+const scope = (schemas) => (schemas === null ? "izinli şemaların tümü" : schemas.join(", ") || "hiçbiri");
 const protection = () => loader(document.querySelector('[data-page="/koruma"]'), async () => {
   const d = await api("/api/protection");
   return () => {
     $("ayarlar").replaceChildren(d.ayarlar.length ? table([{ t: "Ayar" }, { t: "Şu anki değer" }, { t: "Durum" }, { t: "Anlamı" }],
       d.ayarlar.map((r) => [r.ad, r.deger, pill(...PROTECTION[r.durum]), r.anlam]), "Koruma ayarları") : empty(d.hata));
     $("ayar-not").textContent = d.guncelleme ? `Config dosyasının son değişikliği: ${fmtDateTime(d.guncelleme)}. Sunucu dosyayı açılışta okur; sonradan yapılan değişiklik yeniden başlatınca geçerli olur.` : "";
-    $("erisimler").replaceChildren(d.erisimler.length ? table([{ t: "Danışman" }, { t: "Şema" }, { t: "Son çağrı" }],
-      d.erisimler.map((r) => [r.danisman, r.semalar === null ? "izinli şemaların tümü" : r.semalar.join(", ") || "hiçbiri", r.son ? fmtDateTime(r.son) : "çağrı yok"]), "Danışman erişimleri") : empty("Tanımlı danışman yok."));
+    $("erisimler").replaceChildren(d.erisimler.length ? table([{ t: "Danışman" }, { t: "Erişim" }, { t: "Bitiş" }, { t: "Son çağrı" }],
+      d.erisimler.map((r) => [r.danisman, r.baglantilar ? r.baglantilar.map((b) => el("div", { text: `${b.ad}: ${scope(b.semalar)}` })) : scope(r.semalar),
+        !r.bitis ? "süresiz" : r.doldu ? [pill("warn", "Doldu"), " " + r.bitis] : r.bitis, r.son ? fmtDateTime(r.son) : "çağrı yok"]), "Danışman erişimleri") : empty("Tanımlı danışman yok."));
   };
 })();
 

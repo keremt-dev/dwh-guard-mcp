@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from dwh_guard.access import token_digest
 from dwh_guard.audit import CLIENT_SCHEMAS
 from dwh_guard.config import Config
 from dwh_guard.panel import PanelConfig
@@ -154,12 +155,12 @@ def test_duplicate_key_is_rejected(tmp_path, text):
 def test_yaml_anchor_and_merge_still_work(tmp_path):
     c = _load(tmp_path, "database: {url: 'sqlite:///x.db', allowed_schemas: &s [dwh]}\npii: {column_patterns: [tckn]}\n"
                         "http:\n  tokens:\n    - &t {label: a, token: t1, allowed_schemas: *s}\n    - {<<: *t, token: t2}\n")
-    assert c.token_schemas == {"t1": ["dwh"], "t2": ["dwh"]}
+    assert [(a.digest, a.schemas) for a in c.access] == [(token_digest(t), ("dwh",)) for t in ("t1", "t2")]
 
 
 def test_token_with_empty_schema_list_sees_nothing(tmp_path, cfg):
     raw = _with("http.tokens.0.allowed_schemas", [])
-    assert _load(tmp_path, raw).token_schemas == {"danisman-token": []}
+    assert [a.schemas for a in _load(tmp_path, raw).access] == [()]
     token = CLIENT_SCHEMAS.set([])                                          # BearerAuth'un bu token için kurduğu değer
     try:
         assert _call(cfg, "list_tables", {})["durum"] == "REDDEDILDI"
@@ -169,7 +170,7 @@ def test_token_with_empty_schema_list_sees_nothing(tmp_path, cfg):
 
 
 def test_token_without_schema_key_keeps_config_limit(tmp_path):
-    assert _load(tmp_path, BASE).token_schemas == {}
+    assert [a.schemas for a in _load(tmp_path, BASE).access] == [None]
 
 
 def _tracked_configs():

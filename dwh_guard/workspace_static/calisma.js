@@ -1,15 +1,17 @@
 // Danışman çalışma alanı. Sunucudan gelen her metin textContent ile yazılır (bkz. ortak.js).
-import { $, api, debounce, el, empty, fmtValue, initShell, loader, nf, pf, pill, table } from "/ortak.js";
+import { $, api, debounce, el, empty, fmtValue, initShell, loader, nf, pf, pill, showError, table } from "/ortak.js";
 import { deltas, findingsPage } from "/bulgular.js";
 
-const tool = (name, args) => api("/api/arac/" + name, args);
+let me = { baglantilar: [] };
+let conn = { ad: null, semalar: null };      // seçili bağlantı; tek bağlantılı kurulumda adı yoktur
+const tool = (name, args) => api("/api/arac/" + name, conn.ad && name !== "find_dq_pattern" ? { ...args, connection: conn.ad } : args);
 const failed = (r) => r.durum === "REDDEDILDI" || r.durum === "HATA";
 const reasonOf = (r) => r.neden || r.hata || "Bilinmeyen neden";
 const codes = (list) => el("div", { class: "row" }, list.map((c) => el("code", { class: "chip", text: c })));
 const facts = (rows) => el("dl", { class: "facts" }, rows.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", {}, v instanceof Node ? v : String(v)))));
-let me = { semalar: null };
 let goTo = () => {};
 let findings = null;
+const onSwitch = [];                         // bağlantı değişince yenilenecek sayfalar
 
 // ---------------------------------------------------------------- kontrol
 const form = $("kontrol"), result = $("sonuc"), note = $("sql-not");
@@ -35,7 +37,7 @@ const planOf = (r) => (r.plan && r.plan.length ? el("details", {}, el("summary",
 
 function showResult(kind, status, title, ms, ...body) {
   result.className = "card stack " + kind;
-  result.replaceChildren(el("div", { class: "row" }, el("h2", { text: title }), pill(kind, status), el("span", { class: "small muted", text: nf.format(ms) + " ms" })), ...body.filter(Boolean));
+  result.replaceChildren(el("div", { class: "row" }, el("h2", { text: title }), pill(kind, status), el("span", { class: "small muted", text: nf.format(ms) + " ms" + (conn.ad ? ", bağlantı: " + conn.ad : "") })), ...body.filter(Boolean));
   result.hidden = false;
   if (result.getBoundingClientRect().top > innerHeight * 0.85) result.scrollIntoView({ block: "nearest" });
 }
@@ -46,7 +48,7 @@ function values(o) {
 }
 /** Kaydedilen bulgunun önceki ölçümle farkı. */
 async function comparison(b) {
-  const d = await api("/api/findings?q=" + encodeURIComponent(b.ad));
+  const d = await api("/api/findings?" + new URLSearchParams({ q: b.ad, ...(conn.ad ? { connection: conn.ad } : {}) }));
   const f = (d.bulgular || []).find((x) => x.ad === b.ad);
   if (!f) return el("p", { text: "Bulgu kaydedildi." });
   const open = el("button", { type: "button", class: "linkbtn", text: "Bulgu geçmişini aç", onclick: () => goTo("/bulgular", b.ad) });
@@ -89,6 +91,7 @@ async function run(checkOnly) {
 
 function check() {
   const load = loader(result, run);
+  onSwitch.push(() => { result.hidden = true; });
   const start = async (checkOnly) => {
     const buttons = form.querySelectorAll("button.btn");
     buttons.forEach((b) => { b.disabled = true; });
@@ -219,36 +222,58 @@ function explore() {
 
   function setSchemas(names) {
     pick.replaceChildren(...names.map((s) => new Option(s, s)));
-    const def = names.find((s) => s.toLowerCase() === String(me.varsayilan_sema || "").toLowerCase());
+    const def = names.find((s) => s.toLowerCase() === String(conn.varsayilan_sema || "").toLowerCase());
     if (def) pick.value = def;
     $("sema-sec").hidden = names.length < 2;
   }
   $("tablo-ara").addEventListener("input", debounce(load, 400));
   pick.addEventListener("change", () => { current = null; detail.hidden = side.hidden = true; load(); });
-  (async () => {
-    await ready;
-    if (me.semalar) setSchemas(me.semalar);
-    else setSchemas((await tool("list_schemas", {})).semalar || []);
+  const start = async () => {
+    current = null;
+    detail.hidden = side.hidden = true;
+    setSchemas(conn.semalar || (await tool("list_schemas", {}).catch(() => ({}))).semalar || []);
     await load();
-  })().catch(() => load());
+  };
+  onSwitch.push(start);
+  start();
 }
 
 // ---------------------------------------------------------------- başlangıç
-const ready = api("/api/me").then((d) => {
-  me = d;
-  $("who").textContent = d.kullanici;
-  $("semalar").textContent = d.semalar === null ? "Şema: tümü" : `Şema: ${d.semalar.join(", ") || "yok"}`;
-});
+function useConnection(c) {
+  conn = c;
+  $("semalar").textContent = c.semalar === null ? "Şema: tümü" : `Şema: ${c.semalar.join(", ") || "yok"}`;
+  if (c.ad) history.replaceState(null, "", location.pathname + "?" + new URLSearchParams({ baglanti: c.ad }));     // yenileyince aynı bağlantı
+}
+function connections() {
+  const list = me.baglantilar, pick = document.querySelector("#baglanti-sec select");
+  const wanted = new URLSearchParams(location.search).get("baglanti");
+  useConnection(list.find((c) => c.ad === wanted) || list[0]);
+  $("baglanti").textContent = conn.ad && list.length === 1 ? "Bağlantı: " + conn.ad : "";
+  $("baglanti-sec").hidden = list.length < 2;
+  pick.replaceChildren(...list.map((c) => new Option(c.ad, c.ad, false, c === conn)));
+  pick.addEventListener("change", () => {
+    useConnection(list.find((c) => c.ad === pick.value));
+    onSwitch.forEach((f) => f());
+  });
+  addEventListener("popstate", () => useConnection(conn));       // eski geçmiş girdisi başka bağlantının adını taşıyabilir
+}
+try {
+  me = await api("/api/me");
+  $("who").textContent = me.kullanici;
+} catch (err) { showError(err); }
+if (me.baglantilar.length) connections();
 goTo = initShell({
   "/": check, "/kesif": explore,
   "/bulgular": (arg) => {
     if (findings) return findings.open(arg);
     findings = findingsPage(document.querySelector('[data-page="/bulgular"]'), {
-      select: arg,
+      select: arg, params: () => (conn.ad ? { connection: conn.ad } : {}),
       actions: (f) => [el("button", { type: "button", class: "btn", text: "Kontrolde aç", onclick: () => {
         goTo("/");
         fillEditor(f.sql, f.sql.includes("?") ? "Bulgu defteri değerleri saklamaz: ? yerine kendi değerlerinizi yazıp çalıştırın." : "Bulgunun sorgusu açıldı.", { record_as: f.ad });
       } })],
     });
+    onSwitch.push(() => findings.open());
   },
 }, "dwh-guard çalışma alanı", { keep: true });
+if (!me.baglantilar.length && me.kullanici) showError(new Error("Tanımlı bağlantınız yok. BT ekibinden erişim isteyin."));

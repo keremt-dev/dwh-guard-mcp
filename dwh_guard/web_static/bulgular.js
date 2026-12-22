@@ -15,15 +15,15 @@ export function deltas(f) {
 }
 export const resultLines = (o) => Object.entries(o).map(([k, v]) => el("div", { text: `${k} = ${fmtValue(v)}` }));
 
-/** root: sayfa bölümü; opts.owner: danışman sütunu; opts.actions(f): ayrıntı altındaki düğmeler; opts.select: açılacak bulgu adı */
+/** root: sayfa bölümü; opts.owner: danışman sütunu; opts.actions(f): ayrıntı altındaki düğmeler; opts.select: açılacak bulgu adı; opts.params(): ek sorgu alanları */
 export function findingsPage(root, opts = {}) {
   const q = root.querySelector("[name=q]"), trend = root.querySelector("[name=trend]");
   const list = root.querySelector(".list"), detail = root.querySelector(".detail");
-  const keyOf = (f) => f.ad + "\n" + f.tablolar.join(" ");
+  const keyOf = (f) => [f.baglanti || "", f.ad, f.tablolar.join(" ")].join("\n");
   let rows = [], selected = null;
 
   function params() {
-    const p = new URLSearchParams();
+    const p = new URLSearchParams(opts.params ? opts.params() : {});
     if (q.value.trim()) p.set("q", q.value.trim());
     if (trend.value) p.set("trend", trend.value);
     return p;
@@ -63,7 +63,7 @@ export function findingsPage(root, opts = {}) {
       el("h2", { text: f.ad }),
       numeric.length > 1 ? el("label", { class: "field" }, "Grafikteki alan", select) : null,
       first ? chart : null,
-      el("div", { class: "small muted", text: `Tablolar: ${f.tablolar.join(", ") || "—"}` }),
+      el("div", { class: "small muted", text: `${f.baglanti ? `Bağlantı: ${f.baglanti}. ` : ""}Tablolar: ${f.tablolar.join(", ") || "—"}` }),
       f.gecmis.length > 1 ? el("details", {}, el("summary", { text: `Ölçümler (${f.olcum_sayisi})` }),
         table([{ t: "Zaman" }, { t: "Sonuç" }, { t: "Amaç" }], [...f.gecmis].reverse().map((m) => [fmtDateTime(m.ts), resultLines(m.sonuc), m.amac || "—"]), f.ad + " ölçümleri")) : null,
       el("div", {}, el("div", { class: "small muted", text: "SQL (değerler ? ile gizli)" }), el("pre", { tabindex: "0", text: f.sql })),
@@ -74,7 +74,7 @@ export function findingsPage(root, opts = {}) {
     const p = params();
     const d = await api("/api/findings?" + p);
     return () => {
-      rows = d.bulgular;
+      rows = d.bulgular || [];                // yetkisiz bağlantıda liste yoktur
       root.querySelector("[data-export=csv]").href = "/api/findings/export?format=csv&" + p;
       root.querySelector("[data-export=md]").href = "/api/findings/export?format=md&" + p;
       draw(d.toplam);

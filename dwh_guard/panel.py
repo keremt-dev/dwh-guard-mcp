@@ -20,7 +20,6 @@ Güvenlik sınırları
 from __future__ import annotations
 
 import argparse
-import hmac
 import ipaddress
 import json
 import re
@@ -32,11 +31,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from .access import token_digest
 from .audit import AuditLog
-from .config import _DIALECTS, _expand, _list, log_base, read_config
+from .config import _DIALECTS, CONNECTION_NAME, _expand, _list, log_base, read_config
 from .console import utf8_output
 from .dq_report import findings_csv, findings_markdown, findings_view, md_cell as _md, md_table as _md_table, to_csv
-from .findings import FindingStore
+from .findings import ALL_CONNECTIONS, FindingStore
 from .masking import mask_text
 from .panel_status import access_rows, attention, protection_rows
 from .patterns import fold
@@ -77,6 +77,7 @@ class PanelConfig:
     auth_rate_window_s: int = 300
     recent_limit: int = 200
     dialect: str | None = None                  # SQL'i gizlerken kullanılan sqlglot lehçesi
+    dialects: dict[str, str] = field(default_factory=dict)      # çoklu kurulum: bağlantı -> lehçe
     findings_path: str = ""                     # DQ bulgu defteri (hafıza); salt-okunur gösterilir
     config_path: str = ""                       # "Koruma durumu" config'i buradan okur
 
@@ -108,24 +109,23 @@ class PanelConfig:
             if len(tok) < 16:
                 raise SystemExit("Panel token'ı en az 16 karakter olmalı.")
         # MCP danışman token'ları paneli açamamalı: aynı değer iki listede olamaz.
-        mcp_tokens = set()
+        digests = set()
         for item in ((raw.get("http") or {}).get("tokens") or []):
-            try:
-                tok = _expand(item.get("token"))
-            except ValueError:        # ortam değişkeni bu süreçte tanımlı değil -> karşılaştırılamaz
-                continue
-            if tok:
-                mcp_tokens.add(str(tok))
-        if any(hmac.compare_digest(a.encode(), b.encode()) for a in tokens for b in mcp_tokens):
+            for key in ("token", "token_sha256"):
+                try:
+                    value = str(_expand(item.get(key)) or "")
+                except ValueError:    # ortam değişkeni bu süreçte tanımlı değil -> karşılaştırılamaz
+                    continue
+                if value:
+                    digests.add(token_digest(value) if key == "token" else value.strip().lower())
+        if any(token_digest(t) in digests for t in tokens):
             raise SystemExit("panel.tokens ile http.tokens aynı token'ı içeriyor; panel için ayrı token verin.")
         default_panel_audit = str(Path(audit_path).with_name("panel_audit.jsonl"))
         # Lehçe: database.sqlglot_dialect ya da URL şeması. URL genişletilmez (ortam değişkeni /
         # keyring gerekmez); `${...}` ile başlayan URL'de şema bilinemez, lehçe boş kalır.
-        db = raw.get("database") or {}
-        dialect = db.get("sqlglot_dialect")
-        url = str(db.get("url") or "")
-        if not dialect and url and not url.startswith("${"):
-            dialect = _DIALECTS.get(url.split(":", 1)[0].split("+", 1)[0].lower())
+        dialect = _dialect_of(raw.get("database"))
+        dialects = {str(c.get("name") or "").strip().lower(): d for c in raw.get("connections") or []
+                    if isinstance(c, dict) and (d := _dialect_of(c.get("database")))}
         return PanelConfig(
             audit_path=audit_path,
             tokens=tokens,
@@ -134,11 +134,20 @@ class PanelConfig:
             auth_rate_limit=int(pnl.get("auth_rate_limit", 5)),
             auth_rate_window_s=int(pnl.get("auth_rate_window_s", 300)),
             recent_limit=max(1, min(int(pnl.get("recent_limit", 200)), 2000)),
-            dialect=str(dialect) if dialect else None,
+            dialect=dialect,
+            dialects=dialects,
             findings_path=resolve((_expand(raw.get("findings") or {})).get("path")
                                   or str(Path(audit_path).with_name("findings.jsonl"))),
             config_path=str(Path(path).resolve()),
         )
+
+
+def _dialect_of(db: Any) -> str | None:
+    db = db if isinstance(db, dict) else {}
+    url = str(db.get("url") or "")
+    if db.get("sqlglot_dialect"):
+        return str(db["sqlglot_dialect"])
+    return None if url.startswith("${") else _DIALECTS.get(url.split(":", 1)[0].split("+", 1)[0].lower())
 
 
 def _num(v: Any, kind=float) -> Any:
@@ -148,7 +157,7 @@ def _num(v: Any, kind=float) -> Any:
         return None
 
 
-def sanitize_event(rec: dict, dialect: str | None = None) -> dict | None:
+def sanitize_event(rec: dict, dialect: str | None = None, dialects: dict[str, str] | None = None) -> dict | None:
     """Ham denetim kaydını panelde gösterilebilir biçime çevirir. `result` ve bilinmeyen
     alanlar ATILIR (beyaz liste). SQL'deki değerler nedende ve diğer argümanlarda da gizlenir."""
     if not isinstance(rec, dict):
@@ -162,6 +171,10 @@ def sanitize_event(rec: dict, dialect: str | None = None) -> dict | None:
                            "event": event, "client": client}
     if event in ("tool_call", "risk_alert"):
         out["source"] = rec.get("source") if rec.get("source") in SOURCES else "ajan"
+        name = rec.get("connection")
+        if isinstance(name, str) and CONNECTION_NAME.fullmatch(name) and mask_text(name)[1] == 0:
+            out["connection"] = name
+            dialect = (dialects or {}).get(name, dialect)
     if event == "tool_call":
         status = rec.get("status") if rec.get("status") in TOOL_STATUSES else "error"
         out["tool"] = re.sub(r"[^A-Za-z0-9_]", "", str(rec.get("tool") or "?"))[:64] or "?"
@@ -210,6 +223,7 @@ def sanitize_event(rec: dict, dialect: str | None = None) -> dict | None:
             remote = "?"
         out["remote"] = remote
         out["path"] = re.sub(r"[^A-Za-z0-9_/\-.]", "", str(rec.get("path") or ""))[:128]
+        out["expired"] = rec.get("expired") is True
     return out
 
 
@@ -243,9 +257,9 @@ class AuditReader:
     """Dosya bazlı önbellek: (yol, boyut, mtime) değişmedikçe dosya yeniden ayrıştırılmaz.
     Önbellekte yalnızca TEMİZLENMİŞ olaylar tutulur."""
 
-    def __init__(self, *paths: str | Path, dialect: str | None = None):
+    def __init__(self, *paths: str | Path, dialect: str | None = None, dialects: dict[str, str] | None = None):
         self.paths = [Path(p) for p in paths if p]
-        self.dialect = dialect
+        self.dialect, self.dialects = dialect, dialects or {}
         self._cache: dict[str, tuple[tuple[int, int], list[dict], int]] = {}
         self._lock = threading.Lock()
 
@@ -270,7 +284,7 @@ class AuditReader:
                     if not line:
                         continue
                     try:
-                        ev = sanitize_event(json.loads(line.decode("utf-8", "replace")), self.dialect)
+                        ev = sanitize_event(json.loads(line.decode("utf-8", "replace")), self.dialect, self.dialects)
                     except (ValueError, RecursionError):
                         ev = None
                     if ev is None:
@@ -317,7 +331,7 @@ def _bucket_seconds(span_s: float) -> int:
 def select_events(events: list[dict], *, range_: str = "24h", since: str | None = None,
                   until: str | None = None, client: str | None = None, tool: str | None = None,
                   status: str | None = None, source: str | None = None, query: str | None = None,
-                  now: datetime | None = None
+                  connection: str | None = None, now: datetime | None = None
                   ) -> tuple[datetime | None, datetime | None, list[dict], list[dict]]:
     """Zaman aralığı ve filtreler: (başlangıç, bitiş, aralıktaki olaylar, filtreye uyanlar).
     `status`: ok / rejected / error, `auth` (yalnızca giriş olayları) ya da `risk` (yalnızca risk uyarıları).
@@ -336,6 +350,8 @@ def select_events(events: list[dict], *, range_: str = "24h", since: str | None 
     def match(e: dict) -> bool:
         if client and e.get("client") != client or source and e.get("source") != source:
             return False
+        if connection and e.get("connection") != connection:
+            return False
         if words and not all(w in _haystack(e) for w in words):
             return False
         if e["event"] == "tool_call":
@@ -352,7 +368,7 @@ def select_events(events: list[dict], *, range_: str = "24h", since: str | None 
 
 def _haystack(e: dict) -> str:
     if "_ara" not in e:
-        parts = [e["event"], e.get("client"), e.get("tool"), e.get("reason"), e.get("signal"), e.get("remote"),
+        parts = [e["event"], e.get("client"), e.get("connection"), e.get("tool"), e.get("reason"), e.get("signal"), e.get("remote"),
                  e.get("path"), *(e.get("tables") or []), *(e.get("args") or {}).values(),
                  *(_SEARCH_LABELS.get(e.get(k)) for k in ("event", "status", "signal"))]
         e["_ara"] = fold(" ".join(str(p) for p in parts if p not in (None, "")))
@@ -376,10 +392,11 @@ def _public(e: dict) -> dict:
 def summarize(events: list[dict], *, range_: str = "24h", since: str | None = None,
               until: str | None = None, client: str | None = None, tool: str | None = None,
               status: str | None = None, source: str | None = None, query: str | None = None, limit: int = 200,
-              now: datetime | None = None) -> dict:
+              connection: str | None = None, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     t_from, t_to, in_range, sel = select_events(events, range_=range_, since=since, until=until,
-                                                client=client, tool=tool, status=status, source=source, query=query, now=now)
+                                                client=client, tool=tool, status=status, source=source, query=query,
+                                                connection=connection, now=now)
     clients = sorted({e["client"] for e in in_range if e["event"] in ("tool_call", "risk_alert")})
     tools = sorted({e["tool"] for e in in_range if e["event"] == "tool_call"})
     calls = [e for e in sel if e["event"] == "tool_call"]
@@ -483,7 +500,7 @@ def summarize(events: list[dict], *, range_: str = "24h", since: str | None = No
 
 # ---------------------------------------------------------------- dışa aktarım
 _EXPORT_MAX_ROWS = 100_000
-_CSV_COLUMNS = ("zaman", "olay", "danisman", "kaynak", "arac", "durum", "durduruldu", "sinyal", "adet", "esik", "aksiyon",
+_CSV_COLUMNS = ("zaman", "olay", "danisman", "kaynak", "baglanti", "arac", "durum", "durduruldu", "sinyal", "adet", "esik", "aksiyon",
                 "tablolar", "neden", "amac", "sql", "maskelenen", "sure_ms", "ip", "yol")
 
 
@@ -493,7 +510,7 @@ def export_csv(sel: list[dict]) -> str:
     for e in sel[-_EXPORT_MAX_ROWS:]:
         args = e.get("args") or {}
         rows.append({"zaman": e["ts"], "olay": e["event"], "danisman": e.get("client"),
-                     "kaynak": e.get("source"), "arac": e.get("tool"),
+                     "kaynak": e.get("source"), "baglanti": e.get("connection"), "arac": e.get("tool"),
                      "durum": e.get("status"), "durduruldu": "evet" if e.get("throttled") else "",
                      "sinyal": e.get("signal"), "adet": e.get("count"), "esik": e.get("threshold"),
                      "aksiyon": e.get("action"), "tablolar": " ".join(e.get("tables") or []),
@@ -567,9 +584,10 @@ def build_panel_app(cfg: PanelConfig):
     from starlette.responses import JSONResponse, Response
     from starlette.routing import Route
 
-    reader = AuditReader(cfg.audit_path, cfg.panel_audit_path, dialect=cfg.dialect)
+    reader = AuditReader(cfg.audit_path, cfg.panel_audit_path, dialect=cfg.dialect, dialects=cfg.dialects)
     panel_audit = _PanelAuditLog(cfg.panel_audit_path, include_results=False)
-    findings = FindingStore(cfg.findings_path or Path(cfg.audit_path).with_name("findings.jsonl"), create_dir=False)
+    findings = FindingStore(cfg.findings_path or Path(cfg.audit_path).with_name("findings.jsonl"), create_dir=False
+                            ).scoped(ALL_CONNECTIONS)
     index = StaticFile(STATIC_DIR / "index.html")
 
     def viewer(request: Request) -> str:
@@ -581,7 +599,7 @@ def build_panel_app(cfg: PanelConfig):
     def filters_of(request: Request) -> dict[str, str | None]:
         q = request.query_params
         return {"range_": q.get("range") or "24h", **{k: q.get(k) or None for k in (
-            "since", "until", "client", "tool", "status", "source")}, "query": (q.get("q") or "")[:200] or None}
+            "since", "until", "client", "tool", "status", "source", "connection")}, "query": (q.get("q") or "")[:200] or None}
 
     def number(request: Request, name: str, default: int, top: int) -> int:
         try:
@@ -616,7 +634,8 @@ def build_panel_app(cfg: PanelConfig):
         in_range = select_events(events, range_=f["range_"], since=f["since"], until=f["until"])[2]
         out["secenekler"] = {
             "clientlar": sorted({e["client"] for e in in_range if e["event"] in ("tool_call", "risk_alert")}),
-            "araclar": sorted({e["tool"] for e in in_range if e["event"] == "tool_call"})}
+            "araclar": sorted({e["tool"] for e in in_range if e["event"] == "tool_call"}),
+            "baglantilar": sorted({e["connection"] for e in in_range if e.get("connection")})}
         # İstemci sonraki sayfaları bu ana kadar ister: araya giren yeni olay sayfaları kaydırmasın.
         out["an"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         return JSONResponse(out)
@@ -638,7 +657,7 @@ def build_panel_app(cfg: PanelConfig):
 
     def findings_of(request: Request) -> dict:
         q = request.query_params
-        return findings_view(findings.history(), cfg.dialect, query=(q.get("q") or "")[:200], trend=q.get("trend") or "")
+        return findings_view(findings.history(), cfg.dialect, dialects=cfg.dialects, query=(q.get("q") or "")[:200], trend=q.get("trend") or "")
 
     async def api_findings(request: Request) -> Response:
         return JSONResponse(findings_of(request))

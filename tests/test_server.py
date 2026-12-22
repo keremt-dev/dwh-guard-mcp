@@ -239,8 +239,9 @@ def test_db_query_runs_session_init_sql(demo_path):
 # ---------- Issue #13 ----------
 def test_bearer_auth_failures_dict_does_not_grow_unbounded():
     """#13.1: Süresi dolan IP kayıtları silinmeli ve izlenen IP sayısı üst sınırı aşmamalı."""
+    from dwh_guard.access import AccessTable
     from dwh_guard.server import BearerAuth
-    auth = BearerAuth(app=None, tokens={"t": "x"}, audit=None, rate_limit=3, rate_window_s=60)
+    auth = BearerAuth(app=None, access=AccessTable(), audit=None, rate_limit=3, rate_window_s=60)
     for i in range(500):
         auth._record_failure(f"10.0.{i // 250}.{i % 250}", now=0.0)
     assert len(auth._failures) == 500
@@ -251,7 +252,7 @@ def test_bearer_auth_failures_dict_does_not_grow_unbounded():
     assert auth._check_rate_limited("10.9.9.9", now=200.0) is False
     assert "10.9.9.9" not in auth._failures
 
-    capped = BearerAuth(app=None, tokens={"t": "x"}, audit=None, rate_limit=3, rate_window_s=60,
+    capped = BearerAuth(app=None, access=AccessTable(), audit=None, rate_limit=3, rate_window_s=60,
                         max_tracked_ips=100)
     for i in range(1000):
         capped._record_failure(f"ip-{i}", now=float(i) / 1000)

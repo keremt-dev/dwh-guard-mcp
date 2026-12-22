@@ -102,7 +102,8 @@ def _measurement(r: dict) -> dict:
             "sonuc": {mask_text(str(k)[:128])[0]: safe_value(v) for k, v in result.items()}}
 
 
-def findings_view(history: list[dict], dialect: str | None = None, *, query: str = "", trend: str = "") -> dict:
+def findings_view(history: list[dict], dialect: str | None = None, *, dialects: dict[str, str] | None = None,
+                  query: str = "", trend: str = "") -> dict:
     """FindingStore.history() çıktısının ekrana giden hâli; arama yalnızca burada görünen metinlerde yapılır."""
     rows = []
     for g in history:
@@ -110,21 +111,22 @@ def findings_view(history: list[dict], dialect: str | None = None, *, query: str
         last = ms[-1]
         rows.append({
             "ad": mask_text(str(g["ad"]))[0], "tablolar": [mask_text(str(t))[0] for t in g["tablolar"]],
+            "baglanti": mask_text(str(g["baglanti"])[:40])[0] if g.get("baglanti") else None,
             "client": last["client"], "ts": last["ts"], "sonuc": last["sonuc"],
             "degisim": _changes(ms[-2]["sonuc"], last["sonuc"]) if len(ms) > 1 else [],
             "olcum_sayisi": len(g["olcumler"]), "gecmis": ms,
-            "sql": redact_sql(str(g["olcumler"][-1].get("sql") or "")[:20000], dialect)[0],
+            "sql": redact_sql(str(g["olcumler"][-1].get("sql") or "")[:20000], (dialects or {}).get(g.get("baglanti"), dialect))[0],
         })
     total = len(rows)
     if words := fold(query).split():
-        rows = [r for r in rows if all(w in fold(" ".join([r["ad"], r["client"], *r["tablolar"]])) for w in words)]
+        rows = [r for r in rows if all(w in fold(" ".join([r["ad"], r["client"], r["baglanti"] or "", *r["tablolar"]])) for w in words)]
     if want := TRENDS.get(trend):
         rows = [r for r in rows if any(c["yon"] == want for c in r["degisim"])]
     return {"bulgular": rows, "toplam": total}
 
 
 # ---------------------------------------------------------------- dışa aktarım
-_CSV_COLUMNS = ("zaman", "bulgu", "danisman", "tablolar", "alan", "deger", "fark", "amac", "sql")
+_CSV_COLUMNS = ("zaman", "bulgu", "danisman", "baglanti", "tablolar", "alan", "deger", "fark", "amac", "sql")
 
 
 def findings_csv(view: dict) -> str:
@@ -134,7 +136,8 @@ def findings_csv(view: dict) -> str:
         prev = None
         for m in g["gecmis"]:
             delta = {c["alan"]: c["fark"] for c in _changes(prev, m["sonuc"])}
-            rows += [{"zaman": m["ts"], "bulgu": g["ad"], "danisman": m["client"], "tablolar": " ".join(g["tablolar"]),
+            rows += [{"zaman": m["ts"], "bulgu": g["ad"], "danisman": m["client"], "baglanti": g["baglanti"],
+                      "tablolar": " ".join(g["tablolar"]),
                       "alan": k, "deger": v, "fark": delta.get(k), "amac": m["amac"], "sql": g["sql"]}
                      for k, v in m["sonuc"].items()]
             prev = m["sonuc"]
@@ -155,7 +158,7 @@ def findings_markdown(view: dict, *, viewer: str | None, now: datetime | None = 
              "- Kapsam: danışmanların kaydettiği toplu kontrol sonuçları. Satır verisi ve kişisel veri içermez; "
              "SQL'deki değerler ? ile gizlidir.", "", "## Son durum", ""]
     lines += md_table(["Bulgu", "Tablolar", "Son ölçüm", "Değişim", "Ölçüm sayısı", "Zaman", "Danışman"],
-                      [[r["ad"], " ".join(r["tablolar"]), _fmt(r["sonuc"]),
+                      [[r["ad"], " ".join([*([r["baglanti"] + ":"] if r["baglanti"] else []), *r["tablolar"]]), _fmt(r["sonuc"]),
                         ", ".join(f"{c['alan']} {c['fark']:+g}" for c in r["degisim"]) or
                         ("ilk ölçüm" if r["olcum_sayisi"] == 1 else "—"),
                         r["olcum_sayisi"], r["ts"], r["client"]] for r in rows])

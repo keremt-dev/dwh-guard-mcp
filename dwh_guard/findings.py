@@ -8,6 +8,7 @@ tutulur ve yalnızca sunucunun KENDİ doğruladığı veriyi içerir:
     sonuç guard'dan geçmiş, maskelenmiş tek satırlık toplu sonuçtur.
   * SQL, literal'leri `?` ile değiştirilerek saklanır (panelle aynı `redact_sql`).
   * Bulgu adı yalnızca harf, rakam, boşluk, `_ . -` içerebilir ve maskelenir.
+  * Çoklu kurulumda her kayıt bağlantısının adını taşır; bir bağlantıdan okurken diğerininkiler görünmez.
   * Okurken token'ın izinli şemaları dışındaki tablolara ait bulgular gösterilmez; "önceki" sonuç da yalnızca
     görünen kayıtlar arasından seçilir.
 
@@ -15,6 +16,7 @@ Depolama: JSONL (`findings.path`, varsayılan denetim kaydının yanında `findi
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 import threading
@@ -26,6 +28,7 @@ from typing import Any
 from .masking import mask_text
 from .redact import redact_sql
 
+ALL_CONNECTIONS = object()            # izleme paneli: bütün bağlantıların bulguları
 _NAME = re.compile(r"[^\w .\-]", re.UNICODE)
 MAX_NAME = 80
 
@@ -64,7 +67,14 @@ class FindingStore:
         if create_dir:                       # panel salt okur: klasör oluşturmaz
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.max_records = max(1, int(max_records))
+        self.connection: Any = None          # yalnızca bu bağlantının bulguları (None = tek bağlantılı kurulum)
         self._lock = threading.Lock()
+
+    def scoped(self, connection: Any) -> "FindingStore":
+        """Aynı dosyanın yalnızca bir bağlantıya ait görünümü: aynı adlı şema başka bağlantıda da olabilir."""
+        view = copy.copy(self)               # kilit ortaktır
+        view.connection = connection
+        return view
 
     def _read(self) -> list[dict]:
         if not self.path.exists():
@@ -79,7 +89,8 @@ class FindingStore:
                     rec = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(rec, dict) and rec.get("ad"):
+                if isinstance(rec, dict) and rec.get("ad") and (
+                        self.connection is ALL_CONNECTIONS or rec.get("baglanti") == self.connection):
                     out.append(rec)
         return out[-self.max_records:]
 
@@ -96,6 +107,7 @@ class FindingStore:
             "sql": sql_red,
             "amac": purpose_red,
             "client": client,
+            **({"baglanti": self.connection} if self.connection else {}),
         }
         line = json.dumps(rec, ensure_ascii=False, default=str)
         with self._lock:
@@ -107,8 +119,8 @@ class FindingStore:
         """Aynı ad ve aynı tabloların bütün ölçümleri (eskiden yeniye); en son ölçülen bulgu önce."""
         groups: dict[tuple, dict] = {}
         for r in self._visible(allowed_schemas):
-            key = (r["ad"], tuple(r.get("tablolar") or ()))
-            g = groups.pop(key, None) or {"ad": key[0], "tablolar": list(key[1]), "olcumler": []}
+            key = (r["ad"], tuple(r.get("tablolar") or ()), r.get("baglanti"))
+            g = groups.pop(key, None) or {"ad": key[0], "tablolar": list(key[1]), "baglanti": key[2], "olcumler": []}
             g["olcumler"].append(r)
             groups[key] = g                       # sona taşı: sıra son ölçüme göre
         return list(reversed(groups.values()))

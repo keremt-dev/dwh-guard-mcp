@@ -28,6 +28,19 @@ database:
     - SET TRANSACTION READ ONLY         # PostgreSQL
     - SET LOCAL statement_timeout = '30s'
 
+# Birden çok veritabanı: `database` yerine `connections` yazın (ikisi birlikte olmaz). Her bağlantının `database` bölümü
+# yukarıdakiyle aynıdır; aşağıdaki ortak `pii` kuralları hepsinde geçerlidir, bağlantı yalnızca kural EKLER.
+# connections:
+#   - name: satis_dwh                   # küçük harf, rakam, - ve _; danışman araçlara bu adı verir
+#     database:
+#       url: postgresql+psycopg://dwh-db:5432/dwh
+#       credentials: {keyring_service: dwh-guard-satis, username: ai_readonly}   # parola kasada
+#       allowed_schemas: [dwh]
+#       default_schema: dwh
+#       session_init_sql: ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = '30s'"]
+#     pii:
+#       columns: [dwh.musteri.ozel_not]
+
 pii:
   # Kolon ADINA göre (regex, büyük/küçük harf duyarsız için (?i)). Temkinli olun:
   # yanlış pozitif ajanı yalnızca yavaşlatır, yanlış negatif veri sızdırabilir.
@@ -87,6 +100,12 @@ http:
     - label: danisman-1
       token: ${DWH_GUARD_TOKEN_1}
       # allowed_schemas: [dwh]          # [] = hiçbir şema
+      # expires: 2027-03-31             # son geçerli gün (dahil); yazılmazsa süresiz
+    # Token'ın kendisi yerine özeti yazılabilir (python -m dwh_guard.access ikisini de üretir):
+    # - label: danisman-2
+    #   token_sha256: <64 haneli özet>
+    #   connections:                    # yalnızca çoklu kurulumda ve orada zorunlu; yazılmayan bağlantı görünmez
+    #     satis_dwh: [dwh]              # bu şemalar; "hepsi" = bağlantının izinli şemalarının tümü
   # Başarısız 401 denemelerinde IP bazlı hız sınırlama (brute-force koruması)
   auth_rate_limit: 10
   auth_rate_window_s: 60

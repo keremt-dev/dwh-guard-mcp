@@ -25,7 +25,10 @@ form.addEventListener("submit", async (e) => {
     });
     if (r.ok) return location.replace(nextPage());
     if (r.status === 429) fail(`Çok fazla yanlış deneme. ${r.headers.get("retry-after") || 60} saniye sonra yeniden deneyin.`);
-    else if (r.status === 401) fail("Token tanınmadı. Boşluk kalmadan, tamamını yapıştırın.");
+    else if (r.status === 401) {
+      const expired = (await r.json().catch(() => null))?.error === "expired";
+      fail(expired ? "Bu token'ın süresi dolmuş. BT ekibinden yeni token isteyin." : "Token tanınmadı. Boşluk kalmadan, tamamını yapıştırın.");
+    }
     else fail("Giriş yapılamadı. Sayfayı sunucunun kendi adresiyle açtığınızdan emin olun.");
   } catch {
     fail("Sunucuya ulaşılamadı. Bağlantınızı denetleyip yeniden deneyin.");
