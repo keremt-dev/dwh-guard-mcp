@@ -12,6 +12,8 @@ from pathlib import Path
 
 import anyio
 
+from dwh_guard.console import utf8_output
+
 from . import scenarios as scenarios_mod
 from .dataset import build_dataset
 from .drivers import DriverError, make_driver
@@ -70,6 +72,7 @@ def load_dotenv(path: str | Path = ".env") -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    utf8_output()
     args = _parse(argv)
     load_dotenv()
     if args.model is None and args.driver == "openai":

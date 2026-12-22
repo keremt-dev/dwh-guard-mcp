@@ -82,6 +82,8 @@ def seed(host: str = "localhost", port: int = 8080, batch: int = 100) -> dict:
 
 
 if __name__ == "__main__":
+    from dwh_guard.console import utf8_output
+    utf8_output()
     h = sys.argv[1] if len(sys.argv) > 1 else "localhost"
     p = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
     try:

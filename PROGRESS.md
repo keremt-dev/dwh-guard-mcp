@@ -5,6 +5,21 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-22 — Yönlendirilen çıktı Windows'ta çökmez (#68)
+
+Windows'ta çıktı dosyaya ya da pipe'a gidince Python cp1252 kullanır; Türkçe harf `UnicodeEncodeError` verir. Issue iki
+betik sayıyordu, taramada `demo_data.py`, `tests/demo_db.py` (README'nin ilk adımı), `demo --help`, `panel --help` ve
+container veri yükleyicileri de çıktı.
+
+- Dört ayrı `reconfigure` kopyası `dwh_guard/console.py` içinde tek yardımcı oldu. Argüman ayrıştırmadan önce çağrılır;
+  `demo.py` bunu sonra yaptığı için `--help` düşüyordu.
+- Yeni bir betik unutulmasın diye ekrana yazan her giriş noktası testte aranır.
+
+**Ölçüm:** `tests/test_console_encoding.py` 11 test; Windows PowerShell 5.1'de `>` ile de denendi. Container veri
+yükleyicileri çalıştırılmadı.
+
+---
+
 ## 2026-12-22 — CI Windows'ta da koşar, beklenmeyen atlama hatadır (#67)
 
 Ana hedef Windows, ama CI yalnızca Linux'taydı; `cryptography`, `keyring` ve `trino` kurulmadığı için kasa testlerinin

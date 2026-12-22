@@ -30,6 +30,7 @@ from mcp import Client
 
 from .audit import AuditLog
 from .config import Config
+from .console import utf8_output
 from .demo_data import build
 
 PII_PATTERNS = [
@@ -151,6 +152,7 @@ async def serve(cfg: Config, cfg_path: Path, host: str, mcp_port: int, panel_por
 
 
 def main(argv: list[str] | None = None) -> None:
+    utf8_output()
     ap = argparse.ArgumentParser(prog="python -m dwh_guard.demo", description=__doc__.splitlines()[0])
     ap.add_argument("--dir", default="demo-run", help="çalışma klasörü (her çalıştırmada yeniden üretilir)")
     ap.add_argument("--host", default="127.0.0.1")
@@ -159,8 +161,6 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--no-serve", action="store_true", help="yalnızca veri + örnek oturum (CI / test)")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args(argv)
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
 
     run_dir = Path(a.dir).resolve()
     (run_dir / "logs").mkdir(parents=True, exist_ok=True)

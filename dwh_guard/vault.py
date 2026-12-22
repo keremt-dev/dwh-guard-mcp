@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from dwh_guard.console import utf8_output
 from dwh_guard.masking import mask_text
 
 PLACEHOLDER = re.compile(r"\[[A-Z]+_\d+\]")
@@ -443,9 +444,9 @@ def cli(argv: list[str] | None = None) -> int:
 
 
 def main() -> None:
-    for s in (sys.stdout, sys.stderr, sys.stdin):
-        if hasattr(s, "reconfigure"):
-            s.reconfigure(encoding="utf-8", errors="replace")
+    utf8_output()
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(cli())
 
 
