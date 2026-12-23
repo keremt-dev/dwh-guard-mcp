@@ -109,7 +109,8 @@ http:
   # Başarısız 401 denemelerinde IP bazlı hız sınırlama (brute-force koruması)
   auth_rate_limit: 10
   auth_rate_window_s: 60
-  # DNS rebinding koruması için sunucunun erişildiği host adları (boşsa uyarı verir ve kapanır)
+  # DNS rebinding koruması için sunucunun erişildiği host adları (boşsa uyarı verir ve kapanır).
+  # SSH tüneliyle bağlanılıyorsa laptoptaki adres de yazılmalı: "127.0.0.1:8765" (yoksa 421)
   allowed_hosts: ["dwh-guard.musteri.local:8765"]
 
 workspace:

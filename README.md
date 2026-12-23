@@ -562,10 +562,136 @@ dwh-guard-redact close                    # kasayı silin (TTL dolunca kendiliğ
 - `DWH_GUARD_REDACT_HINT=1` tanımlanırsa `check_user_prompt.py` engelleme mesajına bu komutu ekler.
   Hook metni kendisi değiştirip göndermez; varsayılan engelleme aynen kalır.
 
+## Nereye kurulur?
+
+dwh-guard, **müşteri ağında veritabanına erişebilen makineye** kurulur. Danışmanın laptopundaki Claude Code, VPN üzerinden
+yalnızca dwh-guard'a bağlanır. DB parolası sunucuda kalır; laptopta yalnızca danışmanın token'ı bulunur.
+
+```
+Laptop (Claude Code) ──VPN──► müşteri VM'i ya da jump server (dwh-guard :8765) ──► DWH
+        └──internet──► Anthropic
+```
+
+| # | Durum | Çözüm |
+|---|---|---|
+| 1 | Müşteri ayrı bir VM verebiliyor | **Önerilen.** dwh-guard VM'e kurulur, VPN'den yalnızca TLS'li `:8765` açılır ([kontrol listesi](#müşteri-ortamına-kurulum-kontrol-listesi)) |
+| 2 | DB'ye yalnızca jump server erişiyor, port açılabiliyor | dwh-guard jump server'a kurulur, gerisi 1 ile aynıdır |
+| 3 | Port açılmıyor ama jump server'a SSH var | dwh-guard yalnızca `127.0.0.1`'i dinler, danışman [SSH tüneliyle](#jump-server-ssh-tüneli) bağlanır |
+| 4 | Jump server'a yalnızca RDP ya da Citrix var | Laptoptaki ajan bağlanamaz: müşteriden `:8765` ya da SSH isteyin. Olmazsa oradaki tarayıcıdan [çalışma alanı](#danışman-çalışma-alanı-web) ajansız kullanılır. Claude Code'u oraya kurmak müşteri onayı ve internet çıkışı ister |
+| 5 | Laptop VPN ile DB'ye doğrudan erişiyor | dwh-guard laptopta da çalışır ama **en zayıf seçenektir**: parola laptopta durur, ağ sınırı yoktur ve ajan dwh-guard'ı atlayabilir. Yalnızca geçici olarak ve kişisel veriyi okuyamayan bir DB kullanıcısıyla kullanın |
+| 6 | Dışarıdan hiç bağlantı yok | Laptoptaki ajan kullanılamaz; müşteri içeride yalnızca çalışma alanını açabilir |
+
+Her müşteri için ayrı dwh-guard, ayrı token ve ayrı proje klasörü (`.mcp.json`) kullanın.
+
+**Kurulumdan önce müşteriyle netleştirin**
+
+- **VPN interneti kesiyor mu?** Claude Code `api.anthropic.com`'a, girişte ayrıca `claude.ai`, `claude.com` ve
+  `platform.claude.com`'a ulaşmalıdır. Güncel liste: [Claude Code ağ ayarları](https://code.claude.com/docs/en/network-config).
+- **Danışmanın sunucudaki yetkisi.** Orada yöneticiyse ya da DB portuna da tünel açabiliyorsa dwh-guard'ı atlayabilir.
+  dwh-guard'ı ayrı bir hizmet hesabıyla çalıştırın; danışman config'i ve parolayı okuyamasın.
+- **Dışarı çıkan bilgi.** Ham satır çıkmaz, ama tablo ve kolon adları ile toplu sonuçlar Anthropic'e gider. Müşteri bunu yazılı
+  olarak onaylamalıdır.
+- **Claude nerede çalışır?** Laptoptaki CLI'da ya da Desktop'ın Code sekmesindeki **yerel** oturumda. claude.ai bağlayıcıları
+  Anthropic üzerinden bağlandığı için VPN içindeki adrese ulaşamaz; bulut oturumunu da kullanmayın.
+
+### Jump server: SSH tüneli
+
+Sunucuda dwh-guard'ı `--transport http --host 127.0.0.1 --port 8765` ile başlatın. Trafiği SSH şifrelediği için `--ssl-*` gerekmez.
+İstek tünelden `127.0.0.1:8765` adıyla gelir; bu ad config'te yoksa **421** ile reddedilir:
+
+```yaml
+http:
+  allowed_hosts: ["127.0.0.1:8765"]     # laptoptaki yerel port; tünelde başka port kullanılıyorsa onu yazın
+```
+
+Danışman tüneli kendi laptopunda açar ve çalıştığı sürece açık tutar:
+
+```powershell
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -L 8765:127.0.0.1:8765 danisman@jump-server
+```
+
+`.mcp.json` içindeki adres `http://127.0.0.1:8765/mcp`, `managed-settings.json` içindeki `serverUrl` ise `http://127.0.0.1:8765/*`
+olur. Çalışma alanı aynı tünelden `http://127.0.0.1:8765/` adresinde açılır.
+
+**Tünel yalnızca dwh-guard'a açılmalıdır.** Kısıtsız bir SSH hesabı aynı yolla DB portuna da ulaşır. Jump server yöneticisi danışman
+hesaplarını sınırlar (Linux, `/etc/ssh/sshd_config`):
+
+```
+Match Group dwhguard-danisman
+    AllowTcpForwarding local
+    PermitOpen 127.0.0.1:8765
+    AllowAgentForwarding no
+    X11Forwarding no
+    PermitTTY no
+    ForceCommand /usr/sbin/nologin
+```
+
+- Son iki satır kabuğu kapatır ve gereklidir: kabuk açan kullanıcı yönlendirme kısıtını kendi aracıyla aşabilir. `ssh -N` kabuk
+  istemediği için tünel çalışır.
+- Bu ayar OpenSSH 10.2 (Linux) ile denendi: dwh-guard'a tünel açıldı; DB portuna yönlendirme, `-D`, `-R` ve kabuk reddedildi.
+- Windows'taki OpenSSH sunucusunun belgesinde `PermitOpen` geçmez, `/usr/sbin/nologin` de yoktur. Orada kısıtı kendiniz sınayın: danışman
+  hesabıyla DB portuna tünel açmayı deneyin, reddedilmelidir. Sınayamıyorsanız 2. yolu seçin.
+
+### İnternetsiz makineye kurulum
+
+Paketleri internete açık, **aynı işletim sistemi ve aynı Python sürümü** olan bir makinede toplayın. Köşeli ayraçta yalnızca
+gereken sürücüler yazılır (`postgres`, `trino`, `mssql`, `oracle`):
+
+```powershell
+python -m pip wheel --wheel-dir paketler ".[postgres,keyring]"      # depo klasöründe
+```
+
+`paketler` klasörünü ve `config.example.yaml` dosyasını sunucuya taşıyın, sanal ortamı sunucuda oluşturun:
+
+```powershell
+python -m venv C:\dwh-guard\venv
+C:\dwh-guard\venv\Scripts\python.exe -m pip install --no-index --find-links paketler "dwh-guard-mcp[postgres,keyring]"
+```
+
+`--no-index` eksik paketi internette aramaz, hata verir. SQL Server için Microsoft ODBC sürücüsü ayrıca kurulur.
+
+Container kullanılıyorsa imaj dosya olarak taşınır: `docker save -o dwh-guard.tar dwh-guard-mcp`, sunucuda
+`docker load -i dwh-guard.tar`.
+
+### Windows'ta arka planda çalıştırma
+
+Windows'un Görev Zamanlayıcı'sı yeterlidir; ek bir hizmet aracı gerekmez. Aşağıdaki örnekte her şey `C:\dwh-guard` klasöründedir ve
+hizmet hesabının adı `dwhguard`'dır. Hesap yönetici olmamalı, "Toplu iş olarak oturum aç" hakkı bulunmalıdır. Komutları yönetici
+PowerShell'inde çalıştırın.
+
+1. Klasörü yalnızca sistem, yöneticiler ve hizmet hesabı okuyabilsin:
+   ```powershell
+   New-Item -ItemType Directory -Force C:\dwh-guard\logs
+   icacls C:\dwh-guard /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "dwhguard:(OI)(CI)M"
+   ```
+2. DB parolasını **hizmet hesabının** parola kasasına yazın; kasa kullanıcıya özeldir. Kayıt adı config'teki `credentials.keyring_service` ile aynı olmalıdır:
+   ```powershell
+   runas /user:dwhguard "C:\dwh-guard\venv\Scripts\python.exe -m keyring set dwh-guard-satis ai_readonly"
+   ```
+3. Görevi kaydedin:
+   ```powershell
+   $hesap = Get-Credential dwhguard
+   $komut = '/c ""C:\dwh-guard\venv\Scripts\python.exe" -m dwh_guard.server --config C:\dwh-guard\config.yaml --transport http --host 127.0.0.1 --port 8765 2>> C:\dwh-guard\logs\server.log"'
+   $eylem = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument $komut -WorkingDirectory 'C:\dwh-guard'
+   $ayar = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1)
+   Register-ScheduledTask -TaskName 'dwh-guard' -Action $eylem -Trigger (New-ScheduledTaskTrigger -AtStartup) -Settings $ayar `
+     -User $hesap.UserName -Password $hesap.GetNetworkCredential().Password
+   Start-ScheduledTask -TaskName 'dwh-guard'
+   ```
+4. Denetleyin: `Invoke-RestMethod http://127.0.0.1:8765/health` yanıtı `ok` olmalıdır. Olmazsa neden `logs\server.log` dosyasındadır.
+
+- **`-ExecutionTimeLimit` sıfır kalmalıdır.** Varsayılan sınır 72 saattir; yazılmazsa sunucu üç gün sonra kapanır.
+- **Port açılacaksa** (1. ve 2. durum) komutta `--host 0.0.0.0 --ssl-certfile … --ssl-keyfile …` kullanın ve portu yalnızca danışmanın
+  VPN segmentine açın:
+  ```powershell
+  New-NetFirewallRule -DisplayName 'dwh-guard' -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress 192.0.2.0/24 -Action Allow   # kendi VPN segmentiniz
+  ```
+- **İzleme paneli** ayrı bir görevdir: aynı komutta modül `dwh_guard.panel`, port `8766` olur, `--transport http` yazılmaz.
+
 ## Müşteri ortamına kurulum (kontrol listesi)
 
 **Müşteri tarafı**
-1. dwh-guard için bir VM ya da container açın. Bu makine DB'ye erişebilmeli.
+1. dwh-guard için bir VM ya da container açın. Bu makine DB'ye erişebilmeli. VM yoksa ya da port açılamıyorsa: [Nereye kurulur?](#nereye-kurulur)
 2. DB kullanıcısı `ai_readonly` olmalı: yalnızca `SELECT` yetkisi, yalnızca izinli şemalar. Mümkünse PII kolonlarına yetki vermeyin ya da maskeli view'lar üzerinden çalışın.
 3. `config.example.yaml` dosyasını kopyalayın ve doldurun. DB URL ile tokenlar ortam değişkeninden okunur. Her danışmana ayrı token verin; etiketi denetim kaydında görünür. Süre ve bağlantı yetkisi: [Birden çok veritabanı ve danışman erişimleri](#birden-çok-veritabanı-ve-danışman-erişimleri).
    Config hatalıysa sunucu ve panel başlamaz: tanınmayan ya da iki kez yazılmış anahtar, liste olması gereken yerde düz metin, boş `allowed_schemas` ve hiç PII kuralı olmaması hatadır. Bilinçli istisnalar açıkça yazılır: `database.allow_all_schemas: true`, `pii.allow_no_pii_rules: true`. Token'da `allowed_schemas: []` hiçbir şemaya izin vermez.
@@ -889,7 +1015,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2383 test (+21 Trino, +183 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2384 test (+21 Trino, +183 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, yönetim, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

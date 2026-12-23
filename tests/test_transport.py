@@ -176,3 +176,33 @@ def test_http_rate_limit_and_token_schema_rbac(demo_path, tmp_path):
     finally:
         proc.terminate()
         proc.wait(5)
+
+
+def test_ssh_tunnel_address_must_be_allowed(demo_path, tmp_path):
+    """README "Jump server: SSH tüneli": tünelden gelen istek Host olarak laptoptaki yerel adresi taşır."""
+    from starlette.testclient import TestClient
+    from dwh_guard.audit import AuditLog
+    from dwh_guard.config import Config
+    from dwh_guard.server import build_http_app, build_server
+
+    def status(allowed, host):
+        cfg_file = tmp_path / "config.yaml"
+        cfg_file.write_text(json.dumps({
+            "database": {"url": f"sqlite:///{demo_path.as_posix()}", "allowed_schemas": ["main"], "default_schema": "main"},
+            "pii": {"column_patterns": ["tckn"]}, "audit": {"path": (tmp_path / "audit.jsonl").as_posix()},
+            "http": {"tokens": [{"label": "d1", "token": "tok-tunel"}], "allowed_hosts": allowed},
+            "workspace": {"enabled": True}}), encoding="utf-8")
+        cfg = Config.load(str(cfg_file))
+        audit = AuditLog(cfg.audit_log)
+        app = build_http_app(cfg, build_server(cfg, audit=audit), audit, "127.0.0.1")
+        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+        with TestClient(app, base_url=f"http://{host}") as c:
+            mcp = c.post("/mcp", json=init, headers={"Authorization": "Bearer tok-tunel",
+                                                     "Accept": "application/json, text/event-stream"})
+            return int(mcp.status_code), int(c.get("/giris").status_code)
+
+    kurum, tunel = "dwh-guard.musteri.local:8765", "127.0.0.1:8765"
+    assert status([kurum], tunel) == (421, 421)
+    assert status([kurum, tunel], tunel) == (200, 200)
+    assert status([kurum, tunel], "127.0.0.1:9999") == (421, 421)      # tünelde başka yerel port

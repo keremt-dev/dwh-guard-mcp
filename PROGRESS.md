@@ -5,6 +5,21 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-23 — README: nereye kurulur, jump server, internetsiz kurulum, Windows'ta arka planda çalıştırma
+
+**Neden:** kurulum listesi "bir VM açın" diyordu; veritabanına yalnızca jump server'dan erişilen müşteride ne yapılacağı yazmıyordu.
+
+- **Kurulum yeri tablosu:** altı durum ve her birinin çözümü. Laptopa kurulum yazıldı ama en zayıf seçenek olarak: parola laptopta
+  durur ve ağ sınırı yoktur.
+- **SSH tüneli:** gerçek OpenSSH 10.2 sunucusuyla (Podman'ın Linux makinesi) denendi. `allowed_hosts` tünelin yerel adresini
+  içermezse istek 421 alır; bunun testi yoktu, eklendi. Yalnızca `PermitOpen` yetmez: OpenSSH belgesi, kabuğu açık kullanıcının
+  kısıtı aşabileceğini söyler. Bu yüzden örnekte kabuk da kapalıdır.
+- **İnternetsiz kurulum:** paket klasörü üretilip temiz bir sanal ortama `--no-index` ile kuruldu, sunucu oradan başlatıldı.
+- **Windows:** ek hizmet aracı yerine Görev Zamanlayıcı seçildi, yeni bir bağımlılık getirmez. Varsayılan 72 saat sınırı sunucuyu
+  kapatırdı; örnek onu kaldırır.
+- **Doğrulanmayan:** görev bu makineye kaydedilmedi (tanım bellekte kuruldu, komut satırı ayrıca çalıştırıldı); hizmet hesabının
+  parola kasasını görevden okuması, Windows OpenSSH sunucusunda `PermitOpen` ve gerçek bir müşteri VPN'i denenmedi.
+
 ## 2026-12-23 — Yetki denetimi PostgreSQL'de uygulamanın kendi sürücüsüyle: dört yanlış "uygun" düzeltildi
 
 PostgreSQL sorguları daha önce yalnızca psql ile sınanmıştı. `psycopg` ile kitin tamamı ve 17 ayrı kullanıcıyla yetki durumları koştu.
