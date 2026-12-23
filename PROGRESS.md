@@ -5,6 +5,26 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-23 — Yetki denetimi gerçek SQL Server ve Oracle'da: altı yanlış "uygun" düzeltildi
+
+Önceki aşamada yalnızca sahte yanıtlarla sınanan sorgular SQL Server 2022 ve Oracle Database Free 23.26 container'larında, her biri
+ayrı bir kullanıcı olan 17 + 14 yetki durumuyla çalıştırıldı. Durumlar kitlerde kalıcı testtir (`test_permission_states`).
+
+- **SQL Server'da dört yetki görünmüyordu, kullanıcı "yazamıyor" sayılıyordu:** başka kullanıcıya bürünme (`IMPERSONATE ON USER`),
+  başka oturuma bürünme (`sa` dahil), bir role üye ekleme (`ALTER ON ROLE`) ve sıra (sequence) değiştirme. `fn_my_permissions`
+  yalnızca veritabanı ve sunucu düzeyini listeler, tek tek kimlikler üzerindeki yetkiyi göstermez. Artık hepsi "engel"dir.
+- **Oracle'da iki yetki görünmüyordu:** başka kullanıcı adına bağlanma (`GRANT CONNECT THROUGH`) ve bir sistem paketine doğrudan
+  verilen `EXECUTE` (ör. `DBMS_AQADM`). İkisi de "belirlenemedi"dir: yazma ihtimali var, ama katalogdan kesinleşmiyor.
+- Turkish_CI_AS sıralamalı veritabanında `DIM` şeması bulunuyor. Önerilen yetki komutları iki motorda da çalıştırıldı ve kullanıcı
+  "uygun"a döndü.
+- Yönetimden eklenen SQL Server ve Oracle bağlantıları çalışan MCP sunucusunda aynı anda kullanıldı. Motorun hata mesajına yazdığı
+  hücre değeri yanıtta ve kayıtta gizlendi.
+- **İşe yaramayan:** SQL Server kiti varsayılan 51433 portuyla açılmadı; port o anda Windows'un ayırdığı aralıktaydı. `-Port 14330` yetti.
+- **Ders:** sahte yanıt yalnızca sorulan soruyu sınar; hiç sorulmayan yetki ancak gerçek kullanıcıyla ortaya çıkar.
+- **Doğrulanmadı:** bu makinede ODBC Driver 17 var; yönetimin kullandığı Driver 18 bağlantı satırı ve sertifika denetimi denenmedi.
+
+---
+
 ## 2026-12-22 — Web arayüzü 4/4: yönetim uygulaması
 
 Bağlantı listesi, dört adımlı bağlantı ekleme, danışman erişimi verme ve iptal, değişiklik kaydı. Ayrı süreç (`dwh_guard.admin`),

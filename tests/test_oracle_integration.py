@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from container_common import GuardContract, Kit, load_env, load_kit_config, require_local_host
+from container_common import GuardContract, Kit, assert_value_errors_are_masked, load_env, load_kit_config, permission_items, require_local_host
 
 HOST = os.environ.get("ORACLE_TEST_HOST")
 PORT = int(os.environ.get("ORACLE_TEST_PORT", "51521"))
@@ -279,3 +279,98 @@ class TestOracle(GuardContract):
             with db.engine.connect() as c:
                 c.exec_driver_sql("DROP TABLE dwh.parse_kontrol PURGE")
         assert not _table_exists(db, "parse_kontrol")
+
+
+def test_value_errors_from_the_engine_are_masked(kit):
+    assert_value_errors_are_masked(kit, "SELECT SUM(TO_NUMBER(sehir)) AS n FROM dwh.musteri",
+                                   "SELECT MAX(TO_DATE(sehir, 'YYYY-MM-DD')) AS n FROM dwh.musteri")
+
+
+# ---------------------------------------------------------------- yönetim: yetki durumları gerçek sunucuda
+_ORA_CASES = {     # ad: (yetki komutları, "yazma" maddesinin beklenen durumu)
+    "temiz": ([], "uygun"),
+    "tablo": (["GRANT INSERT ON dwh.siparis TO {u}"], "engel"),
+    "kolon": (["GRANT UPDATE (sehir) ON dwh.musteri TO {u}"], "engel"),
+    "rol": (["GRANT DELETE ON dwh.siparis TO yd_grup", "GRANT yd_grup TO {u}"], "engel"),
+    "pasif_rol": (["GRANT yd_grup TO {u}", "ALTER USER {u} DEFAULT ROLE NONE"], "belirsiz"),
+    "sistem": (["GRANT INSERT ANY TABLE TO {u}"], "engel"),
+    "ddl": (["GRANT CREATE TABLE TO {u}"], "engel"),
+    "sema_yazma": (["GRANT INSERT ANY TABLE ON SCHEMA dwh TO {u}"], "engel"),
+    "kendi_tablosu": (["CREATE TABLE {u}.kendi (id NUMBER)"], "engel"),
+    "sira": (["GRANT ALTER ON dwh.yd_sira TO {u}"], "engel"),
+    "yordam": (["GRANT EXECUTE ON dwh.yd_sil TO {u}"], "belirsiz"),
+    "sistem_paketi": (["GRANT EXECUTE ON sys.dbms_aqadm TO {u}"], "belirsiz"),
+    "vekil": (["ALTER USER dwh GRANT CONNECT THROUGH {u}"], "belirsiz"),
+    "sema_yordam": (["GRANT EXECUTE ANY PROCEDURE ON SCHEMA dwh TO {u}"], "engel"),
+}
+
+
+@pytest.fixture(scope="module")
+def permission_users(kit):
+    """Her yetki durumu için ayrı kullanıcı; hepsi yalnızca bu test container'ında. Dönen: (admin, url(ad))."""
+    import oracledb
+    import seed_oracle
+    from sqlalchemy.engine import make_url
+    env = load_env(KIT)
+    password = env["AI_READONLY_PASSWORD"]
+    admin = seed_oracle._connect(HOST, PORT, env)
+    extra = ("okur_hepsi", "okur_sema", "okumaz")
+
+    def run(*statements):
+        with admin.cursor() as cur:
+            for s in statements:
+                cur.execute(s)
+
+    def drop():
+        for s in (*(f"DROP USER yd_{n} CASCADE" for n in (*_ORA_CASES, *extra)), "DROP ROLE yd_grup", "DROP PROCEDURE dwh.yd_sil",
+                  "DROP SEQUENCE dwh.yd_sira", "DROP VIEW dwh.musteri_acik", "DROP VIEW dwh.v_aktif_musteri_acik"):
+            try:
+                run(s)
+            except oracledb.DatabaseError as e:
+                if not any(code in str(e) for code in ("ORA-01918", "ORA-01919", "ORA-04043", "ORA-02289", "ORA-00942")):
+                    raise                                  # bu kodlar "zaten yok" demektir
+    drop()
+    run("CREATE ROLE yd_grup", "CREATE SEQUENCE dwh.yd_sira",
+        "CREATE PROCEDURE dwh.yd_sil AS BEGIN DELETE FROM dwh.siparis WHERE 1 = 0; END;")
+    for name in (*_ORA_CASES, *extra):
+        u = f"yd_{name}"
+        run(f'CREATE USER {u} IDENTIFIED BY "{password}" DEFAULT TABLESPACE {seed_oracle.TABLESPACE} QUOTA 1M ON {seed_oracle.TABLESPACE}',
+            f"GRANT CREATE SESSION TO {u}")
+        if name not in extra:
+            run(*(f"GRANT SELECT ON dwh.{t} TO {u}" for t in ("musteri", "siparis", "urun", "v_aktif_musteri")))
+        run(*(g.format(u=u) for g in _ORA_CASES.get(name, ([], ""))[0]))
+    run("GRANT SELECT ANY TABLE TO yd_okur_hepsi", "GRANT SELECT ANY TABLE ON SCHEMA dwh TO yd_okur_sema")
+    base = make_url(kit.cfg.db_url)
+
+    def url(name):
+        return base.set(username=f"yd_{name}", password=password).render_as_string(hide_password=False)
+    yield run, url
+    drop()
+    admin.close()
+
+
+@pytest.mark.parametrize("name", _ORA_CASES)
+def test_permission_states(kit, permission_users, name):
+    _, url = permission_users
+    items, _ = permission_items(kit.cfg, url(name))
+    assert items["yazma"]["durum"] == _ORA_CASES[name][1], items
+    assert "okunamadı" not in str(items), items
+    assert items["pii"]["durum"] in ("dikkat", "belirsiz") and items["genel"] != "uygun"
+
+
+def test_read_privileges_beyond_tables(kit, permission_users):
+    """Sistem ve şema düzeyindeki okuma yetkisi "uygun" gösterilmez; hiç yetkisi olmayan kullanıcı da öyle."""
+    _, url = permission_users
+    every, schema, none = (permission_items(kit.cfg, url(n))[0] for n in ("okur_hepsi", "okur_sema", "okumaz"))
+    assert every["pii"]["durum"] == "dikkat", every
+    assert schema["pii"]["durum"] in ("dikkat", "belirsiz") and schema["sema"]["durum"] != "uygun", schema
+    assert none["pii"]["durum"] == "belirsiz" and none["yazma"]["durum"] == "uygun", none
+
+
+def test_suggested_commands_lead_to_clean_result(kit, permission_users):
+    """Ekranda gösterilen komutlar yöneticiyle çalıştırılınca aynı kullanıcı kişisel veri kolonlarını okuyamaz."""
+    run, url = permission_users
+    _, commands = permission_items(kit.cfg, url("temiz"))
+    run(*[s for s in "\n".join(x for x in commands.splitlines() if not x.startswith("--")).split(";") if s.strip()])
+    items, _ = permission_items(kit.cfg, url("temiz"))
+    assert items["yazma"]["durum"] == items["pii"]["durum"] == items["genel"] == "uygun", items

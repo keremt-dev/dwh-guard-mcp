@@ -79,7 +79,7 @@ _MS = {
     "database": "SELECT DISTINCT permission_name FROM sys.fn_my_permissions(NULL, 'DATABASE')",
     "server": "SELECT DISTINCT permission_name FROM sys.fn_my_permissions(NULL, 'SERVER')",
     "tables": f"""SELECT s.name + '.' + o.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
-        WHERE o.type IN ('U', 'V') AND {_MS_USER} AND 1 IN (
+        WHERE o.type IN ('U', 'V', 'SO') AND {_MS_USER} AND 1 IN (
           HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'INSERT'), HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'UPDATE'),
           HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'DELETE'), HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'ALTER'))
         UNION SELECT s.name + '.' + o.name FROM sys.columns c JOIN sys.objects o ON o.object_id = c.object_id
@@ -88,6 +88,13 @@ _MS = {
     "create": f"""SELECT 'şema ' + s.name FROM sys.schemas s WHERE {_MS_USER} AND 1 IN (
           HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'ALTER'), HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'INSERT'),
           HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'UPDATE'), HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', 'DELETE'))""",
+    # Yazabilen bir kimliğe geçme yolları: EXECUTE AS ya da kendini bir role ekleme. fn_my_permissions bunları göstermez
+    "users": """SELECT CASE type WHEN 'R' THEN 'rol ' ELSE 'kullanıcı ' END + name FROM sys.database_principals
+        WHERE (type = 'R' AND HAS_PERMS_BY_NAME(QUOTENAME(name), 'ROLE', 'ALTER') = 1)
+           OR (type <> 'R' AND name <> USER_NAME() AND HAS_PERMS_BY_NAME(QUOTENAME(name), 'USER', 'IMPERSONATE') = 1)""",
+    "logins": """SELECT CASE type WHEN 'R' THEN 'sunucu rolü ' ELSE 'oturum ' END + name FROM sys.server_principals
+        WHERE (type = 'R' AND HAS_PERMS_BY_NAME(QUOTENAME(name), 'SERVER ROLE', 'ALTER') = 1)
+           OR (type <> 'R' AND name <> SUSER_NAME() AND HAS_PERMS_BY_NAME(QUOTENAME(name), 'LOGIN', 'IMPERSONATE') = 1)""",
     "definer": f"""SELECT s.name + '.' + o.name FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
         WHERE o.type IN ('P', 'PC', 'X') AND {_MS_USER} AND HAS_PERMS_BY_NAME({_MS_OBJ}, 'OBJECT', 'EXECUTE') = 1""",
 }
@@ -114,7 +121,8 @@ _ORA = {
           WHERE p.privilege IN ('INSERT', 'UPDATE') AND {_ORA_MINE} AND p.table_schema {_ORA_USER}
         UNION SELECT USER || '.' || table_name FROM user_tables""",
     "definer": f"""SELECT DISTINCT p.table_schema || '.' || p.table_name FROM all_tab_privs p
-          WHERE p.privilege = 'EXECUTE' AND {_ORA_MINE} AND p.table_schema {_ORA_USER}""",
+          WHERE p.privilege = 'EXECUTE' AND {_ORA_MINE} AND (p.table_schema {_ORA_USER} OR p.grantee <> 'PUBLIC')""",
+    "proxies": "SELECT client FROM user_proxies",
     "disabled_roles": "SELECT granted_role FROM user_role_privs WHERE granted_role NOT IN (SELECT role FROM session_roles)",
 }
 # ---------------------------------------------------------------- Trino
@@ -315,6 +323,8 @@ def _write_access(db: Database, cfg: Config) -> dict:
             unknown += [f"tanınmayan yetki: {p}" for p in others]
         add("yazma yetkisi", "tables")
         add("şema üzerinde yetki", "create")
+        add("başka kimliğe geçme", "users")
+        add("başka oturuma geçme", "logins")
         if others := names("databases"):
             unknown.append(f"aynı sunucudaki başka veritabanlarına erişim: {_shown(others)}")
     else:
@@ -326,6 +336,7 @@ def _write_access(db: Database, cfg: Config) -> dict:
         unknown += [f"tanınmayan yetki: {p}" for p in others]
         add("yazma yetkisi ya da kendi tablosu", "tables")
         unknown += [f"etkin olmayan rol: {r}" for r in names("disabled_roles")]
+        unknown += [f"adına bağlanabildiği kullanıcı: {c}" for c in names("proxies")]
     if found:
         return _item(BLOCK, "Kullanıcı yazabiliyor", f"{user}: " + "; ".join(found))
     if definer := names("definer"):

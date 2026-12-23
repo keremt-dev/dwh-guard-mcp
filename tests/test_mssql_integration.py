@@ -14,7 +14,7 @@ from urllib.parse import quote_plus
 
 import pytest
 
-from container_common import GuardContract, Kit, ipv4_loopback, load_env, load_kit_config, require_local_host
+from container_common import GuardContract, Kit, assert_value_errors_are_masked, ipv4_loopback, load_env, load_kit_config, permission_items, require_local_host
 
 HOST = os.environ.get("MSSQL_TEST_HOST")
 PORT = int(os.environ.get("MSSQL_TEST_PORT", "51433"))
@@ -246,3 +246,101 @@ class TestMssql(GuardContract):
         finally:
             admin.dispose()
         assert kit.call("validate_sql", {"sql": "SELECT COUNT(*) FROM dwh.musteri"})["derleme"] == "OK"
+
+
+def test_value_errors_from_the_engine_are_masked(kit):
+    assert_value_errors_are_masked(kit, "SELECT SUM(CAST(sehir AS INT)) AS n FROM dwh.musteri",
+                                   "SELECT MAX(CAST(sehir AS DATE)) AS n FROM dwh.musteri")
+
+
+# ---------------------------------------------------------------- yönetim: yetki durumları gerçek sunucuda
+_MS_CASES = {      # ad: (yetki komutları, "yazma" maddesinin beklenen durumu)
+    "temiz": ([], "uygun"),
+    "tablo": (["GRANT INSERT ON dwh.siparis TO {u}"], "engel"),
+    "sema": (["GRANT DELETE ON SCHEMA::dwh TO {u}"], "engel"),
+    "sema_degistir": (["GRANT ALTER ON SCHEMA::dwh TO {u}"], "engel"),
+    "sabit_rol": (["ALTER ROLE db_datawriter ADD MEMBER {u}"], "engel"),
+    "sahip": (["ALTER ROLE db_owner ADD MEMBER {u}"], "engel"),
+    "rol_kolon": (["CREATE ROLE yd_grup", "GRANT UPDATE ON dwh.musteri (sehir) TO yd_grup", "ALTER ROLE yd_grup ADD MEMBER {u}"], "engel"),
+    "db_onekli_sema": (["GRANT INSERT ON db_stage.yukleme TO {u}"], "engel"),
+    "ddl": (["GRANT CREATE TABLE TO {u}"], "engel"),
+    "sunucu": (["USE master; GRANT ALTER ANY LOGIN TO {u}"], "engel"),
+    "burunme": (["GRANT IMPERSONATE ON USER::yd_yazici TO {u}"], "engel"),
+    "oturum_burunme": (["USE master; GRANT IMPERSONATE ON LOGIN::sa TO {u}"], "engel"),
+    "rol_yonetimi": (["GRANT ALTER ON ROLE::yd_yazan TO {u}"], "engel"),
+    "sira": (["GRANT UPDATE ON dwh.yd_sira TO {u}"], "engel"),
+    "yordam": (["GRANT EXECUTE ON dwh.yd_sil TO {u}"], "belirsiz"),
+    "sema_yordam": (["GRANT EXECUTE ON SCHEMA::dwh TO {u}"], "belirsiz"),
+    "baska_vt": (["USE yd_arsiv; CREATE USER {u} FOR LOGIN {u}; ALTER ROLE db_datawriter ADD MEMBER {u}"], "belirsiz"),
+}
+
+
+@pytest.fixture(scope="module")
+def permission_users(kit):
+    """Her yetki durumu için ayrı oturum; hepsi yalnızca bu test container'ında. Dönen: (admin, url(ad, veritabanı))."""
+    import seed_mssql
+    from sqlalchemy.engine import make_url
+    env = load_env(KIT)
+    password = env["AI_READONLY_PASSWORD"]
+    admin = seed_mssql._connect(HOST, PORT, env, seed_mssql.DATABASE)
+
+    def run(*statements):
+        for s in statements:
+            admin.execute(s)
+            admin.execute(f"USE {seed_mssql.DATABASE}")
+
+    def drop():
+        # ODBC havuzu kapatılan bağlantıyı açık tutar; açık oturumu olan veritabanı ve oturum adı silinemez
+        for (sid,) in admin.execute("SELECT session_id FROM sys.dm_exec_sessions WHERE login_name LIKE 'yd[_]%'").fetchall():
+            admin.execute(f"KILL {int(sid)}")
+        run("IF DB_ID('yd_arsiv') IS NOT NULL DROP DATABASE yd_arsiv", "IF DB_ID('yd_turkce') IS NOT NULL "
+            "BEGIN ALTER DATABASE yd_turkce SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE yd_turkce END",
+            "DROP PROCEDURE IF EXISTS dwh.yd_sil", "DROP SEQUENCE IF EXISTS dwh.yd_sira", "DROP TABLE IF EXISTS db_stage.yukleme",
+            "DROP SCHEMA IF EXISTS db_stage")
+        for name in (*_MS_CASES, "turkce"):
+            run(f"DROP USER IF EXISTS yd_{name}", f"IF SUSER_ID('yd_{name}') IS NOT NULL DROP LOGIN yd_{name}")
+        run("DROP ROLE IF EXISTS yd_grup", "DROP ROLE IF EXISTS yd_yazan", "DROP USER IF EXISTS yd_yazici")
+    drop()
+    run("CREATE DATABASE yd_arsiv", "CREATE DATABASE yd_turkce COLLATE Turkish_CI_AS", "CREATE SCHEMA db_stage",
+        "CREATE TABLE db_stage.yukleme (id INT)", "CREATE SEQUENCE dwh.yd_sira START WITH 1",
+        "CREATE PROCEDURE dwh.yd_sil AS DELETE FROM dwh.siparis WHERE 1 = 0",
+        "CREATE ROLE yd_yazan", "GRANT INSERT ON dwh.siparis TO yd_yazan", "CREATE USER yd_yazici WITHOUT LOGIN", "ALTER ROLE db_datawriter ADD MEMBER yd_yazici")
+    for name, (grants, _) in _MS_CASES.items():
+        u = f"yd_{name}"
+        run(f"CREATE LOGIN {u} WITH PASSWORD = '{password}', CHECK_POLICY = OFF", f"CREATE USER {u} FOR LOGIN {u}",
+            f"GRANT SELECT ON SCHEMA::dwh TO {u}", *(g.format(u=u) for g in grants))
+    base = make_url(kit.cfg.db_url)
+
+    def url(name, database=seed_mssql.DATABASE):
+        return base.set(username=f"yd_{name}", password=password, database=database).render_as_string(hide_password=False)
+    yield run, url, password
+    drop()
+    admin.close()
+
+
+@pytest.mark.parametrize("name", _MS_CASES)
+def test_permission_states(kit, permission_users, name):
+    _, url, _ = permission_users
+    items, _ = permission_items(kit.cfg, url(name))
+    assert items["yazma"]["durum"] == _MS_CASES[name][1], items
+    assert "okunamadı" not in str(items), items
+    assert items["pii"]["durum"] == "dikkat" and items["genel"] != "uygun"
+
+
+def test_suggested_commands_lead_to_clean_result(kit, permission_users):
+    """Ekranda gösterilen komutlar yöneticiyle çalıştırılınca aynı kullanıcı "uygun" olur ve gerçekten okuyamaz."""
+    run, url, _ = permission_users
+    _, commands = permission_items(kit.cfg, url("temiz"))
+    run(*[s for s in "\n".join(x for x in commands.splitlines() if not x.startswith("--")).split(";") if s.strip()])
+    items, _ = permission_items(kit.cfg, url("temiz"))
+    assert items["genel"] == "uygun", items
+
+
+def test_turkish_collation_does_not_hide_schema(kit, permission_users):
+    """Turkish_CI_AS'ta LOWER('DIM') = 'dım'; şema yine de bulunmalı."""
+    run, url, password = permission_users
+    run(f"CREATE LOGIN yd_turkce WITH PASSWORD = '{password}', CHECK_POLICY = OFF", "USE yd_turkce; EXEC('CREATE SCHEMA DIM')",
+        "USE yd_turkce; CREATE TABLE DIM.MUSTERI (ID INT, TCKN VARCHAR(11)); CREATE USER yd_turkce FOR LOGIN yd_turkce; "
+        "GRANT SELECT ON SCHEMA::DIM TO yd_turkce")
+    items, _ = permission_items(kit.cfg, url("turkce", "yd_turkce"), ("dim",))
+    assert items["pii"]["durum"] == "dikkat" and items["sema"]["durum"] == "uygun", items
