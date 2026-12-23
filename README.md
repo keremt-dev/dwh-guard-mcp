@@ -270,8 +270,8 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 | SQLite | `sqlite:///` (yerleşik) | `EXPLAIN QUERY PLAN` | Her test koşusunda uçtan uca |
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
 | PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN (COSTS OFF)` | Container'da uçtan uca (PostgreSQL 17, 36 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
-| SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 39 test); birim testleri (sahte bağlantı) her koşuda |
-| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 39 test); birim testleri (sahte bağlantı) her koşuda |
+| SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 64 test); birim testleri (sahte bağlantı) her koşuda |
+| Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 60 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
 | BigQuery | `bigquery://` | Yok (`validate_sql` yalnızca sözdizimi ve run_check uyumunu söyler) | Test edilmedi |
 
@@ -358,7 +358,7 @@ PostgreSQL kuralları PostgreSQL 17 container'ında guard'sız kontrol sorgular�
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-17, Podman 5.8.10):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 36, SQL Server 2022 (`mssql/server:2022-latest`) üzerinde 39, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 39 entegrasyon testinin tamamı geçti. Sonradan eklenen `test_web_browse_and_profile_table` (çalışma alanının tablo listesi ve boş oranı) bu üç veritabanında henüz koşulmadı; SQLite'ta ve Trino 484'te geçti.
+> **Durum (2026-12-17, Podman 5.8.10):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 36, SQL Server 2022 (`mssql/server:2022-latest`) üzerinde 39, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 39 entegrasyon testinin tamamı geçti. Sonradan eklenen `test_web_browse_and_profile_table` (çalışma alanının tablo listesi ve boş oranı) PostgreSQL'de henüz koşulmadı; diğerlerinde geçti. 2026-12-23'te yetki durumlarıyla birlikte SQL Server'da 64, Oracle'da 60 test geçti.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -700,9 +700,12 @@ ssh -L 8767:127.0.0.1:8767 kullanici@dwh-guard-sunucusu
   | Motor | Yazma yetkisi | Kişisel veri kolonunu okuma |
   |---|---|---|
   | PostgreSQL | kesin; sahibinin yetkisiyle çalışan fonksiyon çağrılabiliyorsa "belirlenemedi" | kolon düzeyinde kesin |
-  | SQL Server | kesin; çalıştırılabilir yordam, tanınmayan yetki ya da aynı sunucuda başka bir veritabanına erişim varsa "belirlenemedi" | kolon düzeyinde kesin |
-  | Oracle | kesin; çalıştırılabilir paket ya da etkin olmayan rol varsa "belirlenemedi" | tablo düzeyinde (Oracle'da kolon SELECT yetkisi yoktur) |
+  | SQL Server | kesin (başka kullanıcıya bürünme ve role üye ekleme yetkisi de yazma sayılır); çalıştırılabilir yordam, tanınmayan yetki ya da aynı sunucuda başka bir veritabanına erişim varsa "belirlenemedi" | kolon düzeyinde kesin |
+  | Oracle | kesin; çalıştırılabilir paket, etkin olmayan rol ya da başka kullanıcı adına bağlanma (proxy) yetkisi varsa "belirlenemedi" | tablo düzeyinde (Oracle'da kolon SELECT yetkisi yoktur) |
   | Trino | "belirlenemedi": erişim kuralları katalogda görünmez, Trino yöneticisiyle doğrulayın | "belirlenemedi" |
+
+  SQL Server bağlantısı yönetimden eklenirken ODBC Driver 18 gerekir (şifreleme varsayılan olarak açıktır). Driver 17 yalnızca
+  config.yaml'daki bağlantılarda kullanılabilir.
 
 - **Buradan eklenemeyenler:** özel sertifika otoritesi, HTTPS'siz Trino, birden çok katalog gibi sürücü ayarları isteyen bağlantılar
   config.yaml'a yazılır.
@@ -850,7 +853,7 @@ güvenlik filtresinin araç çağrısından önce reddettiği koşular ayrı say
 
 ## Bilinen sınırlamalar / üretim öncesi yapılacaklar
 
-- **DB hata mesajları kısaltılır.** Mesajdaki tırnaklı metin, gönderilen SQL'de geçen bir ad değilse gizlenir; sonrasında tanınmayan bir sözcük varsa mesajın kalanı da atılır. Trino'nun değeri tırnaksız yazdığı cast ve fonksiyon hatalarında iki noktadan sonrası hiç gösterilmez. Mesaj biçimleri sürücü belgelerine ve Trino kaynağına göre yazıldı; SQL Server ve Oracle'dan gelen gerçek değer hatalarıyla denenmedi.
+- **DB hata mesajları kısaltılır.** Mesajdaki tırnaklı metin, gönderilen SQL'de geçen bir ad değilse gizlenir; sonrasında tanınmayan bir sözcük varsa mesajın kalanı da atılır. Trino'nun değeri tırnaksız yazdığı cast ve fonksiyon hatalarında iki noktadan sonrası hiç gösterilmez. Mesaj biçimleri sürücü belgelerine ve Trino kaynağına göre yazıldı; SQL Server ve Oracle'da sayı ve tarih dönüşümü hataları gerçek sunucuda sınandı.
 - **Gerçek veritabanı testleri:** SQLite ve Trino 484 (memory katalog, dosya tabanlı erişim kuralları) ile uçtan uca test edildi. Gerçek bir Iceberg DWH'ına salt-okuma metadata keşfi yapıldı; orada henüz veri sorgusu (profil/run_check) çalıştırılmadı. Ranger/OPA ile yetkilendirme henüz test edilmedi. PostgreSQL 17, SQL Server 2022 ve Oracle Database Free 23.26 container'da uçtan uca test edildi (bkz. [Desteklenen veritabanları](#desteklenen-veritabanları)); bunlar boş birer test container'ıdır, gerçek bir kurulumun yetki ve nesne yapısını temsil etmez. MySQL, Snowflake ve BigQuery hiç test edilmedi.
 - **PII tespiti kolon adına dayanır.** Türkçe harf, aksan ve ayraç farkı eşleşmeyi bozmaz: `DOĞUM_TARİHİ` ve `Doğum Tarihi`, `dogum` desenine uyar. Deseni kaçıran bir kolon (ör. `kimlik`) PII sayılmaz. Bu durumda çıkış maskeleme ve metin gizleme devreye girer, ama asıl çözüm `pii.columns` listesi ve DB yetkileridir. `dwh_kesif.py --pii-oner` listeyi hazırlamaya yardım eder; yine de ada ve tipe bakan bir tahmindir, kolonun içeriğini görmez.
 - **Çıkış maskeleme ve istem DLP'si (`masking.py`) biçime dayalıdır.** Yakalananlar: TCKN, IBAN, kart, e-posta, telefon; etiketli VKN, araç plakası ve pasaport no (`vkn: …`, `"vergi_no": …`, `plaka: 06 ABC 1234`, `pasaport no: U…`, dict anahtarı olarak da); bağlantı dizesi, `sk-`/`gh*_`/`AKIA`/Bearer, JWT, PEM özel anahtar bloğu, Google API anahtarı, Slack token'ı, Slack/Teams/Logic Apps webhook URL'leri, Azure `AccountKey`/`SharedAccessSignature`/`sig=` ve parola benzeri anahtar=değer çiftleri. Etiketsiz VKN, plaka ve pasaport bilinçli olarak maskelenmez: VKN sağlama basamağı rastgele 10 haneli sayıların ~%10'unda tutar (ID'ler, Unix zaman damgaları), plaka deseni ise `16 GB 2048` gibi teknik metinle çakışır. Ad-soyad, açık adres ve özel nitelikli veri gibi biçimi olmayan metinler regex ile yakalanmaz; istem DLP'sinde isteğe bağlı Türkçe NER katmanı (`DWH_GUARD_NER`) bunları sezgisel olarak yakalar. Araç çıktısında bu katman kullanılmaz: serbest metin kolonlarının değerleri zaten gizlenir.
@@ -886,7 +889,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2368 test (+21 Trino, +127 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2374 test (+21 Trino, +164 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, yönetim, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

@@ -84,6 +84,7 @@ def test_clean_user_is_ok(engine):
     ("postgresql", {"create": [("şema dwh",)]}),
     ("mssql", {"database": [("CONNECT",), ("INSERT",)]}), ("mssql", {"database": [("CONTROL",)]}), ("mssql", {"server": [("ALTER ANY LOGIN",)]}),
     ("mssql", {"database": [("CREATE TABLE",)]}), ("mssql", {"tables": [("dwh.siparis",)]}), ("mssql", {"create": [("şema dwh",)]}),
+    ("mssql", {"users": [("kullanıcı yazici",)]}), ("mssql", {"logins": [("oturum sa",)]}),
     ("oracle", {"system": [("CREATE SESSION",), ("CREATE TABLE",)]}), ("oracle", {"system": [("DELETE ANY TABLE",)]}),
     ("oracle", {"system": [("SYSDBA",)]}), ("oracle", {"tables": [("DWH.SIPARIS",)]}), ("trino", {"tables": [("dwh.siparis",)]}),
 ])
@@ -96,7 +97,7 @@ def test_any_write_access_blocks(engine, answers):
     ("trino", {}), ("trino", {"tables": RuntimeError("yok")}), ("postgresql", {"tables": RuntimeError("yetki yok")}), ("postgresql", {"definer": [("dwh.f",)]}),
     ("mssql", {"server": []}), ("mssql", {"database": []}), ("mssql", {"database": [("CONNECT",), ("EXECUTE",)]}), ("mssql", {"definer": [("dwh.p",)]}),
     ("mssql", {"server": [("CONNECT SQL",), ("YENI YETKI",)]}), ("oracle", {"disabled_roles": [("YAZAR",)]}), ("oracle", {"system": [("YENI YETKI",)]}),
-    ("oracle", {"definer": [("DWH.P",)]}),
+    ("oracle", {"definer": [("DWH.P",)]}), ("oracle", {"proxies": [("DWH",)]}),
 ])
 def test_uncertain_write_access_is_never_ok(engine, answers):
     items, state = run(engine, **answers)

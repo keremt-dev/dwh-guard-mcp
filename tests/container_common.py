@@ -152,6 +152,35 @@ def lower_keys(d: dict) -> dict:
     return {str(k).lower(): v for k, v in d.items()}
 
 
+def permission_items(cfg, url, wanted=("dwh",)) -> tuple[dict, str]:
+    """Verilen kullanıcıyla yetki denetimi: (madde adı -> madde, yetki komutları). Yalnızca katalog okunur."""
+    from dataclasses import replace
+
+    from dwh_guard import db_check
+    cfg = replace(cfg, db_url=str(url), allowed_schemas=list(wanted), default_schema=wanted[0], query_timeout_s=30)
+    db = db_check.open_db(cfg)
+    try:
+        cols = db_check.columns(db, cfg.allowed_schemas)
+        items = db_check.check(db, cfg, cols)
+        named = dict(zip(("baglanti", "yazma", "sema", "zaman", "pii"), items, strict=True))
+        return {**named, "genel": db_check.overall(items)}, db_check.commands(db, cfg, cols)
+    finally:
+        db.engine.dispose()
+
+
+def assert_value_errors_are_masked(kit, *queries) -> None:
+    """Motorun hata mesajına yazdığı hücre değeri yanıtta ve denetim kaydında görünmez."""
+    import demo_db
+    cities = {m[6] for m in demo_db.generate()[0] if m[6]}
+    log = Path(kit.cfg.audit_log)
+    before = len(log.read_text(encoding="utf-8")) if log.exists() else 0      # önceki testlerin izinli çıktıları sayılmaz
+    for sql in queries:
+        r = kit.check(sql)
+        assert r["durum"] == "HATA" and not [c for c in cities if c in str(r)], r
+    written = log.read_text(encoding="utf-8")[before:]
+    assert written.count("run_check") >= len(queries) and not [c for c in cities if c in written]
+
+
 class GuardContract:
     """Her veritabanı modülü bu sınıftan türetir ve modül kapsamlı bir `kit` fixture'ı sağlar."""
 
@@ -168,7 +197,7 @@ class GuardContract:
                 items = db_check.check(db, cfg, cols)
                 assert not [i for i in items if "Katalog okunamadı" in i["ayrinti"]], items
                 assert (items[1]["durum"] == db_check.BLOCK) is blocked, items
-                assert "tckn" in db_check.commands(db, cfg, cols)
+                assert "musteri" in db_check.commands(db, cfg, cols).lower()
             finally:
                 db.engine.dispose()
 
