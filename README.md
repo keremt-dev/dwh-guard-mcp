@@ -269,7 +269,7 @@ Lehçe, SQLAlchemy URL şemasından çıkarılır (`dwh_guard/config.py`); sür�
 |---|---|---|---|
 | SQLite | `sqlite:///` (yerleşik) | `EXPLAIN QUERY PLAN` | Her test koşusunda uçtan uca |
 | Trino | `trino://` (`trino[sqlalchemy]`) | `EXPLAIN (TYPE VALIDATE)` | Container'da uçtan uca (Trino 484), bkz. [Trino testi](#trino-testi) |
-| PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN (COSTS OFF)` | Container'da uçtan uca (PostgreSQL 17, 36 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
+| PostgreSQL | `postgresql+psycopg://` (`psycopg[binary]`) | `EXPLAIN (COSTS OFF)` | Container'da uçtan uca (PostgreSQL 17, 59 test), bkz. [container testleri](#postgresql-sql-server-ve-oracle-container-testleri) |
 | SQL Server | `mssql+pyodbc://` (`pyodbc` + ODBC Driver 17/18) | `SET SHOWPLAN_XML ON` … `OFF` | Container'da uçtan uca (SQL Server 2022, 64 test); birim testleri (sahte bağlantı) her koşuda |
 | Oracle | `oracle+oracledb://` (`oracledb`, thin kip) | `DBMS_SQL.PARSE` | Container'da uçtan uca (Oracle Database Free 23.26, 60 test); birim testleri (sahte bağlantı) her koşuda |
 | MySQL, Snowflake | `mysql://`, `snowflake://` | `EXPLAIN` | Test edilmedi |
@@ -358,7 +358,7 @@ PostgreSQL kuralları PostgreSQL 17 container'ında guard'sız kontrol sorgular�
 
 `postgres-test/`, `mssql-test/` ve `oracle-test/` klasörleri Trino testindeki düzenle tek kullanımlık birer test ortamı içerir: compose dosyası, tohum betiği, dwh-guard yapılandırması ve çalıştırma betiği. Veri SQLite demosuyla aynıdır (500 müşteri, 10 tekrar eden TCKN, 13 eksik TCKN, 7 yetim sipariş).
 
-> **Durum (2026-12-17, Podman 5.8.10):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 36, SQL Server 2022 (`mssql/server:2022-latest`) üzerinde 39, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 39 entegrasyon testinin tamamı geçti. Sonradan eklenen `test_web_browse_and_profile_table` (çalışma alanının tablo listesi ve boş oranı) PostgreSQL'de henüz koşulmadı; diğerlerinde geçti. 2026-12-23'te yetki durumlarıyla birlikte SQL Server'da 64, Oracle'da 60 test geçti.
+> **Durum (2026-12-17, Podman 5.8.10):** PostgreSQL 17 (`postgres:17-alpine`) üzerinde 36, SQL Server 2022 (`mssql/server:2022-latest`) üzerinde 39, Oracle Database Free 23.26 (`free:latest-lite`) üzerinde 39 entegrasyon testinin tamamı geçti. 2026-12-23'te sonradan eklenen testler ve yetki durumlarıyla birlikte PostgreSQL'de 59, SQL Server'da 64, Oracle'da 60 test geçti.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install "psycopg[binary]" pyodbc oracledb
@@ -699,7 +699,7 @@ ssh -L 8767:127.0.0.1:8767 kullanici@dwh-guard-sunucusu
 
   | Motor | Yazma yetkisi | Kişisel veri kolonunu okuma |
   |---|---|---|
-  | PostgreSQL | kesin; sahibinin yetkisiyle çalışan fonksiyon çağrılabiliyorsa "belirlenemedi" | kolon düzeyinde kesin |
+  | PostgreSQL | kesin; sahibinin yetkisiyle çalışan fonksiyon çağrılabiliyorsa ya da bir sistem fonksiyonuna ayrıca yetki verilmişse "belirlenemedi" | kolon düzeyinde kesin; sunucu dosyalarını okuyabilen rolde (`pg_read_server_files`) "belirlenemedi" |
   | SQL Server | kesin (başka kullanıcıya bürünme ve role üye ekleme yetkisi de yazma sayılır); çalıştırılabilir yordam, tanınmayan yetki ya da aynı sunucuda başka bir veritabanına erişim varsa "belirlenemedi" | kolon düzeyinde kesin |
   | Oracle | kesin; çalıştırılabilir paket, etkin olmayan rol ya da başka kullanıcı adına bağlanma (proxy) yetkisi varsa "belirlenemedi" | tablo düzeyinde (Oracle'da kolon SELECT yetkisi yoktur) |
   | Trino | "belirlenemedi": erişim kuralları katalogda görünmez, Trino yöneticisiyle doğrulayın | "belirlenemedi" |
@@ -889,7 +889,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2374 test (+21 Trino, +164 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2383 test (+21 Trino, +183 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, yönetim, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

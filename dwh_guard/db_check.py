@@ -37,8 +37,8 @@ _PG = {
         WHERE {_PG_USER} AND c.relkind IN ('r','p','v','m','f') AND pg_has_role(current_user, r.oid, 'MEMBER')
           AND has_schema_privilege(r.oid, n.oid, 'USAGE') AND has_any_column_privilege(r.oid, c.oid, 'SELECT')""",
     "roles": """SELECT CASE WHEN r.rolsuper THEN 'SUPERUSER' WHEN r.rolcreaterole THEN 'CREATEROLE' WHEN r.rolcreatedb THEN 'CREATEDB'
-          ELSE r.rolname END FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'MEMBER')
-          AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolname IN
+          WHEN r.rolreplication THEN 'REPLICATION' ELSE r.rolname END FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'MEMBER')
+          AND (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolname IN
                ('pg_write_all_data', 'pg_write_server_files', 'pg_execute_server_program', 'pg_maintain'))""",
     "tables": f"""SELECT DISTINCT n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace, pg_roles r
         WHERE {_PG_USER} AND pg_has_role(current_user, r.oid, 'MEMBER') AND (c.relowner = r.oid
@@ -55,6 +55,15 @@ _PG = {
     "definer": f"""SELECT DISTINCT n.nspname || '.' || p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace, pg_roles r
         WHERE {_PG_USER} AND p.prosecdef AND pg_has_role(current_user, r.oid, 'MEMBER')
           AND has_function_privilege(r.oid, p.oid, 'EXECUTE')""",
+    # PUBLIC'e kapalı bir sistem fonksiyonuna (ör. lo_export) ayrıca verilmiş yetki; hazır pg_* rollerininki sayılmaz
+    "system_functions": """SELECT DISTINCT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+          CROSS JOIN LATERAL aclexplode(p.proacl) x JOIN pg_roles r ON r.oid = x.grantee
+        WHERE n.nspname = 'pg_catalog' AND x.privilege_type = 'EXECUTE' AND r.oid <> p.proowner AND r.rolname !~ '^pg_'
+          AND pg_has_role(current_user, r.oid, 'MEMBER')""",
+    "parameters": """SELECT DISTINCT a.parname FROM pg_parameter_acl a CROSS JOIN LATERAL aclexplode(a.paracl) x
+        WHERE x.privilege_type = 'ALTER SYSTEM'
+          AND (x.grantee = 0 OR x.grantee IN (SELECT oid FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'MEMBER')))""",  # 15+
+    "file_roles": """SELECT rolname FROM pg_roles r WHERE rolname = 'pg_read_server_files' AND pg_has_role(current_user, r.oid, 'MEMBER')""",
     "tls": "SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid()",
 }
 # ---------------------------------------------------------------- SQL Server
@@ -201,14 +210,18 @@ def columns(db: Database, wanted: list[str]) -> list[Column]:
             rows = [(t, c["name"], str(c["type"]), True) for t in insp.get_table_names(schema=s) + insp.get_view_names(schema=s)
                     for c in insp.get_columns(t, schema=s)]
         out += [Column(s, *r) for r in rows]
-    if any(c.readable is False for c in out) and _reads_by_schema(db):
+    if any(c.readable is False for c in out) and _reads_beyond_tables(db):
         out = [replace(c, readable=c.readable or None) for c in out]
     return out
 
 
+def _version(db: Database) -> int:
+    return (getattr(db.engine.dialect, "server_version_info", None) or (0,))[0]
+
+
 def _schema_privileges(db: Database) -> list[str] | None:
     """Oracle 23+: `GRANT ... ANY TABLE ON SCHEMA` yetkileri (session_privs'te görünmeyebilir). None = okunamadı."""
-    if _engine(db) != "oracle" or (getattr(db.engine.dialect, "server_version_info", None) or (0,))[0] < 23:
+    if _engine(db) != "oracle" or _version(db) < 23:
         return []
     try:
         return _names(db, "schema_privileges")
@@ -216,8 +229,13 @@ def _schema_privileges(db: Database) -> list[str] | None:
         return None
 
 
-def _reads_by_schema(db: Database) -> bool:
-    """Tablo yetkisi olmasa da şema yetkisiyle okuma olabilir mi (ya da bilinemiyor mu)."""
+def _reads_beyond_tables(db: Database) -> bool:
+    """Tablo yetkisi olmasa da okuma olabilir mi (ya da bilinemiyor mu): Oracle şema yetkisi, PostgreSQL veri dosyalarını okuma."""
+    if _engine(db) == "postgresql":
+        try:
+            return bool(_names(db, "file_roles"))
+        except Exception:  # noqa: BLE001
+            return True
     found = _schema_privileges(db)
     return found is None or any(p.startswith(("SELECT ANY", "READ ANY")) for p in found)
 
@@ -311,6 +329,10 @@ def _write_access(db: Database, cfg: Config) -> dict:
         add("yazma yetkisi", "tables")
         add("sıra (sequence) değiştirme", "sequences")
         add("nesne oluşturma", "create")
+        if _version(db) >= 15:
+            add("sunucu ayarı değiştirme (ALTER SYSTEM)", "parameters")
+        if functions := names("system_functions"):
+            unknown.append(f"ayrıca yetki verilmiş sistem fonksiyonları: {_shown(functions)}")
     elif engine == "mssql":
         for scope, key in (("veritabanı", "database"), ("sunucu", "server")):
             permissions = names(key)
@@ -356,8 +378,9 @@ def _schema_scope(db: Database, cfg: Config) -> dict:
                      if others else ", ".join(cfg.allowed_schemas))
     names = _names(db, "readable_schemas") if _engine(db) in _SQL else [s["ad"] for s in schemas(db)]
     others = [_plain(db, n) for n in names if n.lower() not in chosen]
-    if not others and _reads_by_schema(db):
-        return _item(UNKNOWN, "Şema yetkisi belirlenemedi", "Kullanıcının şema düzeyinde okuma yetkisi var ya da bu yetkiler okunamıyor.")
+    if not others and _reads_beyond_tables(db):
+        return _item(UNKNOWN, "Şema yetkisi belirlenemedi", "Kullanıcının tablo yetkisi dışında bir okuma yetkisi var (şema "
+                     "düzeyinde ya da sunucu dosyaları) ya da bu yetkiler okunamıyor.")
     if others:
         return _item(WARN, "Seçilmeyen şemalar da okunabiliyor", f"{_shown(others)}. dwh-guard bunları reddeder; veritabanında da "
                      "yetkiyi kaldırın.")

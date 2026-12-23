@@ -13,7 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from container_common import GuardContract, Kit, load_env, load_kit_config, require_local_host
+from container_common import (
+    GuardContract,
+    Kit,
+    assert_value_errors_are_masked,
+    load_env,
+    load_kit_config,
+    permission_items,
+    require_local_host,
+)
 
 HOST = os.environ.get("POSTGRES_TEST_HOST")
 PORT = int(os.environ.get("POSTGRES_TEST_PORT", "55432"))
@@ -215,3 +223,90 @@ class TestPostgres(GuardContract):
         assert plans[0] and [line.replace(sik_sehir, "?") for line in plans[0]] == \
             [line.replace("Yok", "?") for line in plans[1]], plans
         assert not any(k in line for p in plans for line in p for k in ("cost=", "rows=", "width=")), plans
+
+
+def test_value_errors_from_the_engine_are_masked(kit):
+    assert_value_errors_are_masked(kit, "SELECT SUM(CAST(sehir AS INTEGER)) AS n FROM dwh.musteri",
+                                   "SELECT MAX(CAST(sehir AS DATE)) AS n FROM dwh.musteri")
+
+
+# ---------------------------------------------------------------- yönetim: yetki durumları gerçek sunucuda
+_PG_CASES = {      # ad: (yetki komutları, "yazma" maddesinin beklenen durumu)
+    "temiz": ([], "uygun"),
+    "tablo": (["GRANT DELETE ON dwh.siparis TO {u}"], "engel"),
+    "kolon": (["GRANT UPDATE (sehir) ON dwh.musteri TO {u}"], "engel"),
+    "tetik": (["GRANT TRIGGER ON dwh.siparis TO {u}"], "engel"),
+    "rol": (["GRANT INSERT ON dwh.siparis TO yd_grup", "GRANT yd_grup TO {u}"], "engel"),
+    "mirassiz_rol": (["ALTER ROLE {u} NOINHERIT", "GRANT yd_grup TO {u}"], "engel"),
+    "yonetilen_rol": (["GRANT yd_grup TO {u} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"], "engel"),
+    "sahip": (["CREATE TABLE dwh.yd_tablo (id INT)", "ALTER TABLE dwh.yd_tablo OWNER TO {u}"], "engel"),
+    "ddl": (["GRANT CREATE ON SCHEMA dwh TO {u}"], "engel"),
+    "sira": (["GRANT USAGE ON SEQUENCE dwh.yd_sira TO {u}"], "engel"),
+    "hazir_rol": (["GRANT pg_write_all_data TO {u}"], "engel"),
+    "super": (["ALTER ROLE {u} SUPERUSER"], "engel"),
+    "cogaltma": (["ALTER ROLE {u} REPLICATION"], "engel"),
+    "sunucu_ayari": (["GRANT ALTER SYSTEM ON PARAMETER archive_command TO {u}"], "engel"),
+    "sistem_fonksiyonu": (["GRANT EXECUTE ON FUNCTION pg_catalog.lo_export(oid, text) TO {u}"], "belirsiz"),
+    "yordam": (["GRANT EXECUTE ON FUNCTION dwh.yd_sil() TO {u}"], "belirsiz"),
+}
+
+
+@pytest.fixture(scope="module")
+def permission_users(kit):
+    """Her yetki durumu için ayrı rol; hepsi yalnızca bu test container'ında. Dönen: (admin, url(ad))."""
+    import seed_postgres
+    from sqlalchemy.engine import make_url
+    env = load_env(KIT)
+    password = env["AI_READONLY_PASSWORD"]
+    admin = seed_postgres._connect(HOST, PORT, env)
+
+    def run(*statements):
+        for s in statements:
+            admin.execute(s)
+
+    def drop():
+        run("DROP TABLE IF EXISTS dwh.yd_tablo", "DROP FUNCTION IF EXISTS dwh.yd_sil()", "DROP SEQUENCE IF EXISTS dwh.yd_sira")
+        for role in (*(f"yd_{n}" for n in _PG_CASES), "yd_dosya", "yd_grup"):
+            if admin.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+                run(f"DROP OWNED BY {role}", f"DROP ROLE {role}")
+    drop()
+    run("CREATE ROLE yd_grup", "CREATE SEQUENCE dwh.yd_sira",
+        "CREATE FUNCTION dwh.yd_sil() RETURNS void LANGUAGE sql SECURITY DEFINER AS 'DELETE FROM dwh.siparis WHERE false'",
+        "REVOKE EXECUTE ON FUNCTION dwh.yd_sil() FROM PUBLIC")
+    for name, (grants, _) in {**_PG_CASES, "dosya": (["GRANT pg_read_server_files TO {u}"], "")}.items():
+        u = f"yd_{name}"
+        run(f"CREATE ROLE {u} LOGIN PASSWORD '{password}'", f"GRANT USAGE ON SCHEMA dwh TO {u}",      # test.env: alfasayısal
+            f"GRANT SELECT ON dwh.musteri, dwh.siparis, dwh.urun, dwh.v_aktif_musteri TO {u}", *(g.format(u=u) for g in grants))
+    base = make_url(kit.cfg.db_url)
+
+    def url(name):
+        return base.set(username=f"yd_{name}", password=password).render_as_string(hide_password=False)
+    yield run, url
+    drop()
+    admin.close()
+
+
+@pytest.mark.parametrize("name", _PG_CASES)
+def test_permission_states(kit, permission_users, name):
+    _, url = permission_users
+    items, _ = permission_items(kit.cfg, url(name))
+    assert items["yazma"]["durum"] == _PG_CASES[name][1], items
+    assert "okunamadı" not in str(items), items
+    assert items["pii"]["durum"] == "dikkat" and items["genel"] != "uygun"
+
+
+def test_reading_server_files_bypasses_table_privileges(kit, permission_users):
+    """Kişisel veri kolonunda SELECT olmasa da veri dosyasını okuyabilen kullanıcı "okunamıyor" gösterilmez."""
+    run, url = permission_users
+    run(permission_items(kit.cfg, url("dosya"))[1])
+    items, _ = permission_items(kit.cfg, url("dosya"))
+    assert items["pii"]["durum"] == items["sema"]["durum"] == "belirsiz" and items["genel"] == "dikkat", items
+
+
+def test_suggested_commands_lead_to_clean_result(kit, permission_users):
+    """Ekranda gösterilen komutlar yöneticiyle çalıştırılınca aynı kullanıcı "uygun" olur."""
+    run, url = permission_users
+    _, commands = permission_items(kit.cfg, url("temiz"))
+    run(commands)
+    items, _ = permission_items(kit.cfg, url("temiz"))
+    assert items["genel"] == "uygun", items
