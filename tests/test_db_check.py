@@ -82,6 +82,7 @@ def test_clean_user_is_ok(engine):
 @pytest.mark.parametrize("engine, answers", [
     ("postgresql", {"roles": [("SUPERUSER",)]}), ("postgresql", {"tables": [("dwh.siparis",)]}), ("postgresql", {"sequences": [("dwh.s",)]}),
     ("postgresql", {"create": [("şema dwh",)]}),
+    ("postgresql", {"roles": [("REPLICATION",)]}),
     ("mssql", {"database": [("CONNECT",), ("INSERT",)]}), ("mssql", {"database": [("CONTROL",)]}), ("mssql", {"server": [("ALTER ANY LOGIN",)]}),
     ("mssql", {"database": [("CREATE TABLE",)]}), ("mssql", {"tables": [("dwh.siparis",)]}), ("mssql", {"create": [("şema dwh",)]}),
     ("mssql", {"users": [("kullanıcı yazici",)]}), ("mssql", {"logins": [("oturum sa",)]}),
@@ -95,6 +96,7 @@ def test_any_write_access_blocks(engine, answers):
 
 @pytest.mark.parametrize("engine, answers", [
     ("trino", {}), ("trino", {"tables": RuntimeError("yok")}), ("postgresql", {"tables": RuntimeError("yetki yok")}), ("postgresql", {"definer": [("dwh.f",)]}),
+    ("postgresql", {"system_functions": [("lo_export",)]}),
     ("mssql", {"server": []}), ("mssql", {"database": []}), ("mssql", {"database": [("CONNECT",), ("EXECUTE",)]}), ("mssql", {"definer": [("dwh.p",)]}),
     ("mssql", {"server": [("CONNECT SQL",), ("YENI YETKI",)]}), ("oracle", {"disabled_roles": [("YAZAR",)]}), ("oracle", {"system": [("YENI YETKI",)]}),
     ("oracle", {"definer": [("DWH.P",)]}), ("oracle", {"proxies": [("DWH",)]}),
@@ -148,6 +150,22 @@ def test_oracle_any_table_and_schema_privileges():
     for answer in ([("SELECT ANY TABLE",)], RuntimeError("yok")):
         found, items = oracle23(schema_privileges=answer)
         assert found[0].readable is None and items[2]["durum"] == items[4]["durum"] == dc.UNKNOWN
+
+
+@pytest.mark.parametrize("answer", [[("pg_read_server_files",)], RuntimeError("yok")])
+def test_postgres_file_role_makes_reading_uncertain(answer):
+    fake = Fake("postgresql", columns=[("musteri", "tckn", "text", False)], file_roles=answer)
+    found = dc.columns(fake, ["dwh"])
+    items = dc.check(fake, config("postgresql"), found)
+    assert found[0].readable is None and items[2]["durum"] == items[4]["durum"] == dc.UNKNOWN
+
+
+@pytest.mark.parametrize("version, state", [((14, 9), dc.OK), ((17, 2), dc.BLOCK)])
+def test_postgres_parameter_privilege_is_read_where_it_exists(version, state):
+    """pg_parameter_acl 15'te geldi; eski sürümde sorulmaz, yoksa her denetim "belirlenemedi" olurdu."""
+    fake = Fake("postgresql", parameters=[("archive_command",)])
+    fake.engine.dialect.server_version_info = version
+    assert dc.check(fake, config("postgresql"), cols())[1]["durum"] == state
 
 
 @pytest.mark.parametrize("query, state", [

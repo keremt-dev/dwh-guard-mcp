@@ -5,6 +5,20 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-23 — Yetki denetimi PostgreSQL'de uygulamanın kendi sürücüsüyle: dört yanlış "uygun" düzeltildi
+
+PostgreSQL sorguları daha önce yalnızca psql ile sınanmıştı. `psycopg` ile kitin tamamı ve 17 ayrı kullanıcıyla yetki durumları koştu.
+
+- **Yazma tarafında görünmeyen üç yetki:** `REPLICATION` (bütün veritabanını kopyalayabilir, sunucuda slot açar) ve `ALTER SYSTEM`
+  parametre yetkisi (ör. `archive_command` ile komut çalıştırma) artık "engel"; PUBLIC'e kapalı bir sistem fonksiyonuna ayrıca verilen
+  `EXECUTE` (ör. `lo_export`) "belirlenemedi".
+- **Okuma tarafında:** `pg_read_server_files` üyesi tablo yetkilerini atlayıp veri dosyalarını okuyabilir. Kişisel veri kolonunda
+  SELECT olmasa da "okunamıyor" denmez; kolon ve şema maddeleri "belirlenemedi" olur.
+- `pg_parameter_acl` PostgreSQL 15'te geldi; daha eski sürümde sorulmaz. Eski sürümler container'da denenmedi, yalnızca birim testi var.
+- Yönetimden eklenen PostgreSQL bağlantısı çalışan MCP sunucusunda kullanıldı; motorun değer hataları gizlendi.
+
+---
+
 ## 2026-12-23 — Yetki denetimi gerçek SQL Server ve Oracle'da: altı yanlış "uygun" düzeltildi
 
 Önceki aşamada yalnızca sahte yanıtlarla sınanan sorgular SQL Server 2022 ve Oracle Database Free 23.26 container'larında, her biri
