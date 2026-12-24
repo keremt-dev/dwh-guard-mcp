@@ -4,31 +4,32 @@ GOAL:    İzleyici, yapay zekâ ajanının müşteri verisini görmeden DQ işin
 OUTPUT:  HyperFrames, 1920 × 1080, 30 fps, seslendirmesiz; Türkçe altyazı izi + müzik + eylem sesleri.
 TIME:    72 s × 30 = 2160 kare.
 
-LOOK:
-- Açık dünya (kanca, ölçüm): zemin #E8ECF1 düz, mürekkep #10151C; yazı Inter 900 (başlık 120–180 px, -2% aralık), Inter 400 gövde 40–48 px.
-- Terminal dünyası (ajan, kanıt): tam kadraj #0D1117 (ürünün kendi ortamı; boşlukta yüzen küçük pencere DEĞİL),
-  metin #D6DEE8, istem yeşili #3FB950, JetBrains Mono 40–60 px.
-- Panel dünyası: panelin gerçek ekran görüntüsü (assets/screens/panel-full.png), 1.6–2.2× yaklaşma.
-- Vurgu: kırmızı #E5484D yalnızca ret ve korumasız sızıntıda; yeşil #2EA043 yalnızca düzeltme ve %0'da.
-- Gölge, parıltı, gren yok.
+LOOK ("Karartma", web arayüzleriyle aynı dil; `dwh_guard/web_static/ortak.css`):
+- Tek kural: siyah blok = kapalı (gizlenen, sunucuda kalan), beyaz açıklık = dışarı çıkan. Kırmızı yalnızca sızıntıda.
+- Beyaz dünya (kanca, ajan işi, panel, ölçüm): zemin #FFFFFF, mürekkep #121211, soluk #5B5A56, düzlem #F1F0EC.
+- Siyah dünya (korumasız istem, ret, kapanış): zemin #121211, metin #FFFFFF, soluk #C9C8C2, bant #282826.
+- Kırmızı #D42A19 (siyah üstünde #FF6F5C): yalnızca korumasız sızıntı.
+- Yazı: Atkinson Hyperlegible Next 700 / 400 ve Mono (`assets/fonts/`, OFL). Başlık 84–270 px, gövde 32–54 px.
+- Panel: gerçek ekran görüntüleri (`assets/screens/panel-genel.png`, `panel-bulgular.png`), en çok 1.9× yaklaşma.
+- Köşe yuvarlama, gölge, parıltı, gren yok.
 
-OBJECTS: saat (09:12, büyük rakam), müşteri BT'sinden gelen mesaj kartı (gönderen + metin, köşeli kart),
-         terminal (istem satırı, araç çağrısı bloğu, sonuç JSON'u), ret damgası (çerçeveli REDDEDILDI),
-         panel (gerçek görüntü), mod çubukları (eval).
+OBJECTS: saat (09:12), müşteri BT'sinin mesajı, karartma bandı (mesajda, logoda, iddia satırında, sayfa geçişinde),
+         terminal bloğu, ret bandı, siyah blok içindeki açıklık (araç sonucu), panel (gerçek görüntü), mod çubukları (eval).
 
 MOTION:  varış expo.out 0.5–0.7 s; kamera power2.inOut 0.6–0.8 s; çıkış power3.in 0.3 s; tuş vuruşu 1 kare/karakter;
-         sayı inişi back.out(1.6) yalnızca konumda; geçişler: nesne dünyaya dönüşür (s1→s2), whip (s2→s3),
-         renk taşması (s3 içi), bulanık değiş-tokuş (s4 satırları), kamera itmesi (s5), sert kesme + koyulaşma (s6→s7).
+         sayı inişi back.out(1.6) yalnızca konumda; geçişler: nesne dünyaya dönüşür (s1→s2, s3 içi), whip (s2→s3),
+         açıklık kapanıp açılır (s4), kamera itmesi ve karartma bandı (s5), sert kesme (s6→s7).
 
 SHOTS:
-- s1 0–7: 09:12 + BT mesajı; sağ altta terminal kartı belirir ve kadrajı doldurur (s2'nin zemini olur). Ses: bildirim tıkı.
+- s1 0–7: 09:12 + BT mesajı; "müşteri verisi" okunduktan sonra kararır; terminal bloğu büyüyüp kadrajı doldurur.
 - s2 7–15: istem yazılır, ajan `SELECT tckn, ad, email FROM musteri` yazar; "korumasız bağlantıda" satırlar akar, sayaç 500'e koşar.
-- s3 15–22: whip → REDDEDILDI damgası + gerçek neden satırı; renk taşması, "dwh-guard" harf harf.
-- s4 22–38: dört fiil, her biri tek satır, 1.6× büyük: toplu kontrol (10) · kalıp araması (No 6) · bulgu kaydı (7) · ETL sonrası 7 → 4 (−3).
-- s5 38–50: gerçek panel; KPI "Reddedilen 3"e it, bulgu defterine kaydır, "yetim_siparis −3" satırına it.
-- s6 50–62: açık dünya; dört mod çubuğu sıfırdan büyür; korumasız kırmızı, dwh-guard %0 yeşil. Doruk.
-- s7 62–72: iddia satırı; "dwh-guard" yazılır; `docker compose up` + depo adresi, 3 s tutulur.
-- Altyazı izi: her vuruşta 1 satır, alttan 96 px, 44 px Inter 700, metne göre boyutlu %35 koyu zemin.
+- s3 15–22: beyaz ret bandı kadraja çarpar, neden satırı yazılır; aynı bant genişleyip zemini olur, logo yazılır, bandı çizilir.
+- s4 22–38: dört iş; her sonuç siyah bloktaki açıklıktan görünür: toplu kontrol (10), kalıp (No 6), bulgu (7), yeniden ölçüm (7 → 4).
+- s5 38–50: gerçek panel; başlığa ("551 çağrının 47'si reddedildi") it, grafiğe in; karartma bandı geçer, Bulgular açılır,
+  "3 azaldı" altı çizilir, ölçüm grafiğine it. Çağrılar uydurma denetim kaydından gelir.
+- s6 50–62: dört mod çubuğu; korumasız kırmızı, dwh-guard boş çerçeve ve %0. Doruk.
+- s7 62–72: iddia satırında "veriyi" kararır; logo; `docker compose up` + depo adresi, 3 s tutulur.
+- Altyazı izi: her vuruşta 1 satır, alttan 96 px, 44 px Atkinson 700, metne göre boyutlu siyah zemin.
 
 BANNED: koyu boşlukta yüzen küçük öğeler; parıltı/neon; mor-mavi gradyan; krem kâğıt + serif; her şeyin
         yukarı kayarak belirmesi; üç kart yan yana; köşeye iliştirilmiş logo; uydurma panel; hap biçimli etiketler.

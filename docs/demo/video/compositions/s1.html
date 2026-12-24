@@ -1,24 +1,28 @@
 <template>
   <style>
-    #root { position: absolute; inset: 0; background: #E8ECF1; color: #10151C; font-family: Inter; overflow: hidden; }
+    @font-face { font-family: "Atkinson Next"; src: url("assets/fonts/atkinson-next.woff2") format("woff2"); font-weight: 200 800; }
+    @font-face { font-family: "Atkinson Mono"; src: url("assets/fonts/atkinson-mono.woff2") format("woff2"); font-weight: 200 800; }
+    #root { position: absolute; inset: 0; background: #FFFFFF; color: #121211; font-family: "Atkinson Next"; overflow: hidden; }
     #s1-world { position: absolute; inset: 0; }
-    #s1-clock { position: absolute; left: 192px; top: 120px; font-size: 230px; font-weight: 900; letter-spacing: -0.03em; line-height: 1; }
+    #s1-clock { position: absolute; left: 184px; top: 104px; font-size: 270px; font-weight: 700; letter-spacing: -0.04em; line-height: 1; }
     #s1-min { display: inline-block; }
-    #s1-date { position: absolute; left: 200px; top: 380px; font-size: 40px; color: #5A6472; }
-    #s1-msg { position: absolute; left: 192px; top: 500px; width: 1080px; background: #FFFFFF; border: 3px solid #10151C; padding: 40px 48px; }
-    #s1-from { font-size: 30px; font-weight: 700; color: #5A6472; margin-bottom: 18px; }
-    #s1-text { font-size: 56px; font-weight: 700; line-height: 1.18; }
-    #s1-text span { color: #A7B0BC; }
-    #s1-term { position: absolute; left: 1340px; top: 600px; width: 440px; height: 270px; background: #0D1117; transform-origin: 50% 50%; }
-    #s1-prompt { position: absolute; left: 32px; top: 28px; font-family: "JetBrains Mono"; font-size: 30px; color: #3FB950; }
+    #s1-date { position: absolute; left: 196px; top: 392px; font-size: 42px; color: #5B5A56; }
+    #s1-msg { position: absolute; left: 192px; top: 500px; width: 1100px; border-top: 5px solid #121211; padding-top: 30px; }
+    #s1-from { font-size: 34px; color: #5B5A56; margin-bottom: 18px; }
+    #s1-text { font-size: 66px; font-weight: 700; line-height: 1.2; letter-spacing: -0.015em; }
+    #s1-text .w { color: #C9C8C1; }
+    #s1-veri { position: relative; display: inline-block; white-space: nowrap; }
+    #s1-bant { position: absolute; left: -10px; right: -10px; top: 8px; bottom: 4px; background: #121211; transform-origin: 0 50%; }
+    #s1-term { position: absolute; left: 1380px; top: 560px; width: 400px; height: 225px; background: #121211; transform-origin: 50% 50%; }
+    #s1-prompt { position: absolute; left: 34px; top: 30px; font-family: "Atkinson Mono"; font-size: 40px; color: #FFFFFF; }
   </style>
   <div id="root" data-composition-id="s1" data-width="1920" data-height="1080">
     <div id="s1-world">
       <div id="s1-clock">09:<span id="s1-min">11</span></div>
-      <div id="s1-date">Pazartesi · müşteri sahasında ilk gün</div>
+      <div id="s1-date">Pazartesi, müşteri sahasında ilk gün</div>
       <div id="s1-msg">
-        <div id="s1-from">Müşteri BT · güvenlik</div>
-        <div id="s1-text"><span>Veri</span> <span>kalitesi</span> <span>raporu</span> <span>bekliyoruz.</span> <span>Ama</span> <span>KVKK:</span> <span>müşteri</span> <span>verisi</span> <span>yapay</span> <span>zekâya</span> <span>gidemez.</span></div>
+        <div id="s1-from">Müşteri BT, güvenlik</div>
+        <div id="s1-text"><span class="w">Veri</span> <span class="w">kalitesi</span> <span class="w">raporu</span> <span class="w">bekliyoruz.</span><br /><span class="w">Ama</span> <span class="w">KVKK:</span> <span id="s1-veri"><span class="w">müşteri</span> <span class="w">verisi</span><i id="s1-bant" data-layout-allow-overlap></i></span><br /><span class="w">yapay</span> <span class="w">zekâya</span> <span class="w">gidemez.</span></div>
       </div>
     </div>
     <div id="s1-term"><div id="s1-prompt">$ <span id="s1-cmd">claude</span></div></div>
@@ -27,19 +31,21 @@
     const tl = gsap.timeline({ paused: true });
     tl.fromTo("#s1-clock", { opacity: 0.7 }, { opacity: 1, duration: 0.3, ease: "power2.out" }, 0);
     tl.set("#s1-min", { textContent: "11" }, 0);
-    tl.fromTo("#s1-min", { y: 0, filter: "blur(0px)" }, { y: -40, filter: "blur(8px)", opacity: 0, duration: 0.15, ease: "power3.in" }, 0.7);
+    tl.fromTo("#s1-min", { y: 0 }, { y: -40, opacity: 0, duration: 0.15, ease: "power3.in" }, 0.7);
     tl.set("#s1-min", { textContent: "12" }, 0.85);
-    tl.fromTo("#s1-min", { y: 40, opacity: 0, filter: "blur(8px)" }, { y: 0, opacity: 1, filter: "blur(0px)", duration: 0.35, ease: "expo.out", immediateRender: false }, 0.85);
-    tl.fromTo("#s1-date", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.2 }, 0.4);
+    tl.fromTo("#s1-min", { y: 40, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: "expo.out", immediateRender: false }, 0.85);
+    tl.fromTo("#s1-date", { opacity: 0 }, { opacity: 1, duration: 0.25 }, 0.4);
     tl.fromTo("#s1-msg", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.6, ease: "expo.out" }, 1.1);
-    tl.fromTo("#s1-text span", { color: "#A7B0BC" }, { color: "#10151C", duration: 0.1, stagger: 0.1 }, 1.5);
-    tl.to("#s1-text span:nth-child(n+6)", { color: "#E5484D", duration: 0.2 }, 3.2);
-    tl.fromTo("#s1-term", { opacity: 0, scale: 0.6 }, { opacity: 1, scale: 1, duration: 0.5, ease: "expo.out" }, 4.4);
+    tl.set("#s1-msg", { clipPath: "none" }, 1.75);
+    tl.fromTo("#s1-text .w", { color: "#C9C8C1" }, { color: "#121211", duration: 0.1, stagger: 0.1 }, 1.5);
+    /* müşteri verisi okunduktan sonra kararır: ürünün kuralı ilk sahnede kurulur */
+    tl.fromTo("#s1-bant", { scaleX: 0 }, { scaleX: 1, duration: 0.45, ease: "power3.inOut" }, 3.5);
+    tl.fromTo("#s1-term", { opacity: 0, scaleY: 0, transformOrigin: "50% 100%" }, { opacity: 1, scaleY: 1, duration: 0.5, ease: "expo.out" }, 4.4);
+    tl.set("#s1-term", { transformOrigin: "50% 50%" }, 5.0);
     tl.set("#s1-cmd", { textContent: "" }, 0);
     ["c", "cl", "cla", "clau", "claud", "claude"].forEach((t, i) => tl.set("#s1-cmd", { textContent: t }, 4.9 + i * 0.07));
     tl.to("#s1-prompt", { opacity: 0, duration: 0.15 }, 6.05);
-    tl.to("#s1-world", { opacity: 0, filter: "blur(15px)", duration: 0.3, ease: "power2.in" }, 6.25);
-    tl.to("#s1-term", { x: -590, y: -195, scale: 4.7, duration: 0.65, ease: "power2.inOut" }, 6.2);
+    tl.to("#s1-term", { x: -620, y: -132.5, scale: 4.9, duration: 0.65, ease: "power2.inOut" }, 6.2);
     window.__timelines["s1"] = tl;
   </script>
 </template>

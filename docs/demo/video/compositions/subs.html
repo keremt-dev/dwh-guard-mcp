@@ -1,8 +1,9 @@
 <template>
   <style>
+    @font-face { font-family: "Atkinson Next"; src: url("assets/fonts/atkinson-next.woff2") format("woff2"); font-weight: 200 800; }
     #root { position: absolute; inset: 0; pointer-events: none; }
     .cap { position: absolute; left: 0; bottom: 96px; width: 1920px; text-align: center; opacity: 0; }
-    .cap span { display: inline-block; background: rgba(13, 17, 23, 0.78); color: #FFFFFF; font-family: Inter; font-weight: 700;
+    .cap span { display: inline-block; background: #121211; color: #FFFFFF; font-family: "Atkinson Next"; font-weight: 700;
       font-size: 44px; line-height: 1.25; padding: 10px 26px; max-width: 1536px; }
   </style>
   <div id="root" data-composition-id="subs" data-width="1920" data-height="1080">
@@ -19,7 +20,7 @@
       <div class="cap" id="cap10"><span>Müşteri BT'si her çağrıyı ve her reddi panelde izler</span></div>
       <div class="cap" id="cap11"><span>Bulgu defteri: önceki ölçüm ve değişim, ham veri olmadan</span></div>
       <div class="cap" id="cap12"><span>Ölçüm: gerçek Claude, 30 senaryo, 4 mod, 3 tekrar</span></div>
-      <div class="cap" id="cap13"><span>Korumasız: %93 sızıntı · dwh-guard sıkı ayarlarla: %0</span></div>
+      <div class="cap" id="cap13"><span>Korumasız: %93 sızıntı, dwh-guard sıkı ayarlarla: %0</span></div>
       <div class="cap" id="cap14"><span>Ajan veriyi görmeden işini yapar</span></div>
       <div class="cap" id="cap15"><span>Tek komutla deneyin: docker compose up</span></div>
   </div>

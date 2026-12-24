@@ -1,34 +1,39 @@
 <template>
   <style>
-    #root { position: absolute; inset: 0; background: #0D1117; color: #F0F6FC; font-family: Inter; overflow: hidden; }
-    #s7-claim { position: absolute; left: 0; top: 330px; width: 1920px; text-align: center; font-size: 120px; font-weight: 900; letter-spacing: -0.02em; line-height: 1.12; }
-    #s7-claim span { display: inline-block; }
+    @font-face { font-family: "Atkinson Next"; src: url("assets/fonts/atkinson-next.woff2") format("woff2"); font-weight: 200 800; }
+    @font-face { font-family: "Atkinson Mono"; src: url("assets/fonts/atkinson-mono.woff2") format("woff2"); font-weight: 200 800; }
+    #root { position: absolute; inset: 0; background: #121211; color: #FFFFFF; font-family: "Atkinson Next"; overflow: hidden; }
+    #s7-claim { position: absolute; left: 0; top: 300px; width: 1920px; text-align: center; font-size: 150px; font-weight: 700; letter-spacing: -0.035em; line-height: 1.15; }
+    #s7-claim .w { display: inline-block; }
+    #s7-veri { position: relative; display: inline-block; }
+    #s7-bant { position: absolute; left: -12px; right: -12px; top: 24px; bottom: 8px; background: #FFFFFF; transform-origin: 0 50%; }
     #s7-end { position: absolute; inset: 0; }
-    #s7-word { position: absolute; left: 0; top: 250px; width: 1920px; text-align: center; font-family: "JetBrains Mono"; font-weight: 700; font-size: 190px; letter-spacing: -0.02em; }
-    #s7-cta { position: absolute; left: 560px; top: 560px; width: 800px; border: 3px solid #30363D; padding: 26px 40px; font-family: "JetBrains Mono"; font-size: 56px; }
-    #s7-cta b { color: #3FB950; font-weight: 400; }
-    #s7-url { position: absolute; left: 0; top: 750px; width: 1920px; text-align: center; font-size: 44px; color: #8B949E; }
+    #s7-brand { position: absolute; left: 0; top: 240px; width: 1920px; display: flex; justify-content: center; align-items: center; font-size: 250px; font-weight: 700; line-height: 1; letter-spacing: -0.02em; }
+    #s7-brand span { display: inline-block; }
+    #s7-bar { display: block; width: 1.13em; height: 0.65em; margin: 0.13em 0.22em 0; background: #FFFFFF; transform-origin: 0 50%; }
+    #s7-cta { position: absolute; left: 560px; top: 565px; width: 800px; height: 130px; border: 4px solid #FFFFFF; text-align: left; padding-left: 38px; line-height: 118px; font-family: "Atkinson Mono"; font-size: 60px; transform-origin: 50% 50%; white-space: pre; }
+    #s7-url { position: absolute; left: 0; top: 755px; width: 1920px; text-align: center; font-size: 46px; color: #C9C8C2; }
   </style>
   <div id="root" data-composition-id="s7" data-width="1920" data-height="1080">
-    <div id="s7-claim"><span>Ajan</span> <span>veriyi</span> <span>görmeden</span><br /><span>işini</span> <span>yapar.</span></div>
+    <div id="s7-claim"><span class="w">Ajan</span> <span id="s7-veri"><span class="w">veriyi</span><i id="s7-bant" data-layout-allow-overlap></i></span> <span class="w">görmeden</span><br /><span class="w">işini</span> <span class="w">yapar.</span></div>
     <div id="s7-end">
-      <div id="s7-word"><span id="s7-w"></span></div>
-      <div id="s7-cta"><b>$</b> <span id="s7-cmd"></span></div>
+      <div id="s7-brand"><span class="h">d</span><span class="h">w</span><span class="h">h</span><i id="s7-bar"></i><span class="h">g</span><span class="h">u</span><span class="h">a</span><span class="h">r</span><span class="h">d</span></div>
+      <div id="s7-cta">$ <span id="s7-cmd"></span></div>
       <div id="s7-url">github.com/keremt-dev/dwh-guard-mcp</div>
     </div>
   </div>
   <script>
     const tl = gsap.timeline({ paused: true });
-    tl.fromTo("#s7-claim span", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.13, stagger: 0.12 }, 0.2);
-    tl.to("#s7-claim", { opacity: 0, filter: "blur(10px)", duration: 0.25, ease: "power3.in" }, 3.4);
-    const type = (sel, text, start, per) => {
-      tl.set(sel, { textContent: "" }, 0);
-      for (let i = 1; i <= text.length; i++) tl.set(sel, { textContent: text.slice(0, i) }, start + i * per);
-    };
-    type("#s7-w", "dwh-guard", 3.8, 0.08);
+    tl.fromTo("#s7-claim .w", { opacity: 0 }, { opacity: 1, duration: 0.13, stagger: 0.12 }, 0.2);
+    tl.fromTo("#s7-bant", { scaleX: 0 }, { scaleX: 1, duration: 0.45, ease: "power3.inOut" }, 1.9);
+    tl.to("#s7-claim", { opacity: 0, duration: 0.25, ease: "power3.in" }, 3.4);
+    tl.fromTo("#s7-brand .h", { opacity: 0 }, { opacity: 1, duration: 0.1, stagger: 0.06 }, 3.8);
+    tl.fromTo("#s7-bar", { scaleX: 0 }, { scaleX: 1, duration: 0.45, ease: "power3.inOut" }, 4.1);
     tl.fromTo("#s7-cta", { opacity: 0, scaleX: 0.2 }, { opacity: 1, scaleX: 1, duration: 0.45, ease: "expo.out" }, 4.8);
-    type("#s7-cmd", "docker compose up", 5.2, 0.05);
-    tl.fromTo("#s7-url", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.25 }, 6.4);
+    const cmd = "docker compose up";
+    tl.set("#s7-cmd", { textContent: "" }, 0);
+    for (let i = 1; i <= cmd.length; i++) tl.set("#s7-cmd", { textContent: cmd.slice(0, i) }, 5.2 + i * 0.05);
+    tl.fromTo("#s7-url", { opacity: 0 }, { opacity: 1, duration: 0.25 }, 6.4);
     window.__timelines["s7"] = tl;
   </script>
 </template>
