@@ -22,22 +22,10 @@ dwh-guard, müşteri ağında çalışan bir **MCP sunucusudur**. Claude Code ve
 
 ## Nasıl çalışır?
 
-```mermaid
-flowchart LR
-  subgraph danisman["Danışman bilgisayarı"]
-    ajan["Claude Code"]
-  end
-  subgraph musteri["Müşteri ağı"]
-    guard["dwh-guard<br/>SQL denetimi + maskeleme"]
-    dwh[("Veri ambarı")]
-    kayit["Denetim kaydı"]
-    panel["İzleme paneli<br/>(müşteri BT'si)"]
-  end
-  ajan -- "soru (MCP + token)" --> guard
-  guard -- "yalnızca toplu sonuç" --> ajan
-  guard -- "salt okunur" --> dwh
-  guard --> kayit --> panel
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/nasil-calisir-koyu.png">
+  <img src="docs/img/nasil-calisir-acik.png" alt="Danışman bilgisayarındaki Claude Code, müşteri ağındaki dwh-guard'a soru sorar ve yalnızca toplu sonuç alır. Ham satırlar veri ambarında kalır; müşteri BT'si denetim kaydını izler" width="1000">
+</picture>
 
 1. Ajan bir soru sorar ya da kontrol SQL'i yazar.
 2. dwh-guard SQL'i denetler. Ham satır ya da kişisel veri isteyen sorgu veritabanına gitmeden reddedilir.

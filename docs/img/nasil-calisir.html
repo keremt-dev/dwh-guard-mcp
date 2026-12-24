@@ -1,0 +1,39 @@
+<!doctype html>
+<!-- README'deki "Nasıl çalışır?" çiziminin kaynağı. 1000×380 görünümde, 2 kat ölçekle, açık ve koyu temada
+     ekran görüntüsü alınır: nasil-calisir-acik.png, nasil-calisir-koyu.png. Siyah blok (koyu temada açık) kapalı olan yerdir. -->
+<html lang="tr">
+<meta charset="utf-8">
+<title>Nasıl çalışır?</title>
+<style>
+  @font-face { font-family: "Atkinson"; src: url("../demo/video/assets/fonts/atkinson-next.woff2"); font-weight: 200 800; }
+  :root { --ink: #121211; --ground: #fff; --dim: #5b5a56; --slab-dim: #c9c8c2; }
+  @media (prefers-color-scheme: dark) { :root { --ink: #f0efe9; --ground: #121211; --dim: #b9b8b1; --slab-dim: #4a4945; } }
+  body { margin: 0; background: transparent; }
+  svg { display: block; font: 400 23px "Atkinson"; }
+  .b { font-weight: 700; } .m { text-anchor: middle; }
+  .ink { fill: var(--ink); } .ground { fill: var(--ground); } .dim { fill: var(--dim); } .slab-dim { fill: var(--slab-dim); }
+  .ok { fill: none; stroke-width: 3; }
+</style>
+<svg width="1000" height="380" viewBox="0 0 1000 380">
+  <rect x="1.5" y="105" width="232" height="170" fill="var(--ground)" stroke="var(--ink)" stroke-width="3"/>
+  <text class="b m ink" x="117" y="186" font-size="32">Claude Code</text>
+  <text class="m dim" x="117" y="222">danışman bilgisayarı</text>
+
+  <g class="ok" style="stroke: var(--dim)"><path d="M250 165H398M387 155L398 165L387 175"/><path d="M398 220H250M261 210L250 220L261 230"/></g>
+  <text class="m dim" x="324" y="148" font-size="25">soru</text>
+  <text class="b m dim" x="324" y="254" font-size="25">toplu sonuç</text>
+
+  <path class="ink" d="M414 0H1000V380H414Z"/>
+  <path class="ground" d="M414 105H650V275H414Z"/>
+  <text class="b ground" x="440" y="62" font-size="26">Müşteri ağı</text>
+  <text class="b ink" x="440" y="178" font-size="36">dwh-guard</text>
+  <text class="dim" x="440" y="212">SQL denetimi</text>
+  <text class="dim" x="440" y="241">ve maskeleme</text>
+
+  <g class="ok" style="stroke: var(--ground)"><path d="M664 140H716M705 130L716 140L705 150"/><path d="M664 246H716M705 236L716 246L705 256"/></g>
+  <text class="b ground" x="736" y="148" font-size="30">Veri ambarı</text>
+  <text class="slab-dim" x="736" y="180">ham satır burada kalır</text>
+  <text class="b ground" x="736" y="254" font-size="30">Denetim kaydı</text>
+  <text class="slab-dim" x="736" y="286">müşteri BT'si izler</text>
+</svg>
+</html>

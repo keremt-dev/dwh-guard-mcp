@@ -12,7 +12,8 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 - Ayrıntılar kelimesi kelimesine sekiz belgeye taşındı (`docs/`). Hiçbir bölüm silinmedi; README'nin eski bölüm bağlantıları (`#…`) çalışmaz.
 - Ajanların okuyacağı kurallar `AGENTS.md`'de kaldı; hangi konunun hangi belgede olduğunu gösteren bir tablo eklendi. Test sayısı artık
   `docs/gelistirme.md`'de.
-- Çizim README'de Mermaid ile yapıldı; GitHub açık ve koyu temaya kendisi uyarlar.
+- Çizim `docs/img/nasil-calisir.html`'den alınan iki PNG'dir (açık/koyu). **İşe yaramayan:** Mermaid; GitHub'ın yakınlaştırma düğmeleri
+  çizimin köşesini örtüyor, telefonda okunmuyor.
 
 ## 2026-12-24 — Tanıtım README'nin üstünde
 
