@@ -32,9 +32,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from .access import token_digest, token_digests
+from .access import Access, AccessTable, token_digests
 from .audit import AuditLog
-from .config import _DIALECTS, CONNECTION_NAME, _expand, _list, log_base, read_config
+from .config import _DIALECTS, CONNECTION_NAME, _access, _expand, _list, log_base, read_config
 from .console import utf8_output
 from .dq_report import findings_csv, findings_markdown, findings_view, md_cell as _md, md_table as _md_table, to_csv
 from .findings import ALL_CONNECTIONS, FindingStore
@@ -43,7 +43,7 @@ from .panel_status import access_rows, attention, managed_dialects, protection_r
 from .patterns import fold
 from .redact import redact_sql, redact_text, sql_literals
 from .risk import ACTIONS as RISK_ACTIONS, SIGNALS as RISK_SIGNALS
-from .web import SecurityHeaders, StaticFile, WebAuth, is_loopback, match_token
+from .web import SecurityHeaders, StaticFile, WebAuth, is_loopback
 
 STATIC_DIR = Path(__file__).resolve().parent / "panel_static"
 TOOL_STATUSES = ("ok", "rejected", "error")
@@ -71,7 +71,7 @@ _MAX_LINE = 1024 * 1024       # bundan uzun satır (bozuk/kötü niyetli) atlan�
 @dataclass
 class PanelConfig:
     audit_path: str
-    tokens: dict[str, str]                      # admin token -> etiket
+    access: list[Access]                        # panel.tokens: yalnızca etiket ve SHA-256 özeti
     panel_audit_path: str
     allowed_hosts: list[str] = field(default_factory=list)
     auth_rate_limit: int = 5
@@ -95,27 +95,24 @@ class PanelConfig:
         try:
             raw = read_config(path)
             base = log_base(base)
+            aud = _expand(raw.get("audit") or {})
+            pnl = _expand(raw.get("panel") or {})
+            items = pnl.get("tokens") or []
+            access = [a for i, item in enumerate(items) if (a := _access({"label": "panel", **item}, f"panel.tokens[{i}]", None))]
         except ValueError as e:
             raise SystemExit(str(e)) from None
-        aud = _expand(raw.get("audit") or {})
-        pnl = _expand(raw.get("panel") or {})
 
         def resolve(p: str) -> str:
             return str(p if Path(p).is_absolute() else base / p)
 
         audit_path = resolve(aud.get("path", "audit.jsonl"))
-        tokens: dict[str, str] = {}
-        for item in pnl.get("tokens", []) or []:
-            if item.get("token"):
-                tokens[str(item["token"])] = str(item.get("label", "panel"))
-        if not tokens:
+        if not access:
             raise SystemExit("Panel için en az bir admin token gerekli (panel.tokens).")
-        for tok in tokens:
-            if len(tok) < 16:
-                raise SystemExit("Panel token'ı en az 16 karakter olmalı.")
+        if any(item.get("token") and len(str(item["token"])) < 16 for item in items):
+            raise SystemExit("Panel token'ı en az 16 karakter olmalı.")
         # Danışman ve yönetim token'ları paneli açamamalı: aynı değer iki listede olamaz.
         for section in ("http", "admin"):
-            if token_digests((raw.get(section) or {}).get("tokens")) & {token_digest(t) for t in tokens}:
+            if token_digests((raw.get(section) or {}).get("tokens")) & {a.digest for a in access}:
                 raise SystemExit(f"panel.tokens ile {section}.tokens aynı token'ı içeriyor; panel için ayrı token verin.")
         default_panel_audit = str(Path(audit_path).with_name("panel_audit.jsonl"))
         # Lehçe: database.sqlglot_dialect ya da URL şeması. URL genişletilmez (ortam değişkeni /
@@ -125,7 +122,7 @@ class PanelConfig:
                     if isinstance(c, dict) and (d := _dialect_of(c.get("database")))}
         return PanelConfig(
             audit_path=audit_path,
-            tokens=tokens,
+            access=access,
             panel_audit_path=resolve(pnl["audit_path"]) if pnl.get("audit_path") else default_panel_audit,
             allowed_hosts=[h.lower() for h in _list(pnl, "allowed_hosts", "panel")],
             auth_rate_limit=int(pnl.get("auth_rate_limit", 5)),
@@ -687,9 +684,11 @@ def build_panel_app(cfg: PanelConfig):
         Route("/api/export", api_export), Route("/api/findings", api_findings),
         Route("/api/findings/export", api_findings_export), Route("/api/protection", api_protection)])
 
+    access = AccessTable(cfg.access)
+
     def verify(token: str) -> str | None:
-        tok = match_token(cfg.tokens, token)
-        return cfg.tokens[tok] if tok is not None else None
+        found = access.lookup(token)
+        return found.label if found else None
 
     auth = WebAuth(app, verify, panel_audit, cookie="dwh_guard_panel", event="panel", pages=PAGES,
                    rate_limit=cfg.auth_rate_limit, rate_window_s=cfg.auth_rate_window_s)

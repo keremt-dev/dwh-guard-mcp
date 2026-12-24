@@ -120,6 +120,18 @@ def test_panel_refuses_admin_token(tmp_path, raw):
         PanelConfig.load(write(tmp_path, raw))
 
 
+def test_admin_warns_when_panel_token_cannot_be_compared(tmp_path, raw, monkeypatch, capsys):
+    raw["panel"]["tokens"][0]["token"] = "${PANEL_TOKENI_TANIMSIZ}"
+    AdminConfig.load(write(tmp_path, raw))
+    assert "PANEL_TOKENI_TANIMSIZ" in capsys.readouterr().err
+    raw["panel"]["tokens"] = [{"label": "bt", "token_sha256": token_digest(PANEL)}]
+    AdminConfig.load(write(tmp_path, raw))
+    assert capsys.readouterr().err == ""
+    raw["panel"]["tokens"][0]["token_sha256"] = token_digest(YONETIM)
+    with pytest.raises(SystemExit, match="aynı token"):
+        AdminConfig.load(write(tmp_path, raw))
+
+
 def test_mcp_process_does_not_need_admin_token(tmp_path, raw, monkeypatch):
     raw["admin"]["tokens"][0]["token"] = "${YONETIM_TOKENI_TANIMSIZ}"
     assert Config.load(write(tmp_path, raw)).managed_file.endswith("connections.json")

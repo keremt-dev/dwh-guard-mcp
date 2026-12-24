@@ -5,6 +5,18 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-24 — Panel token'ı özet olarak yazılabilir, MCP sunucusu onu istemez
+
+**Neden:** config'te `${DWH_GUARD_PANEL_TOKEN}` varken MCP sunucusu, panel hiç kullanılmasa da bu değişken olmadan başlamıyordu. Panel
+token'ı özet kabul etmediği için Windows'ta hizmet hesabına ayrıca ortam değişkeni vermek gerekiyordu.
+
+- `Config.load` artık `panel` bölümünün değişkenlerini aramaz (`admin` gibi); anahtar yazımı yine denetlenir.
+- `panel.tokens` `token_sha256` kabul eder. Panel token'ları bellekte de yalnızca özet olarak tutulur; `web.match_token` kalktı, danışman
+  ve yönetim token'larıyla aynı `AccessTable` kullanılır.
+- **Yan etki ve karar:** yönetim uygulaması da artık panel değişkeni olmadan başlar, bu yüzden iki token'ın aynı olup olmadığını
+  göremeyebilir. Sessiz kalmaz, uyarı yazar; özet kullanılınca karşılaştırma her zaman yapılır.
+- Eksik değişkende panel yığın izi yerine tek satırlık hata verir.
+
 ## 2026-12-24 — README: kurulumda takılma yaratan eksikler, Linux'ta systemd, güncelleme ve yedekleme
 
 **Neden:** README güncel kodla karşılaştırıldı. Kontrol listesini olduğu gibi izleyen biri dört yerde takılıyordu.

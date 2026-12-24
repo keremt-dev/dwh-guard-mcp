@@ -72,7 +72,13 @@ class AdminConfig:
             raise SystemExit(str(e)) from None
         if not access:
             raise SystemExit("Yönetim uygulaması için en az bir token gerekli (admin.tokens).")
-        others = {a.digest for a in cfg.access} | token_digests((raw.get("panel") or {}).get("tokens"))
+        panel_tokens = (raw.get("panel") or {}).get("tokens")
+        try:
+            _expand(panel_tokens)
+        except ValueError as e:
+            print(f"UYARI: panel.tokens yönetim token'ıyla karşılaştırılamadı ({e}). Config'te token yerine token_sha256 "
+                  "kullanın.", file=sys.stderr)
+        others = {a.digest for a in cfg.access} | token_digests(panel_tokens)
         if any(a.digest in others for a in access):
             raise SystemExit("admin.tokens, http.tokens ya da panel.tokens ile aynı token'ı içeriyor; yönetim için ayrı token verin.")
         custom = _expand(admin.get("audit_path"))            # göreli yol, audit.path ve panel.audit_path gibi çözülür
