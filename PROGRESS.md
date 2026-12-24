@@ -5,6 +5,27 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-24 — Web arayüzlerinin görünümü baştan tasarlandı: "Karartma"
+
+**Neden:** üç arayüz hazır şablon gibi görünüyordu (kart, yuvarlak köşe, tek mavi vurgu); ürünün ne yaptığını anlatmıyordu. Üç yön
+hazırlandı, proje sahibi "Karartma"yı seçti.
+
+- **Tek kural:** siyah blok kapalı ya da reddedilen, beyaz açıklık dışarı çıkan bilgi, kırmızı yalnızca dikkat gereken. Logo (`dwh▬guard`),
+  sorgu sonucu, gizlenen SQL değeri, kişisel veri kolonu, grafikteki retler ve giriş sayfası aynı kuralı kullanır.
+- **Kişisel veri etiketi** artık uyarı renginde değil: koruma çalışıyor demektir, sorun değil.
+- **Genel bakış** bir cümleyle başlar ("591 çağrının 51’i reddedildi"); sayı kutuları tek satıra indi. Grafik, gün ya da saat dilimi
+  başına bir satırdır; ret nedenlerinin ilk dördü açıkta durur.
+- **Yan menü üst banda taşındı.** Olaylar tablosunda "Kaynak" kolonu 1360 px'te kırpılıyordu; altı kolon sığmıyorsa ayrıntı alta iner,
+  telefonda satırlar kayıt kartına dönüşür. Uzun ve boşluksuz adlar kolonu genişletmez.
+- **Yazı tipi:** Atkinson Hyperlegible Next ve Mono (OFL 1.1), Latin ve Türkçe karakterlere indirgenip pakete kondu (toplam 59 KB). CSP'ye yalnızca
+  `font-src 'self'` eklendi. Görsel üretim servisi kullanılmadı, işaret elle yazılmış SVG'dir.
+- İlk istek düşünce ekran "okunuyor…" yazısında kalıyordu; artık "okunamadı" yazar.
+- **İşe yaramayanlar:** grafikte zaman kovası sayısı artınca parçaların en küçük genişliği telefonda satırı taşırdı, parçalar artık
+  sıkışabiliyor. Kolonu `nowrap` yapmak uzun danışman adında tabloyu yeniden taşırdı, yerine en büyük genişlik verildi.
+- **Denetim:** bütün ekranlar sentetik demoda Chrome ile 1360 ve 375 px'te, açık ve koyu temada görüntülendi; ayrıca 768, 1024 ve 1120 px,
+  boş kayıt, yükleniyor, sunucu hatası ve uzun içerik. Metin kontrastı (en az 4,5) ve 44 px hedef boyu betikle ölçüldü.
+- **Denenmeyen:** gerçek ekran okuyucu, gerçek telefon, Safari ve Firefox, Windows yüksek karşıtlık kipi, çok bağlantılı config.
+
 ## 2026-12-24 — Panel token'ı özet olarak yazılabilir, MCP sunucusu onu istemez
 
 **Neden:** config'te `${DWH_GUARD_PANEL_TOKEN}` varken MCP sunucusu, panel hiç kullanılmasa da bu değişken olmadan başlamıyordu. Panel

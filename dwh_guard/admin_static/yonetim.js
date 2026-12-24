@@ -46,7 +46,7 @@ function list() {
     history.replaceState(null, "", "/");
   }
   function draw(d) {
-    const cols = [{ t: "Bağlantı" }, { t: "Veritabanı" }, { t: "Şemalar" }, { t: "Güvenlik denetimi" }, { t: "Danışman", num: true }, { t: "Son denetim" }];
+    const cols = [{ t: "Bağlantı" }, { t: "Veritabanı" }, { t: "Şemalar" }, { t: "Güvenlik denetimi", cls: "genis" }, { t: "Danışman", num: true }, { t: "Son denetim" }];
     box.replaceChildren(d.baglantilar.length ? table(cols, d.baglantilar.map((c) => [
       c.duzenlenebilir ? el("a", { href: "/yeni?duzenle=" + encodeURIComponent(c.ad), text: c.ad }) : [c.ad, el("div", { class: "small muted", text: "config.yaml" })],
       [c.veritabani, el("div", { class: "small muted", text: c.sunucu })], c.semalar === null ? "sınırsız" : c.semalar.join(", "),
@@ -87,7 +87,7 @@ async function wizard() {
   const f = conn.elements, kinds = Object.fromEntries(me.turler.map((t) => [t.kod, t]));
   f.type.replaceChildren(...me.turler.map((t) => new Option(t.ad, t.kod)));
 
-  $("adimlar").replaceChildren(...titles.map((t, i) => el("li", {}, el("button", { type: "button", class: "btn", text: `${i + 1}. ${t}`, onclick: () => go(i) }))));
+  $("adimlar").replaceChildren(...titles.map((t, i) => el("li", {}, el("button", { type: "button", text: `${i + 1}. ${t}`, onclick: () => go(i) }))));
   function sync() {
     const kind = f.type.value, slug = f.name.value.trim().toLowerCase().replace(/[^a-z0-9_-]/g, "");
     for (const n of conn.querySelectorAll(".sunucu")) n.hidden = kind === "sqlite";
@@ -163,8 +163,8 @@ async function wizard() {
 
   function drawVerdict(d) {
     verdict = d.durum;
-    $("maddeler").replaceChildren(...d.maddeler.map((m) => el("div", { class: "row item" }, state(m.durum),
-      el("div", { class: "grow" }, el("strong", { text: m.ad }), el("p", { class: "muted", text: m.ayrinti })))),
+    $("maddeler").replaceChildren(...d.maddeler.map((m) => el("div", { class: "item" }, state(m.durum),
+      el("div", {}, el("h3", { text: m.ad }), el("p", { text: m.ayrinti })))),
       ...(d.durum === "engel" ? [el("p", { class: "notice", text: "Yazma yetkisi olan kullanıcıyla bağlantı kaydedilmez. Yetkiyi kaldırıp yeniden denetleyin." })] : []));
     if (d.komutlar) $("komutlar").textContent = d.komutlar;
     buttons();
@@ -264,7 +264,7 @@ function accesses() {
   form.elements.bitis.value = iso(new Date(now.getFullYear(), now.getMonth() + 3, now.getDate()));
 
   function draw(d) {
-    const cols = [{ t: "Danışman" }, { t: "Bağlantı ve şemalar" }, { t: "Bitiş" }, { t: "Son kullanım" }, { t: "İşlem" }];
+    const cols = [{ t: "Danışman" }, { t: "Bağlantı ve şemalar", cls: "genis" }, { t: "Bitiş" }, { t: "Son kullanım" }, { t: "İşlem", cls: "genis" }];
     box.replaceChildren(d.erisimler.length ? table(cols, d.erisimler.map((a) => [a.danisman,
       a.baglantilar.length ? a.baglantilar.map((b) => el("div", { text: `${b.ad}: ${names(b.semalar)}` })) : "bağlantısı kalmadı",
       !a.bitis ? "süresiz" : a.doldu ? [pill("warn", "Doldu"), " " + day(a.bitis)] : day(a.bitis), a.son ? fmtDateTime(a.son) : "—",

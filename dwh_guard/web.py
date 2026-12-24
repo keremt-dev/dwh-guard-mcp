@@ -28,13 +28,14 @@ from .audit import AuditLog, acting_as
 
 SHARED_DIR = Path(__file__).resolve().parent / "web_static"
 CONTENT_TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml"}
+                 ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".woff2": "font/woff2"}
 LOGIN_PAGE = "/giris"
 LOGIN_API = "/api/login"
 LOGOUT_API = "/api/logout"
 # Girişten önce de gereken ya da üç arayüzün paylaştığı dosyalar; hiçbiri veri içermez.
 PUBLIC_ASSETS = {LOGIN_PAGE: "giris.html", "/giris.js": "giris.js", "/ortak.js": "ortak.js", "/ortak.css": "ortak.css",
-                 "/bulgular.js": "bulgular.js"}
+                 "/bulgular.js": "bulgular.js", "/isaret.svg": "isaret.svg",
+                 "/atkinson-next.woff2": "atkinson-next.woff2", "/atkinson-mono.woff2": "atkinson-mono.woff2"}
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 _LOGIN_MAX_BODY = 4096
 
@@ -46,7 +47,7 @@ SEC_HEADERS = [
     (b"cross-origin-opener-policy", b"same-origin"),
     (b"cross-origin-resource-policy", b"same-origin"),
     (b"content-security-policy",
-     b"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
+     b"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; font-src 'self'; "
      b"frame-ancestors 'none'; base-uri 'none'; form-action 'none'"),
 ]
 

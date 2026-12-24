@@ -1,5 +1,5 @@
 // Danışman çalışma alanı. Sunucudan gelen her metin textContent ile yazılır (bkz. ortak.js).
-import { $, api, debounce, el, empty, fmtValue, initShell, loader, nf, pf, pill, showError, table } from "/ortak.js";
+import { $, api, closed, debounce, el, empty, fmtValue, initShell, lineChart, loader, nf, pf, pill, showError, sqlBox, table } from "/ortak.js";
 import { deltas, findingsPage } from "/bulgular.js";
 
 let me = { baglantilar: [] };
@@ -16,15 +16,25 @@ const onSwitch = [];                         // bağlantı değişince yenilenec
 // ---------------------------------------------------------------- kontrol
 const form = $("kontrol"), result = $("sonuc"), note = $("sql-not");
 
+/** Satır numaraları; satırlar kaydırılmaz (wrap=off), bu yüzden numara satırla hizalı kalır. */
+function numberLines() {
+  const gutter = $("satir-no"), n = form.elements.sql.value.split("\n").length;
+  gutter.textContent = Array.from({ length: Math.max(n, 1) }, (_, i) => i + 1).join("\n");
+  gutter.scrollTop = form.elements.sql.scrollTop;
+}
+function setSql(sql) {
+  form.elements.sql.value = sql;
+  numberLines();
+}
 /** SQL'i editöre koyar; yazılmış bir sorgu varsa geri getirilebilir. */
 function fillEditor(sql, text, extra = {}) {
   const old = form.elements.sql.value;
-  form.elements.sql.value = sql;
+  setSql(sql);
   for (const [k, v] of Object.entries(extra)) form.elements[k].value = v;
   note.replaceChildren(text + " ");
   if (old.trim() && old !== sql) {
     note.append(el("button", { type: "button", class: "linkbtn", text: "Önceki sorguyu geri getir", onclick: () => {
-      form.elements.sql.value = old;
+      setSql(old);
       note.hidden = true;
       form.elements.sql.focus();
     } }));
@@ -35,41 +45,54 @@ function fillEditor(sql, text, extra = {}) {
 const uses = (r) => (r.izinli_kullanim ? el("div", { class: "stack tight" }, el("span", { class: "small muted", text: "Bu kolonla yapabilecekleriniz" }), codes(r.izinli_kullanim)) : null);
 const planOf = (r) => (r.plan && r.plan.length ? el("details", {}, el("summary", { text: "Sorgu planı" }), el("pre", { tabindex: "0", text: r.plan.join("\n") })) : null);
 
-function showResult(kind, status, title, ms, ...body) {
-  result.className = "card stack " + kind;
-  result.replaceChildren(el("div", { class: "row" }, el("h2", { text: title }), pill(kind, status), el("span", { class: "small muted", text: nf.format(ms) + " ms" + (conn.ad ? ", bağlantı: " + conn.ad : "") })), ...body.filter(Boolean));
-  result.hidden = false;
+/** Sonuç bloğu. Siyah blok sunucuda kalan veridir; `open` varsa içindeki tek açıklıkta gösterilir.
+ *  kind: good | stop | bad | warn; plan: hiçbir şey çalışmadıysa blok açık renktir. */
+function showResult(kind, status, title, ms, { open = null, plan = false } = {}, ...body) {
+  result.className = "slab stack" + (plan ? " plan" : "");
+  result.replaceChildren(el("div", { class: "row" }, el("h2", { text: title }),
+    el("div", { class: "row" }, pill(kind, status), ms === null ? null : el("span", { class: "small muted", text: nf.format(ms) + " ms" + (conn.ad ? ", bağlantı: " + conn.ad : "") }))),
+    ...(open ? [el("div", { class: "open" }, open)] : []), ...body.filter(Boolean));
   if (result.getBoundingClientRect().top > innerHeight * 0.85) result.scrollIntoView({ block: "nearest" });
+}
+function idle() {
+  result.className = "slab idle";
+  result.replaceChildren(el("p", { class: "muted", text: "Sonuç burada açılır. Sorgunun okuduğu satırlar sunucuda kalır." }));
 }
 function values(o) {
   const items = Object.entries(o);
   if (items.length > 4) return table([{ t: "Alan" }, { t: "Değer", num: true }], items.map(([k, v]) => [k, fmtValue(v)]), "Kontrol sonucu");
-  return el("div", { class: "row big" }, items.map(([k, v]) => el("div", {}, el("span", { class: "mono", text: k }), el("strong", { text: fmtValue(v) }))));
+  return el("div", { class: "big" + (items.length === 1 ? " tek" : "") }, items.map(([k, v]) => el("div", {}, el("span", { class: "mono", text: k }), el("strong", { text: fmtValue(v) }))));
 }
 /** Kaydedilen bulgunun önceki ölçümle farkı. */
 async function comparison(b) {
   const d = await api("/api/findings?" + new URLSearchParams({ q: b.ad, ...(conn.ad ? { connection: conn.ad } : {}) }));
   const f = (d.bulgular || []).find((x) => x.ad === b.ad);
-  if (!f) return el("p", { text: "Bulgu kaydedildi." });
+  if (!f) return el("p", { class: "compare", text: "Bulgu kaydedildi." });
   const open = el("button", { type: "button", class: "linkbtn", text: "Bulgu geçmişini aç", onclick: () => goTo("/bulgular", b.ad) });
-  if (f.olcum_sayisi < 2) return el("div", {}, el("p", { text: "İlk ölçüm kaydedildi. Aynı adla yeniden çalıştırınca değişim burada görünür." }), open);
-  const prev = f.gecmis[f.gecmis.length - 2].sonuc;
-  const lines = Object.keys(f.sonuc).filter((k) => typeof prev[k] === "number").slice(0, 6)
-    .map((k) => el("span", { text: `${Object.keys(f.sonuc).length > 1 ? k + ": önceki" : "Önceki"} ölçümde ${fmtValue(prev[k])} idi. ` }));
-  return el("div", {}, el("p", {}, lines), el("div", {}, deltas(f)), open);
+  if (f.olcum_sayisi < 2) return el("div", { class: "compare" }, el("p", { text: "İlk ölçüm kaydedildi. Aynı adla yeniden çalıştırınca değişim burada görünür." }), open);
+  const prev = f.gecmis[f.gecmis.length - 2].sonuc, keys = Object.keys(f.sonuc).filter((k) => typeof prev[k] === "number");
+  const lines = keys.slice(0, 6).map((k) => el("span", { text: `${Object.keys(f.sonuc).length > 1 ? k + ": önceki" : "Önceki"} ölçümde ${fmtValue(prev[k])} idi. ` }));
+  const box = el("div", { class: "compare" }, el("p", {}, lines), el("div", {}, deltas(f)));
+  if (keys.length === 1) {
+    const chart = el("div", { class: "chart" }), pts = f.gecmis.filter((m) => typeof m.sonuc[keys[0]] === "number").map((m) => ({ v: m.sonuc[keys[0]], t: m.ts, note: m.amac }));
+    box.append(chart);
+    box.draw = () => lineChart(chart, pts, `${keys[0]}: ilk ölçümde ${fmtValue(pts[0].v)}, son ölçümde ${fmtValue(pts[pts.length - 1].v)}`);
+  }
+  box.append(open);
+  return box;
 }
 async function run(checkOnly) {
   const sql = form.elements.sql.value.trim();
   if (!sql) {
     form.elements.sql.focus();
-    return () => showResult("warn", "Boş", "Önce bir SQL yazın", 0);
+    return () => showResult("", "Boş", "Önce bir SQL yazın", null, { plan: true });
   }
   if (checkOnly) {
     const r = await tool("validate_sql", { sql });
     return () => {
-      if (failed(r)) return showResult(r.durum === "HATA" ? "bad" : "warn", r.durum === "HATA" ? "Hata" : "Reddedildi", "Sorgu denetlenemedi", r.sure_ms, el("p", { text: reasonOf(r) }), uses(r));
+      if (failed(r)) return showResult(r.durum === "HATA" ? "bad" : "stop", r.durum === "HATA" ? "Hata" : "Reddedildi", "Sorgu denetlenemedi", r.sure_ms, {}, el("p", { text: reasonOf(r) }), uses(r));
       const good = r.sozdizimi === "OK" && r.derleme !== "HATA" && r.run_check_uyumlu;
-      showResult(good ? "good" : "warn", good ? "Uygun" : "Uygun değil", "Denetim sonucu", r.sure_ms,
+      showResult(good ? "good" : "warn", good ? "Uygun" : "Uygun değil", "Denetim sonucu", r.sure_ms, { plan: true },
         facts([["Sözdizimi", r.sozdizimi], ["Derleme", r.derleme || "yapılmadı"], ["Kontrol kuralları", r.run_check_uyumlu === undefined ? "bakılmadı" : r.run_check_uyumlu ? "uygun" : "uygun değil"]]),
         r.hata ? el("p", { text: r.hata }) : null, r.run_check_nedeni ? el("p", { text: r.run_check_nedeni }) : null, uses(r),
         planOf(r), r.plan_notu ? el("p", { class: "small muted", text: r.plan_notu }) : null,
@@ -79,19 +102,24 @@ async function run(checkOnly) {
   const r = await tool("run_check", { sql, purpose: form.elements.purpose.value.trim(), record_as: form.elements.record_as.value.trim() });
   if (r.durum !== "OK") {
     const rejected = r.durum === "REDDEDILDI";
-    return () => showResult(rejected ? "warn" : "bad", rejected ? "Reddedildi" : "Hata", rejected ? "Sorgu çalıştırılmadı" : "Sorgu hata verdi", r.sure_ms,
+    return () => showResult(rejected ? "stop" : "bad", rejected ? "Reddedildi" : "Hata", rejected ? "Sorgu çalıştırılmadı" : "Sorgu hata verdi", r.sure_ms, {},
       el("p", { text: reasonOf(r) }), uses(r), el("p", { class: "small muted", text: "Bu deneme denetim kaydına yazıldı." }));
   }
   const b = r.bulgu;
   const compared = b && b.kaydedildi ? await comparison(b).catch(() => el("p", { text: "Bulgu kaydedildi; önceki ölçüm okunamadı." })) : null;
-  return () => showResult("good", "Çalıştı", "Sonuç", r.sure_ms, values(r.sonuc), compared,
+  return () => {
+    showResult("good", "Çalıştı", "Yalnızca bu döndü", r.sure_ms, { open: [values(r.sonuc), compared].filter(Boolean) },
     b && !b.kaydedildi ? el("p", { text: "Bulgu kaydedilmedi: " + b.neden }) : null, r.kolon_notu ? el("p", { class: "small muted", text: r.kolon_notu }) : null,
-    el("details", {}, el("summary", { text: "Çalıştırılan SQL" }), el("pre", { tabindex: "0", text: r.calistirilan_sql })));
+    el("details", {}, el("summary", { text: "Çalıştırılan SQL" }), sqlBox(r.calistirilan_sql)));
+    if (compared && compared.draw) compared.draw();                       // genişlik sayfaya eklenince bellidir
+  };
 }
 
 function check() {
   const load = loader(result, run);
-  onSwitch.push(() => { result.hidden = true; });
+  onSwitch.push(idle);
+  idle();
+  numberLines();
   const start = async (checkOnly) => {
     const buttons = form.querySelectorAll("button.btn");
     buttons.forEach((b) => { b.disabled = true; });
@@ -99,6 +127,8 @@ function check() {
   };
   form.addEventListener("submit", (e) => { e.preventDefault(); start(false); });
   $("denetle").addEventListener("click", () => start(true));
+  form.elements.sql.addEventListener("input", numberLines);
+  form.elements.sql.addEventListener("scroll", () => { $("satir-no").scrollTop = form.elements.sql.scrollTop; });
   form.elements.sql.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); form.requestSubmit(); } });
 
   const box = $("kaliplar"), hint = empty("Ne denetlemek istediğinizi yazın; hazır SQL kalıpları listelenir.");
@@ -107,8 +137,8 @@ function check() {
     if (!query) return () => box.replaceChildren(hint);
     const r = await tool("find_dq_pattern", { query, top_k: 5 });
     return () => box.replaceChildren(...(r.kaliplar && r.kaliplar.length ? r.kaliplar.map((k) => el("div", { class: "row item" },
-      el("div", { class: "grow" }, el("strong", { text: k.baslik }), el("p", { class: "muted", text: k.aciklama.replaceAll("`", "") })),
-      el("button", { type: "button", class: "btn", text: "Kullan", "aria-label": k.baslik + " kalıbını kullan",
+      el("div", { class: "grow" }, el("h3", { text: k.baslik }), el("p", { class: "muted", text: k.aciklama.replaceAll("`", "") })),
+      el("button", { type: "button", class: "linkbtn", text: "Kullan", "aria-label": k.baslik + " kalıbını kullan",
         onclick: () => fillEditor(k.sql, "Kalıp örnek tabloları kullanır; tablo ve kolon adlarını kendi tablonuza göre değiştirin.") }))) : [empty(failed(r) ? reasonOf(r) : "Bu sözcüklere uyan kalıp yok.")]));
   });
   $("kalip-ara").addEventListener("input", debounce(search, 400));
@@ -178,8 +208,8 @@ function explore() {
     $("kolonlar").replaceChildren(table([{ t: "Kolon" }, { t: "Tip" }, { t: "Koruma" }, { t: "Boş", num: true }], cols.map((c) => ({
       selected: c.ad === currentCol,
       cells: [el("button", { type: "button", class: "linkbtn mono", text: c.ad, "aria-label": c.ad + " profilini göster", "aria-pressed": String(c.ad === currentCol), onclick: () => openColumn(c) }),
-        c.tip, c.pii ? pill("warn", "Kişisel veri") : "Açık", nulls[c.ad] === undefined || nulls[c.ad] === null ? "—" : pf.format(nulls[c.ad])],
-    })), "Kolonlar"));
+        c.tip, c.pii ? closed("Kişisel veri") : "Açık", nulls[c.ad] === undefined || nulls[c.ad] === null ? "—" : pf.format(nulls[c.ad])],
+    })), "Kolonlar", { pick: true, stack: false }));
     if (focus) [...$("kolonlar").querySelectorAll("button")].find((b) => b.textContent === currentCol)?.focus();
   }
   function openColumn(c) {
@@ -193,11 +223,11 @@ function explore() {
   const loadColumn = loader(side, async (c, tbl) => {
     const args = { schema: schema(), table: tbl, column: c.ad };
     const r = await tool("profile_column", args);
-    const head = [el("div", { class: "row" }, el("h2", { class: "mono", text: c.ad }), c.pii ? pill("warn", "Kişisel veri") : null, el("span", { class: "small muted", text: c.tip }))];
+    const head = [el("div", { class: "row" }, el("h2", { class: "mono", text: c.ad }), c.pii ? closed("Kişisel veri") : null, el("span", { class: "small muted", text: c.tip }))];
     if (failed(r)) return () => side.replaceChildren(...head, el("p", { text: reasonOf(r) }));
     const p = r.profil;
     let dist;
-    if (c.pii) dist = el("p", { text: "Kişisel veri kolonu. Değer dağılımı verilmez." });
+    if (c.pii) dist = el("p", { class: "slab", text: "Kişisel veri kolonu. Değer dağılımı verilmez." });
     else if (p.farkli_deger_sayisi > me.en_cok_farkli_deger) dist = el("p", { text: `Farklı değer sayısı ${nf.format(me.en_cok_farkli_deger)} sınırını aşıyor. Dağılım verilmez.` });
     else if (!p.farkli_deger_sayisi) dist = el("p", { text: "Kolonda değer yok." });
     else {
@@ -211,13 +241,20 @@ function explore() {
       if (side.getBoundingClientRect().top > innerHeight * 0.85) side.scrollIntoView({ block: "start" });
     };
   });
+  /** k sınırının altında kalan gruplar: varlığı bilinir, değeri kapalıdır. */
+  function hiddenRow(rest, top) {
+    if (!rest.grup_sayisi) return null;
+    const bar = el("span", { class: "bar" });
+    bar.style.width = Math.min(100, (100 * rest.satir_sayisi) / top) + "%";
+    return el("li", { class: "kapali" }, el("div", { class: "row between" }, closed(nf.format(rest.grup_sayisi) + " grup"), el("strong", { text: nf.format(rest.satir_sayisi) })), bar);
+  }
   function bars(d) {
     const top = Math.max(1, ...d.dagilim.map((x) => x.adet)), rest = d.gizlenen_veya_kalan;
     return el("div", { class: "stack tight" }, el("h3", { text: "Değer dağılımı" }), el("ul", { class: "bars" }, d.dagilim.map((x) => {
       const bar = el("span", { class: "bar" });
       bar.style.width = (100 * x.adet) / top + "%";
       return el("li", {}, el("div", { class: "row between" }, el("span", { text: fmtValue(x.deger) }), el("strong", { text: nf.format(x.adet) })), bar);
-    })), el("p", { class: "small muted", text: `${d.k} satırdan az olan gruplar gizlenir.${rest.grup_sayisi ? ` Gösterilmeyen: ${nf.format(rest.grup_sayisi)} grup, ${nf.format(rest.satir_sayisi)} satır.` : ""}` }));
+    }), hiddenRow(rest, top)), el("p", { class: "small muted", text: `${d.k} satırdan az olan gruplar gizlenir.${rest.grup_sayisi ? ` Gösterilmeyen: ${nf.format(rest.grup_sayisi)} grup, ${nf.format(rest.satir_sayisi)} satır.` : ""}` }));
   }
 
   function setSchemas(names) {

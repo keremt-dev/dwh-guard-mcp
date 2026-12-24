@@ -1,5 +1,5 @@
 // Bulgular sayfası: izleme paneli ve danışman çalışma alanı ortak kullanır.
-import { api, debounce, el, empty, fmtDateTime, fmtValue, lineChart, loader, nf, table } from "/ortak.js";
+import { api, debounce, el, empty, fmtDateTime, fmtValue, lineChart, loader, nf, sqlBox, table } from "/ortak.js";
 
 const KIND = { iyi: "good", kotu: "bad" };
 
@@ -31,12 +31,12 @@ export function findingsPage(root, opts = {}) {
   function draw(total) {
     const f = rows.find((r) => keyOf(r) === selected) || rows.find((r) => r.ad === opts.select) || rows[0];
     selected = f ? keyOf(f) : null;
-    const cols = [{ t: "Bulgu" }, { t: opts.owner ? "Danışman" : "Tablolar" }, { t: "Son ölçüm" }, { t: "Değişim" }, { t: "Zaman" }];
+    const cols = [{ t: "Bulgu" }, { t: opts.owner ? "Danışman" : "Tablolar" }, { t: "Son ölçüm", cls: "genis" }, { t: "Değişim" }, { t: "Zaman" }];
     list.replaceChildren(rows.length ? table(cols, rows.map((r) => ({
       selected: keyOf(r) === selected,
       cells: [el("button", { type: "button", class: "linkbtn", text: r.ad, "aria-pressed": String(keyOf(r) === selected), onclick: () => pick(r) }),
         opts.owner ? r.client : r.tablolar.join(", "), resultLines(r.sonuc), deltas(r), fmtDateTime(r.ts)],
-    })), "Bulgular") : empty(total ? "Bu süzgeçte bulgu yok." : "Henüz kaydedilmiş bulgu yok. Kontrol çalıştırırken bulgu adı verilince burada görünür."));
+    })), "Bulgular", { pick: true }) : empty(total ? "Bu süzgeçte bulgu yok." : "Henüz kaydedilmiş bulgu yok. Kontrol çalıştırırken bulgu adı verilince burada görünür."));
     drawDetail(f);
   }
   function pick(r) {
@@ -58,7 +58,6 @@ export function findingsPage(root, opts = {}) {
     // Yönü bilinen alan (ör. hata sayısı) grafiğin asıl konusudur
     const first = (f.degisim.find((c) => c.yon) || f.degisim[0] || {}).alan || numeric[0];
     const select = el("select", { onchange: (e) => show(e.target.value) }, numeric.map((k) => new Option(k, k, false, k === first)));
-    if (first) show(first);
     detail.replaceChildren(...[
       el("h2", { text: f.ad }),
       numeric.length > 1 ? el("label", { class: "field" }, "Grafikteki alan", select) : null,
@@ -66,9 +65,10 @@ export function findingsPage(root, opts = {}) {
       el("div", { class: "small muted", text: `${f.baglanti ? `Bağlantı: ${f.baglanti}. ` : ""}Tablolar: ${f.tablolar.join(", ") || "—"}` }),
       f.gecmis.length > 1 ? el("details", {}, el("summary", { text: `Ölçümler (${f.olcum_sayisi})` }),
         table([{ t: "Zaman" }, { t: "Sonuç" }, { t: "Amaç" }], [...f.gecmis].reverse().map((m) => [fmtDateTime(m.ts), resultLines(m.sonuc), m.amac || "—"]), f.ad + " ölçümleri")) : null,
-      el("div", {}, el("div", { class: "small muted", text: "SQL (değerler ? ile gizli)" }), el("pre", { tabindex: "0", text: f.sql })),
+      el("div", {}, el("div", { class: "small muted", text: "SQL (değerler karartıldı)" }), sqlBox(f.sql, true)),
       ...(opts.actions ? opts.actions(f) : []),
     ].filter(Boolean));
+    if (first) show(first);
   }
   const load = loader(list, async () => {
     const p = params();

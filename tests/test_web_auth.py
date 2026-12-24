@@ -8,12 +8,13 @@ import httpx2 as httpx
 import pytest
 
 from dwh_guard.audit import AuditLog
-from dwh_guard.web import SecurityHeaders, SessionStore, WebAuth, same_origin
+from dwh_guard.web import PUBLIC_ASSETS, SecurityHeaders, SessionStore, WebAuth, same_origin
 
 TOKEN = "gecerli-token-0123456789"
 ORIGIN = "http://127.0.0.1:9000"
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = sorted(p for d in ROOT.glob("dwh_guard/*_static") for p in d.iterdir())
+TEXT = [p for p in STATIC if p.suffix not in (".woff2", ".txt")]              # yazı tipi ikilidir, lisans metni adres içerir
 
 
 async def inner(scope, receive, send):
@@ -169,11 +170,12 @@ def test_every_response_has_security_headers(env):
     for r in run(env[0], [("GET", "/", {}), ("GET", "/giris", {}), ("GET", "/api/x", {}), ("GET", "/health", {}), login()]):
         csp = r.headers["content-security-policy"]
         assert "default-src 'none'" in csp and "script-src 'self'" in csp and "unsafe" not in csp
+        assert "font-src 'self';" in csp and "http" not in csp and "data:" not in csp and "*" not in csp
         assert r.headers["cache-control"] == "no-store" and r.headers["x-content-type-options"] == "nosniff"
 
 
 # ---------------------------------------------------------------- statik dosyalar
-@pytest.mark.parametrize("path", STATIC, ids=lambda p: f"{p.parent.name}/{p.name}")
+@pytest.mark.parametrize("path", TEXT, ids=lambda p: f"{p.parent.name}/{p.name}")
 def test_static_files_have_no_inline_code_or_external_resource(path):
     """CSP bunları zaten engeller; burada yakalanırsa sayfa üretimde sessizce bozulmaz."""
     text = path.read_text(encoding="utf-8")
@@ -183,3 +185,28 @@ def test_static_files_have_no_inline_code_or_external_resource(path):
         assert not re.search(r"innerHTML\s*[+=(]|outerHTML|insertAdjacentHTML|document\.write|\beval\(|new Function|localStorage|sessionStorage", text)
     if path.suffix == ".html":
         assert not re.search(r"<style|\sstyle=|\son[a-z]+=|<script(?![^>]*\ssrc=)", text)
+
+
+def test_shared_look_is_served_before_login_with_right_type(env):
+    """Yazı tipi ve işaret giriş sayfasında da gerekir; paketin içinden, doğru türle gelir (nosniff açık)."""
+    kinds = {"/atkinson-next.woff2": "font/woff2", "/atkinson-mono.woff2": "font/woff2", "/isaret.svg": "image/svg+xml"}
+    for (path, kind), r in zip(kinds.items(), run(env[0], [("GET", p, {}) for p in kinds])):
+        assert r.status_code == 200 and r.headers["content-type"] == kind, path
+        assert r.content[:4] == (b"wOF2" if kind == "font/woff2" else b"<svg"), path
+
+
+def test_every_referenced_asset_is_served():
+    """CSS ve HTML'de adı geçen dosya sunulmuyorsa sayfa sistem yazı tipiyle ya da biçimsiz açılırdı."""
+    css = (ROOT / "dwh_guard/web_static/ortak.css").read_text(encoding="utf-8")
+    fonts = set(re.findall(r'url\("([^"]+)"\)', css))
+    assert fonts == {"/atkinson-next.woff2", "/atkinson-mono.woff2"} and fonts <= set(PUBLIC_ASSETS)
+    for page in (p for p in TEXT if p.suffix == ".html"):
+        refs = set(re.findall(r'<(?:link|script)[^>]*?(?:href|src)="([^"]+)"', page.read_text(encoding="utf-8")))
+        assert {"/isaret.svg", "/ortak.css"} <= refs, page
+        assert all(r in PUBLIC_ASSETS or (page.parent / r.lstrip("/")).is_file() for r in refs), page
+
+
+def test_font_license_ships_with_the_fonts():
+    text = (ROOT / "dwh_guard/web_static/atkinson-OFL.txt").read_text(encoding="utf-8")
+    assert "SIL OPEN FONT LICENSE Version 1.1" in text
+    assert "Hyperlegible Next Project Authors" in text and "Hyperlegible Mono Project Authors" in text

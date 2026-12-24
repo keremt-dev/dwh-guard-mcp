@@ -4,19 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dwh-guard yönetim</title>
+<link rel="icon" href="/isaret.svg" type="image/svg+xml">
+<link rel="preload" href="/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/ortak.css">
 </head>
 <body class="yonetim">
 <a class="skip" href="#icerik">İçeriğe geç</a>
-<div class="shell">
-<nav class="nav" aria-label="Yönetim">
-  <div class="brand"><strong>dwh-guard</strong><span>Yönetim</span></div>
-  <div class="links">
+<header class="top">
+  <div class="brand"><span class="wordmark" role="img" aria-label="dwh-guard">dwh<i></i>guard</span><span>Yönetim</span></div>
+  <nav class="links" aria-label="Yönetim">
     <a href="/">Bağlantılar</a>
     <a href="/erisimler">Danışman erişimleri</a>
-  </div>
-  <div class="who"><span id="who"></span><span>Her değişiklik kaydedilir</span><button type="button" id="logout">Çıkış yap</button></div>
-</nav>
+  </nav>
+  <div class="who"><div class="meta"><span id="who"></span><span>Her değişiklik kaydedilir</span></div><button type="button" id="logout">Çıkış yap</button></div>
+</header>
 <main id="icerik" tabindex="-1">
   <p class="notice" id="error" role="alert" hidden></p>
   <p class="notice info" id="bilgi" role="status" hidden></p>
@@ -26,15 +27,15 @@
       <div><h1>Veritabanı bağlantıları</h1><p>Her bağlantının kendi şemaları, kişisel veri kuralları ve danışmanları vardır.</p></div>
       <div class="row"><button type="button" class="btn" id="tumunu-denetle">Tümünü denetle</button><a class="btn primary" href="/yeni">Yeni bağlantı</a></div>
     </header>
-    <section class="card" id="baglantilar" aria-label="Bağlantılar"></section>
-    <section class="card"><h2>Son değişiklikler</h2><div id="degisiklikler"></div></section>
+    <section id="baglantilar" aria-label="Bağlantılar"><p class="empty" data-bekler>Bağlantılar okunuyor…</p></section>
+    <section class="sec"><h2>Son değişiklikler</h2><div id="degisiklikler"></div></section>
   </div>
 
   <div class="page" data-page="/yeni" hidden>
     <header class="head"><div><h1 id="baslik">Yeni bağlantı</h1><p>Kaydetmeden önce veritabanı yetkileri denetlenir.</p></div></header>
-    <ol class="steps" id="adimlar" aria-label="Adımlar"></ol>
+    <ol class="steps dar" id="adimlar" aria-label="Adımlar"></ol>
 
-    <form class="card stack dar" data-adim="0" novalidate>
+    <form class="stack dar" data-adim="0" novalidate>
       <h2 tabindex="-1">Bağlantı</h2>
       <div class="grid2">
         <label class="field">Bağlantı adı <input name="name" required autocomplete="off" spellcheck="false" placeholder="ör. crm"></label>
@@ -51,7 +52,7 @@
       <div class="hint sunucu"><p><strong>Parola bu ekrana yazılmaz.</strong> <span id="parola-aciklama"></span></p><code id="parola-komut"></code></div>
     </form>
 
-    <form class="card stack dar" data-adim="1" novalidate hidden>
+    <form class="stack dar" data-adim="1" novalidate hidden>
       <div><h2 tabindex="-1">Şemalar</h2><p class="muted">Danışman ve ajan yalnızca seçtiğiniz şemaları görür.</p></div>
       <fieldset class="plain" id="semalar"><legend class="sr">İzinli şemalar</legend></fieldset>
       <div class="grid2">
@@ -60,7 +61,7 @@
       </div>
     </form>
 
-    <form class="card stack dar" data-adim="2" novalidate hidden>
+    <form class="stack dar" data-adim="2" novalidate hidden>
       <div><h2 tabindex="-1">Kişisel veri</h2><p id="kisisel-ozet"></p></div>
       <div id="supheli"></div>
       <div class="row end">
@@ -70,7 +71,7 @@
       <p class="small muted">Otomatik işaretlenen kolonların koruması buradan kaldırılamaz.</p>
     </form>
 
-    <form class="card stack dar" data-adim="3" novalidate hidden>
+    <form class="stack dar" data-adim="3" novalidate hidden>
       <h2 tabindex="-1">Denetim</h2>
       <div id="maddeler" aria-live="polite"></div>
       <div class="row"><button type="button" class="btn" id="komut-goster" aria-expanded="false" aria-controls="komutlar">Yetki komutlarını göster</button><button type="button" class="btn" id="yeniden">Yeniden denetle</button></div>
@@ -85,14 +86,14 @@
 
   <div class="page" data-page="/erisimler" hidden>
     <header class="head"><div><h1>Danışman erişimleri</h1><p>Kim, hangi bağlantıya ve hangi şemaya erişebilir.</p></div></header>
-    <section class="card stack" id="yeni-token" hidden>
+    <section class="slab stack" id="yeni-token" hidden>
       <h2 tabindex="-1" id="token-baslik"></h2>
       <p>Bu token bir daha gösterilmez. Danışmana güvenli bir kanaldan iletin.</p>
-      <pre id="token" tabindex="0"></pre>
-      <div class="row"><button type="button" class="btn" id="kopyala">Kopyala</button><button type="button" class="btn" id="token-kapat">Kapat</button></div>
+      <div class="open" id="token-pencere"><pre class="grow" id="token" tabindex="0"></pre>
+        <div class="row"><button type="button" class="btn primary" id="kopyala">Kopyala</button><button type="button" class="btn" id="token-kapat">Kapat</button></div></div>
     </section>
-    <section class="card" id="erisimler" aria-label="Erişimler"></section>
-    <form class="card stack" id="yeni-erisim" novalidate>
+    <section id="erisimler" aria-label="Erişimler"><p class="empty" data-bekler>Erişimler okunuyor…</p></section>
+    <form class="sec stack dar" id="yeni-erisim" novalidate>
       <h2>Yeni erişim</h2>
       <div class="grid2">
         <label class="field">Danışman adı <input name="danisman" required autocomplete="off" spellcheck="false" placeholder="ör. danisman-4"></label>
@@ -103,7 +104,6 @@
     </form>
   </div>
 </main>
-</div>
 <script type="module" src="/yonetim.js"></script>
 </body>
 </html>

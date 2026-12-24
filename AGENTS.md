@@ -68,6 +68,8 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
 4. Hafızaya (`findings.py`) yalnızca toplu sonuç ve literal'leri maskelenmiş SQL yazılır.
 - Web arayüzleri `web.py`'deki `WebAuth` + `SecurityHeaders` arkasında çalışır; metin DOM'a yalnızca `textContent` ile
    yazılır, CDN ve satır içi betik/stil kullanılmaz (`tests/test_web_auth.py` denetler).
+   Görünüm `ortak.css`'tedir ve tek kuralı vardır: siyah blok kapalı ya da reddedilen, beyaz açıklık dışarı çıkan bilgi, kırmızı yalnızca
+   dikkat gereken. Durum yalnızca renkle anlatılmaz, yanında sözcük durur.
 
 - Yönetim uygulaması yalnızca bağlantı, şema, EK PII kolonu ve erişim değiştirir; koruma ayarı ekleyen bir uç yazılmaz. Yalnızca
    loopback'i dinler, parola alanı içermez, veritabanında yalnızca `db_check.py`'deki katalog sorgularını çalıştırır. Belirlenemeyen yetki

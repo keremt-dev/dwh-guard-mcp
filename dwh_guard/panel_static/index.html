@@ -4,27 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>dwh-guard izleme paneli</title>
+<link rel="icon" href="/isaret.svg" type="image/svg+xml">
+<link rel="preload" href="/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/ortak.css">
 </head>
 <body>
 <a class="skip" href="#icerik">İçeriğe geç</a>
-<div class="shell">
-<nav class="nav" aria-label="İzleme paneli">
-  <div class="brand"><strong>dwh-guard</strong><span>İzleme paneli</span></div>
-  <div class="links">
+<header class="top">
+  <div class="brand"><span class="wordmark" role="img" aria-label="dwh-guard">dwh<i></i>guard</span><span>İzleme paneli</span></div>
+  <nav class="links" aria-label="İzleme paneli">
     <a href="/">Genel bakış</a>
     <a href="/olaylar">Olaylar</a>
     <a href="/bulgular">Bulgular</a>
     <a href="/koruma">Koruma durumu</a>
-  </div>
-  <div class="who"><span id="who"></span><span>Salt okunur</span><button type="button" id="logout">Çıkış yap</button></div>
-</nav>
+  </nav>
+  <div class="who"><div class="meta"><span id="who"></span><span>Salt okunur</span></div><button type="button" id="logout">Çıkış yap</button></div>
+</header>
 <main id="icerik" tabindex="-1">
   <p class="notice" id="error" role="alert" hidden></p>
 
   <div class="page" data-page="/" hidden>
     <header class="head">
-      <div><h1>Genel bakış</h1><p>Danışmanların ve yapay zekâ ajanlarının veri ambarını nasıl kullandığı.</p></div>
+      <div><h1 class="kicker">Genel bakış</h1><p class="finding" id="ozet-cumle" data-bekler>Kayıt okunuyor…</p></div>
       <div class="row end" id="ozet-zaman">
         <label class="field">Zaman
           <select name="range">
@@ -41,18 +42,21 @@
         <a class="btn" id="rapor" href="/api/export?format=md" download>Rapor indir</a>
       </div>
     </header>
-    <section class="card"><h2>İlgilenmeniz gerekenler</h2><div id="ilgi"></div></section>
-    <div class="tiles" id="tiles"></div>
+    <dl class="figures" id="tiles"></dl>
     <div class="cols">
-      <section class="card wide">
+      <section class="sec wide">
         <div class="row between"><h2 id="grafik-baslik">Çağrılar</h2><div class="legend" id="legend"></div></div>
-        <div class="chart" id="grafik"></div>
+        <div id="grafik"></div>
         <details><summary>Tablo olarak göster</summary><div id="grafik-tablo"></div></details>
       </section>
-      <section class="card side"><h2>Danışmanlar</h2><div id="danismanlar"></div></section>
+      <section class="sec side first"><h2>İlgilenmeniz gerekenler</h2><div id="ilgi"></div></section>
     </div>
-    <section class="card">
-      <details><summary>Araç kullanımı, ret ve hata nedenleri</summary>
+    <div class="cols">
+      <section class="sec wide"><h2>Danışmanlar</h2><div id="danismanlar"></div></section>
+      <section class="sec side"><h2>Ret nedenleri</h2><ul class="reasons" id="redler-kisa"></ul></section>
+    </div>
+    <section class="sec">
+      <details><summary>Araç kullanımı, ret ve hata nedenlerinin tamamı</summary>
         <div class="stack">
           <div><h3>Araçlar</h3><div id="araclar"></div></div>
           <div><h3>Ret nedenleri</h3><div id="redler"></div></div>
@@ -67,8 +71,9 @@
   </div>
 
   <div class="page" data-page="/olaylar" hidden>
-    <header class="head"><div><h1>Olaylar</h1><p>Her çağrı, ret, risk uyarısı ve başarısız giriş. Zamanı seçince ayrıntısı açılır.</p></div></header>
-    <form class="card row end" id="filtre" role="search">
+    <header class="head"><div><h1>Olaylar</h1><p>Her çağrı, ret, risk uyarısı ve başarısız giriş. Zamanı seçince ayrıntısı açılır.</p></div>
+      <div class="row"><a class="btn" id="olay-csv" href="/api/export?format=csv" download>CSV indir</a></div></header>
+    <form class="plane row end" id="filtre" role="search">
       <label class="field grow">Ara: tablo, kolon, neden <input type="search" name="q" autocomplete="off" maxlength="200"></label>
       <label class="field">Danışman <select name="client"><option value="">Tümü</option></select></label>
       <label class="field">Kaynak <select name="source"><option value="">Tümü</option><option value="ajan">Ajan</option><option value="web">Web</option></select></label>
@@ -98,17 +103,16 @@
         <label class="field custom" hidden>Başlangıç <input type="datetime-local" name="since"></label>
         <label class="field custom" hidden>Bitiş <input type="datetime-local" name="until"></label>
       </div>
-      <a class="btn" id="olay-csv" href="/api/export?format=csv" download>CSV indir</a>
     </form>
     <div class="cols">
-      <section class="card wide" aria-label="Olay listesi">
-        <div id="olaylar"></div>
+      <section class="wide olay stack" aria-label="Olay listesi">
+        <div id="olaylar"><p class="empty" data-bekler>Olaylar okunuyor…</p></div>
         <div class="row between">
           <span class="small muted" id="olay-sayi" role="status"></span>
-          <div class="row"><button class="btn" type="button" id="onceki">Önceki</button><button class="btn" type="button" id="sonraki">Sonraki</button></div>
+          <div class="row"><button class="btn" type="button" id="onceki" disabled>Önceki</button><button class="btn" type="button" id="sonraki" disabled>Sonraki</button></div>
         </div>
       </section>
-      <section class="card side stack" id="olay-ayrinti" aria-live="polite" hidden></section>
+      <section class="sec side stack" id="olay-ayrinti" aria-live="polite" hidden></section>
     </div>
   </div>
 
@@ -118,28 +122,27 @@
       <div class="row"><a class="btn" data-export="csv" href="/api/findings/export?format=csv" download>CSV indir</a><a class="btn" data-export="md" href="/api/findings/export?format=md" download>Rapor indir</a></div>
     </header>
     <div class="cols">
-      <section class="card wide stack" aria-label="Bulgu listesi">
+      <section class="wide stack" aria-label="Bulgu listesi">
         <div class="row end">
           <label class="field grow">Bulgu ya da tablo ara <input type="search" name="q" autocomplete="off" maxlength="200"></label>
           <label class="field fixed">Göster
             <select name="trend"><option value="">Tümü</option><option value="kotulesen">Yalnızca kötüleşenler</option><option value="iyilesen">Yalnızca iyileşenler</option></select>
           </label>
         </div>
-        <div class="list"></div>
+        <div class="list"><p class="empty" data-bekler>Bulgular okunuyor…</p></div>
         <p class="small muted">Hata, boş, tekrar, yetim gibi sorun sayılarındaki artış kötüleşme sayılır. Yönü adından anlaşılmayan alanlar renksiz gösterilir.</p>
       </section>
-      <section class="card side stack detail" aria-live="polite" hidden></section>
+      <section class="sec side stack detail" aria-live="polite" hidden></section>
     </div>
   </div>
 
   <div class="page" data-page="/koruma" hidden>
     <header class="head"><div><h1>Koruma durumu</h1><p>Sunucunun hangi kurallarla çalıştığı. Hiçbir web ekranından değiştirilemez; sunucudaki config dosyasından yönetilir.</p></div></header>
-    <section class="card"><h2>Ayarlar</h2><div id="ayarlar"></div><p class="small muted" id="ayar-not"></p></section>
-    <section class="card"><h2>Danışman erişimleri</h2><div id="erisimler"></div>
+    <section class="sec"><h2 id="ayar-baslik">Ayarlar</h2><div id="ayarlar"><p class="empty" data-bekler>Ayarlar okunuyor…</p></div><p class="small muted" id="ayar-not"></p></section>
+    <section class="sec"><h2>Danışman erişimleri</h2><div id="erisimler"></div>
       <p class="small muted">Token değerleri hiçbir zaman gösterilmez. Başarısız girişte kimin denediği bilinemez; adresler Olaylar sayfasında görünür.</p></section>
   </div>
 </main>
-</div>
 <script type="module" src="/app.js"></script>
 </body>
 </html>

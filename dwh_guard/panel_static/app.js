@@ -1,9 +1,9 @@
 // dwh-guard izleme paneli. Kayıttan gelen her metin textContent ile yazılır (bkz. ortak.js).
-import { $, api, debounce, el, empty, fillSelect, fmtDateTime, fmtTime, initShell, loader, nf, pf, pill, stackedBars, table, timeRange } from "/ortak.js";
+import { $, api, debounce, el, empty, fillSelect, fmtDateTime, fmtTime, initShell, loader, nf, pf, pill, possessive, segments, sqlBox, table, timeRange, timeRows } from "/ortak.js";
 import { findingsPage } from "/bulgular.js";
 
 const SERIES = [{ key: "ok", label: "Çalıştı" }, { key: "rejected", label: "Reddedildi" }, { key: "error", label: "Hata" }];
-const STATUS = { ok: ["good", "Çalıştı"], rejected: ["warn", "Reddedildi"], error: ["bad", "Hata"] };
+const STATUS = { ok: ["good", "Çalıştı"], rejected: ["stop", "Reddedildi"], error: ["bad", "Hata"] };
 const AUTH = {
   auth_failed: "Danışman girişi başarısız", auth_rate_limited: "Danışman girişi engellendi (hız sınırı)",
   panel_auth_failed: "Panel girişi başarısız", panel_auth_rate_limited: "Panel girişi engellendi (hız sınırı)",
@@ -15,8 +15,7 @@ const SIGNAL = {
   rejections: "Art arda ret", literal_variants: "Aynı kalıp, farklı değerler",
   filtered_checks: "Aynı tabloya çok sayıda filtreli kontrol", k_anonymity_hits: "Küçük grup sınırı",
 };
-const BUCKET = { 60: "Dakikalık çağrılar", 3600: "Saatlik çağrılar", 86400: "Günlük çağrılar", 604800: "Haftalık çağrılar" };
-const ATTENTION = { risk: ["bad", "Risk"], giris: ["warn", "Giriş"], ayar: ["", "Ayar"], kayit: ["warn", "Kayıt"] };
+const ATTENTION = { risk: ["bad", "Risk"], giris: ["stop", "Giriş"], ayar: ["", "Ayar"], kayit: ["warn", "Kayıt"] };
 
 // ---------------------------------------------------------------- genel bakış
 function overview() {
@@ -30,38 +29,32 @@ function overview() {
       const p = new URLSearchParams();
       if (link) for (const k of ["durum", "danisman"]) if (link[k]) p.set(k, link[k]);
       if (link && link.sayfa === "/olaylar") p.set("zaman", range.select.value === "custom" ? "all" : range.select.value);
-      return el("div", { class: "row item" }, pill(...ATTENTION[i.tur]),
-        el("div", { class: "grow" }, el("strong", { text: i.baslik }), el("p", { class: "muted", text: i.aciklama })),
-        link ? el("a", { href: link.sayfa + (p.size ? "?" + p : ""), text: link.sayfa === "/koruma" ? "Koruma durumu" : "Olayları gör" }) : null);
+      return el("div", { class: "item attention" }, pill(...ATTENTION[i.tur]),
+        el("div", {}, el("h3", { text: i.baslik }), el("p", { text: i.aciklama }),
+        link ? el("a", { href: link.sayfa + (p.size ? "?" + p : ""), text: link.sayfa === "/koruma" ? "Koruma durumu" : "Olayları gör" }) : null));
     }) : [empty("Bu aralıkta ilgilenmeniz gereken bir şey yok.")]));
   }
   function tiles(o) {
-    const t = (label, value, hint) => el("div", { class: "card tile" }, el("span", { text: label }), el("strong", { text: value }), el("span", { text: hint }));
-    $("tiles").replaceChildren(
-      t("Araç çağrısı", nf.format(o.cagri), nf.format(o.danisman) + " danışman"),
-      t("Reddedilen", nf.format(o.reddedilen), pf.format(o.red_orani)),
-      t("Hata", nf.format(o.hata), pf.format(o.hata_orani)),
-      t("Maskelenen öğe", nf.format(o.maskelenen_oge), nf.format(o.maskeli_cagri) + " çağrıda"),
-      t("Süre p95", o.sure_p95_ms === null ? "—" : nf.format(Math.round(o.sure_p95_ms)) + " ms", "araç çağrısı"));
+    $("ozet-cumle").textContent = !o.cagri ? "Bu aralıkta çağrı yok"
+      : !o.reddedilen ? `${nf.format(o.cagri)} çağrının hiçbiri reddedilmedi` : `${nf.format(o.cagri)} çağrının ${possessive(o.reddedilen)} reddedildi`;
+    const t = (label, value) => el("div", {}, el("dt", { text: label }), el("dd", { text: value }));
+    $("tiles").replaceChildren(t("danışman", nf.format(o.danisman)), t("ret oranı", pf.format(o.red_orani)), t(`hata (${pf.format(o.hata_orani)})`, nf.format(o.hata)),
+      t(`maskelenen öğe (${nf.format(o.maskeli_cagri)} çağrıda)`, nf.format(o.maskelenen_oge)), t("süre p95", o.sure_p95_ms === null ? "—" : nf.format(Math.round(o.sure_p95_ms)) + " ms"));
   }
   function chart(series, bucket) {
     const calls = series.filter((p) => p.ok + p.rejected + p.error);
-    $("grafik-baslik").textContent = BUCKET[bucket] || "Çağrılar";
     $("legend").replaceChildren(...SERIES.map((s) => el("span", {}, el("span", { class: "sw " + s.key }), s.label)));
     if (!calls.length) {
+      $("grafik-baslik").textContent = "Çağrılar";
       $("grafik").replaceChildren(empty("Bu aralıkta çağrı yok."));
       $("grafik-tablo").replaceChildren(empty("Kayıt yok."));
       return;
     }
-    const day = bucket >= 86400 || series.length * bucket > 86400 * 1.5;
-    const axis = (p) => new Date(p.t).toLocaleString("tr-TR", bucket >= 86400 ? { day: "2-digit", month: "2-digit" }
-      : day ? { day: "2-digit", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-    const total = (p) => p.ok + p.rejected + p.error;
-    const top = calls.reduce((a, b) => (total(b) > total(a) ? b : a));
-    stackedBars($("grafik"), series, SERIES, { axis, label: `${$("grafik-baslik").textContent}. En yoğun: ${fmtDateTime(top.t)}, ${total(top)} çağrı, ${top.rejected} ret.` });
+    $("grafik-baslik").textContent = timeRows($("grafik"), series, bucket, SERIES);
     $("grafik-tablo").replaceChildren(table([{ t: "Zaman" }, ...SERIES.map((s) => ({ t: s.label, num: true }))],
-      calls.map((p) => [fmtDateTime(p.t), ...SERIES.map((s) => nf.format(p[s.key]))]), "Zaman içinde çağrılar"));
+      calls.map((p) => [fmtDateTime(p.t), ...SERIES.map((s) => nf.format(p[s.key]))]), "Zaman içinde çağrılar", { stack: false }));
   }
+  const parts = (r) => SERIES.map((s) => ({ key: s.key, n: r[s.key], lines: [r.ad, `${s.label}: ${nf.format(r[s.key])}`] }));
   const reasons = (id, rows, none) => $(id).replaceChildren(rows.length
     ? table([{ t: "Neden" }, { t: "Araç" }, { t: "Adet", num: true }], rows.map((r) => [r.neden || "—", r.arac, nf.format(r.adet)]), none) : empty("Kayıt yok."));
 
@@ -75,11 +68,13 @@ function overview() {
         tiles(d.ozet);
         chart(d.zaman_serisi, d.aralik.kova_sn);
         $("danismanlar").replaceChildren(d.clientlar.length ? table(
-          [{ t: "Danışman" }, { t: "Çağrı", num: true }, { t: "Ret", num: true }, { t: "Risk", num: true }, { t: "Son çağrı", num: true }],
-          d.clientlar.map((r) => [r.ad, nf.format(r.toplam), nf.format(r.rejected), nf.format(r.risk), fmtTime(r.son)]), "Danışmanlar") : empty("Bu aralıkta çağrı yok."));
+          [{ t: "Danışman", cls: "nowrap" }, { t: "Dağılım", cls: "genis dagilim" }, { t: "Çağrı", num: true }, { t: "Ret", num: true }, { t: "Risk", num: true }, { t: "Son çağrı", num: true }],
+          d.clientlar.map((r) => [r.ad, segments(parts(r), d.clientlar[0].toplam), nf.format(r.toplam), nf.format(r.rejected), nf.format(r.risk), fmtTime(r.son)]), "Danışmanlar") : empty("Bu aralıkta çağrı yok."));
         $("araclar").replaceChildren(d.araclar.length ? table(
           [{ t: "Araç" }, { t: "Çağrı", num: true }, { t: "Ret", num: true }, { t: "Hata", num: true }, { t: "Maskelenen", num: true }],
           d.araclar.map((r) => [r.ad, nf.format(r.toplam), nf.format(r.rejected), nf.format(r.error), nf.format(r.maskelenen)]), "Araçlar") : empty("Kayıt yok."));
+        const top = d.red_nedenleri.slice(0, 4);
+        $("redler-kisa").replaceChildren(...(top.length ? top.map((r) => el("li", {}, el("span", { class: "clamp", text: r.neden || "—" }), el("strong", { text: nf.format(r.adet) }))) : [el("li", { class: "muted", text: "Bu aralıkta ret yok." })]));
         reasons("redler", d.red_nedenleri, "Ret nedenleri");
         reasons("hatalar", d.hata_nedenleri, "Hata nedenleri");
         $("rapor").href = "/api/export?format=md&" + p;
@@ -100,7 +95,7 @@ function describe(e) {
   if (e.event === "risk_alert") {
     return { kind: "bad", status: "Risk", tool: e.tool || "—", reason: `${SIGNAL[e.signal] || "Risk uyarısı"}: ${e.count ?? "?"} / ${e.threshold ?? "?"}` };
   }
-  if (e.event !== "tool_call") return { kind: "warn", status: "Giriş", tool: "—", reason: `${AUTH[e.event] || e.event} (${e.remote})${e.expired ? ": token'ın süresi dolmuş" : ""}` };
+  if (e.event !== "tool_call") return { kind: "stop", status: "Giriş", tool: "—", reason: `${AUTH[e.event] || e.event} (${e.remote})${e.expired ? ": token'ın süresi dolmuş" : ""}` };
   const [kind, status] = STATUS[e.status];
   return { kind, status, tool: e.tool, reason: e.reason || (e.args || {}).purpose || target(e) || "—" };
 }
@@ -126,13 +121,13 @@ function events() {
   function show(i, focus) {
     current = i;
     const e = rows[i];
-    box.replaceChildren(rows.length ? table([{ t: "Zaman", cls: "nowrap" }, { t: "Araç" }, { t: "Durum" }, { t: "Neden" }, { t: "Danışman" }, { t: "Kaynak" }],
+    box.replaceChildren(rows.length ? table([{ t: "Zaman", cls: "nowrap" }, { t: "Durum" }, { t: "Neden", cls: "genis" }, { t: "Araç" }, { t: "Danışman", cls: "nowrap" }, { t: "Kaynak" }],
       rows.map((r, j) => {
         const d = describe(r);
         return { selected: j === i, cells: [
           el("button", { type: "button", class: "linkbtn", text: fmtTime(r.ts), "aria-pressed": String(j === i), "aria-label": `${fmtTime(r.ts)} olayının ayrıntısı`, onclick: () => show(j, true) }),
-          el("span", { class: "mono", text: d.tool }), pill(d.kind, d.status), el("span", { class: "clamp", text: d.reason }), r.source || r.expired ? r.client : "—", SOURCE[r.source] || "—"] };
-      }), "Olaylar") : empty("Bu süzgeçte olay yok."));
+          pill(d.kind, d.status), el("span", { class: "clamp", text: d.reason }), el("span", { class: "mono", text: d.tool }), r.source || r.expired ? r.client : "—", SOURCE[r.source] || "—"] };
+      }), "Olaylar", { cls: "olaylar", pick: true }) : empty("Bu süzgeçte olay yok."));
     detail.hidden = !e;
     if (!e) return;
     const d = describe(e), args = e.args || {};
@@ -147,7 +142,7 @@ function events() {
     detail.replaceChildren(...[
       el("h2", { text: `${d.status}, ${fmtDateTime(e.ts)}` }), el("p", { text: e.throttled ? "Risk koruması nedeniyle çalıştırılmadı. " + (e.reason || "") : d.reason }),
       el("dl", { class: "facts" }, facts.map(([k, v]) => el("div", {}, el("dt", { text: k }), el("dd", { text: v })))),
-      args.sql ? el("div", {}, el("div", { class: "small muted", text: "SQL (değerler ? ile gizli)" }), el("pre", { tabindex: "0", text: args.sql })) : null,
+      args.sql ? el("div", {}, el("div", { class: "small muted", text: "SQL (değerler karartıldı)" }), sqlBox(args.sql, true)) : null,
       e.event === "risk_alert" ? el("p", { class: "small muted", text: "Risk kaydında sorgu metni tutulmaz." }) : null,
     ].filter(Boolean));
     if (focus) {
@@ -198,9 +193,11 @@ const PROTECTION = { uygun: ["good", "Uygun"], dikkat: ["warn", "Dikkat"], bilin
 const scope = (schemas) => (schemas === null ? "izinli şemaların tümü" : schemas.join(", ") || "hiçbiri");
 const protection = () => loader(document.querySelector('[data-page="/koruma"]'), async () => {
   const d = await api("/api/protection");
+  const open = d.ayarlar.filter((r) => r.durum !== "uygun").length;
   return () => {
-    $("ayarlar").replaceChildren(d.ayarlar.length ? table([{ t: "Ayar" }, { t: "Şu anki değer" }, { t: "Durum" }, { t: "Anlamı" }],
-      d.ayarlar.map((r) => [r.ad, r.deger, pill(...PROTECTION[r.durum]), r.anlam]), "Koruma ayarları") : empty(d.hata));
+    $("ayar-baslik").textContent = !d.ayarlar.length ? "Ayarlar" : open ? `${nf.format(d.ayarlar.length)} ayardan ${possessive(open)} dikkat istiyor` : `${nf.format(d.ayarlar.length)} ayarın hepsi uygun`;
+    $("ayarlar").replaceChildren(d.ayarlar.length ? table([{ t: "Ayar" }, { t: "Şu anki değer" }, { t: "Durum" }, { t: "Anlamı", cls: "genis" }],
+      d.ayarlar.map((r) => [r.ad, el("span", { class: "mono", text: r.deger }), pill(...PROTECTION[r.durum]), r.anlam]), "Koruma ayarları") : empty(d.hata));
     $("ayar-not").textContent = d.guncelleme ? `Config dosyasının son değişikliği: ${fmtDateTime(d.guncelleme)}. Sunucu dosyayı açılışta okur; sonradan yapılan değişiklik yeniden başlatınca geçerli olur.` : "";
     $("erisimler").replaceChildren(d.erisimler.length ? table([{ t: "Danışman" }, { t: "Erişim" }, { t: "Bitiş" }, { t: "Son çağrı" }],
       d.erisimler.map((r) => [r.danisman, r.baglantilar ? r.baglantilar.map((b) => el("div", { text: `${b.ad}: ${scope(b.semalar)}` })) : scope(r.semalar),
