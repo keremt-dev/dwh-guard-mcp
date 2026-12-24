@@ -10,6 +10,10 @@ müşteri veritabanına doğrudan değil, yalnızca bu sunucu üzerinden erişir
 **metadata, profil istatistikleri ve tek satırlık toplu kontrol sonuçları** döndürür; ham satır,
 kişisel veri ya da DB'den gelen serbest metin dönmez.
 
+<img src="docs/demo/dwh-guard-demo.gif" alt="72 saniyelik tanıtım: ajan TCKN, ad ve e-posta çekmeye çalışır, dwh-guard sorguyu reddeder; aynı iş toplu kontrollerle yapılır, müşteri BT'si panelden izler" width="1200">
+
+*72 saniyelik tanıtım. [Sesli videoyu indirin](docs/demo/dwh-guard-demo.mp4?raw=true) (MP4, 9,5 MB).*
+
 ```
  MÜŞTERİ AĞI                                         DANIŞMAN BİLGİSAYARI
 ┌───────────────────────────────────────┐  HTTPS    ┌──────────────────────────────────┐
@@ -188,6 +192,12 @@ Yeniden üretmek için Node.js 22+ ve FFmpeg (ffprobe dahil) gerekir; o klasörd
 
 ```bash
 npx hyperframes render
+```
+
+README'nin üstündeki sessiz GIF aynı videodan üretilir (`docs/demo/` içinde):
+
+```bash
+ffmpeg -y -i dwh-guard-demo.mp4 -an -filter_complex "fps=12.5,scale=1200:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" dwh-guard-demo.gif
 ```
 
 Yalnızca önizlemek için `npx hyperframes preview` yeterlidir (FFmpeg gerekmez).
