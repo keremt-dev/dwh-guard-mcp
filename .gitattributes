@@ -2,3 +2,4 @@
 *-test/test.env text eol=lf
 # Linux kabuğunda çalışır: CRLF olursa bash satır sonundaki \r yüzünden düşer.
 *.sh text eol=lf
+*.woff2 binary

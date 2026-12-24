@@ -39,6 +39,27 @@ export function fmtDateTime(iso) {
 }
 export const fmtValue = (v) => (v === null ? "boş" : typeof v === "number" ? nf.format(v) : v === true ? "evet" : v === false ? "hayır" : String(v));
 export const pill = (kind, text) => el("span", { class: "pill " + kind, text });
+/** Kapalı değer ya da kolon: siyah blok içinde sözcük. */
+export const closed = (text) => el("span", { class: "closed", text });
+const SQL_WORD = /\?|\b(?:SELECT|FROM|WHERE|WITH|AS|ON|AND|OR|NOT|NULL|IS|IN|LIKE|BETWEEN|EXISTS|CASE|WHEN|THEN|ELSE|END|DISTINCT|UNION|ALL|(?:LEFT|RIGHT|INNER|FULL|CROSS)(?: OUTER)? JOIN|JOIN|(?:GROUP|ORDER|PARTITION) BY|HAVING|OVER|LIMIT|FETCH)\b/gi;
+/** SQL metni; anahtar sözcükler koyu. masked: sunucunun ? ile değiştirdiği değerler karartılır (metin ? kalır). */
+export function sqlBox(text, masked = false) {
+  const box = el("pre", { tabindex: "0" });
+  let at = 0;
+  for (const m of text.matchAll(SQL_WORD)) {
+    if (m[0] === "?" && !masked) continue;
+    box.append(text.slice(at, m.index), m[0] === "?" ? el("span", { class: "gizli", title: "Gizlenen değer", text: "?" }) : el("b", { text: m[0] }));
+    at = m.index + m[0].length;
+  }
+  box.append(text.slice(at));
+  return box;
+}
+/** Sayının üçüncü kişi iyelik eki: 51’i, 2’si, 40’ı, 100’ü. */
+export function possessive(n) {
+  const ones = ["", "i", "si", "ü", "ü", "i", "sı", "si", "i", "u"], tens = ["", "u", "si", "u", "ı", "si", "ı", "i", "i", "ı"];
+  const end = n % 10 ? ones[n % 10] : n % 100 ? tens[(n % 100) / 10] : n % 1000 ? "ü" : n % 1e6 ? "i" : n ? "u" : "ı";
+  return nf.format(n) + "’" + end;
+}
 export const empty = (text) => el("p", { class: "empty", text });
 export const field = (label, control, cls = "") => el("label", { class: "field " + cls }, label, control);
 
@@ -75,7 +96,8 @@ export function showError(err) {
   box.textContent = err ? err.message : "";
   box.hidden = !err;
 }
-/** Yüklemeyi sarar: hata bandı, soluklaştırma ve yalnızca son isteğin sonucunun yazılması. */
+/** Yüklemeyi sarar: hata bandı, soluklaştırma ve yalnızca son isteğin sonucunun yazılması. İlk yükleme bitene kadar görünen
+ *  [data-bekler] metni ("… okunuyor…") istek düşerse "okunamadı" olur; ekran sonsuza dek yükleniyor görünmez. */
 export function loader(target, fn) {
   let seq = 0;
   return async (...args) => {
@@ -86,8 +108,11 @@ export function loader(target, fn) {
       if (mine !== seq) return;
       showError(null);
       if (render) render();
+      for (const n of target.querySelectorAll("[data-bekler]")) n.removeAttribute("data-bekler");
     } catch (err) {
-      if (mine === seq) showError(err);
+      if (mine !== seq) return;
+      showError(err);
+      for (const n of target.querySelectorAll("[data-bekler]")) n.textContent = n.textContent.replace("okunuyor…", "okunamadı.");
     } finally {
       if (mine === seq) target.classList.remove("busy");
     }
@@ -138,19 +163,22 @@ export function initShell(pages, appName, { keep = false } = {}) {
 }
 
 // ---------------- tablo
-/** columns: [{ t: başlık, num, cls }]; rows: hücre dizileri (ilk hücre satır başlığıdır) ya da { cells, selected }. */
-export function table(columns, rows, label) {
-  const cls = (c) => [c.num ? "num" : "", c.cls || ""].join(" ").trim() || null;
+/** columns: [{ t: başlık, num, cls }]; rows: hücre dizileri (ilk hücre satır başlığıdır) ya da { cells, selected }.
+ *  Dört ve daha çok kolonlu tablo telefonda kayıt kartına dönüşür (stack: false kapatır); roller bu yüzden açıkça yazılır.
+ *  pick: ilk hücredeki düğme bütün satırı kaplar. */
+export function table(columns, rows, label, { cls = "", pick = false, stack = columns.length > 3 } = {}) {
+  const colClass = (c) => [c.num ? "num" : "", c.cls || ""].join(" ").trim() || null;
   const body = rows.map((r) => {
     const cells = r.cells || r;
-    return el("tr", { class: r.selected ? "selected" : null }, cells.map((c, i) => {
-      const td = el(i === 0 ? "th" : "td", { class: cls(columns[i]), scope: i === 0 ? "row" : null });
-      td.append(...[c].flat().map((x) => (x instanceof Node ? x : String(x ?? "—"))));
+    return el("tr", { role: "row", class: r.selected ? "selected" : null }, cells.map((c, i) => {
+      const td = el(i === 0 ? "th" : "td", { class: colClass(columns[i]), scope: i === 0 ? "row" : null, role: i === 0 ? "rowheader" : "cell", "data-l": columns[i].t });
+      td.append(...[c].flat().map((x) => (x instanceof Node ? x : /\S{19}/.test(x) ? el("span", { class: "uzun", text: x }) : String(x ?? "—"))));
+      if (td.textContent === "—") td.dataset.bos = "";             // telefonda boş hücre yer kaplamaz
       return td;
     }));
   });
-  const t = el("table", {}, el("caption", { class: "sr", text: label }),
-    el("thead", {}, el("tr", {}, columns.map((c) => el("th", { scope: "col", class: cls(c), text: c.t })))), el("tbody", {}, body));
+  const t = el("table", { role: "table", class: [cls, stack ? "yigin" : "", pick ? "pick" : ""].join(" ").trim() || null }, el("caption", { class: "sr", text: label }),
+    el("thead", { role: "rowgroup" }, el("tr", { role: "row" }, columns.map((c) => el("th", { scope: "col", role: "columnheader", class: colClass(c), text: c.t })))), el("tbody", { role: "rowgroup" }, body));
   return el("div", { class: "scroll", tabindex: "0", role: "region", "aria-label": label }, t);
 }
 export function fillSelect(select, values) {
@@ -198,68 +226,57 @@ function hover(node, lines) {
   });
   node.addEventListener("pointerleave", () => { tip.hidden = true; });
 }
-function ticks(max) {
-  const step = 10 ** Math.floor(Math.log10(Math.max(max, 1)));
-  const nice = [1, 2, 5, 10].map((m) => m * step).find((v) => max / v <= 4) || step * 10;
-  const out = [];
-  for (let v = 0; v < max + nice; v += nice) out.push(v);
-  return out;
+/** Yan yana parçalar: parts: [{ key, n, lines }]; max: tam genişliğin karşılığı; tail: uçtaki metin; room: aralar ve metin için ayrılan yer (satırlar arasında aynı olmalı ki boylar karşılaştırılsın). */
+export function segments(parts, max, tail, room = 16) {
+  const shown = parts.filter((p) => p.n > 0);
+  return el("div", { class: "seg" }, shown.map((p) => {
+    const i = el("i", { class: p.key });
+    i.style.width = `calc((100% - ${room}px) * ${p.n / Math.max(max, 1)})`;
+    if (p.lines) hover(i, p.lines);
+    return i;
+  }), tail === undefined ? null : el("b", { text: tail }));
 }
-/** Yığılmış sütun. series: [{ t, [key]: sayı }]; keys: [{ key, label }]; axis(p): x etiketi. */
-export function stackedBars(target, series, keys, { axis, label }) {
-  const W = Math.max(320, target.clientWidth || 760), H = 230, L = 44, R = 8, T = 12, B = 28;
-  const total = (p) => keys.reduce((a, k) => a + p[k.key], 0);
-  const ys = ticks(Math.max(1, ...series.map(total)));
-  const y = (v) => T + (H - T - B) * (1 - v / ys[ys.length - 1]);
-  const box = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": label });
-  for (const v of ys) {
-    box.append(svg("line", { class: "gridline", x1: L, x2: W - R, y1: y(v), y2: y(v) }),
-      svg("text", { x: L - 6, y: y(v) + 4, "text-anchor": "end" }, nf.format(v)));
-  }
-  const slot = (W - L - R) / series.length, gap = slot > 12 ? Math.min(slot * 0.3, 24) : 1;
-  const every = Math.ceil(series.length / Math.max(1, Math.floor((W - L - R) / 76)));
-  series.forEach((p, i) => {
-    let acc = 0;
-    for (const k of keys) {
-      if (!p[k.key]) continue;
-      const top = y(acc + p[k.key]);
-      box.append(svg("rect", { class: k.key, x: L + i * slot + gap / 2, y: top, width: Math.max(1, slot - gap),
-        height: Math.max(1, y(acc) - top - 1) }));
-      acc += p[k.key];
-    }
-    if (i % every === 0) box.append(svg("text", { x: L + i * slot + slot / 2, y: H - 8, "text-anchor": "middle" }, axis(p)));
-    const hit = svg("rect", { class: "hit", x: L + i * slot, y: T, width: slot, height: H - T - B });
-    hover(hit, [fmtDateTime(p.t), ...keys.map((k) => `${k.label}: ${nf.format(p[k.key])}`)]);
-    box.append(hit);
-  });
-  target.replaceChildren(box);
+const HOUR = 3600, DAY = 86400;
+const ROWS = [[600, "On dakikalık çağrılar"], [1800, "Yarım saatlik çağrılar"], [HOUR, "Saatlik çağrılar"], [3 * HOUR, "Üç saatlik çağrılar"], [6 * HOUR, "Altı saatlik çağrılar"],
+  [DAY, "Günlük çağrılar"], [7 * DAY, "Haftalık çağrılar"], [28 * DAY, "Dört haftalık çağrılar"], [91 * DAY, "Üç aylık çağrılar"], [364 * DAY, "Yıllık çağrılar"]];
+/** Zaman satırları: her satır bir gün (ya da saat dilimi, hafta), her parça sunucunun verdiği bir zaman kovası.
+ *  series: [{ t, [key]: sayı }], bucket: saniye. Satır boyunun adını döndürür. */
+export function timeRows(target, series, bucket, keys) {
+  const at = series.map((p) => Date.parse(p.t) / 1000), span = at[at.length - 1] - at[0] + bucket;
+  const [size, title] = ROWS.find(([s]) => s >= bucket && span / s <= 15) || ROWS[ROWS.length - 1];
+  const midnight = (s) => { const d = new Date(s * 1000); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() / 1000; };
+  const start = (s) => (size < DAY ? midnight(s) + Math.floor((s - midnight(s)) / size) * size : size === DAY ? midnight(s) : at[0] + Math.floor((s - at[0]) / size) * size);
+  const total = (p) => keys.reduce((a, k) => a + p[k.key], 0), rows = new Map();
+  series.forEach((p, i) => { const k = start(at[i]); if (!rows.has(k)) rows.set(k, []); rows.get(k).push(p); });
+  const list = [...rows], max = Math.max(1, ...list.map(([, ps]) => ps.reduce((a, p) => a + total(p), 0)));
+  const room = 60 + 2 * Math.max(...list.map(([, ps]) => ps.reduce((a, p) => a + keys.filter((q) => p[q.key]).length, 0)));
+  const name = (s) => new Date(s * 1000).toLocaleString("tr-TR", size < DAY ? { hour: "2-digit", minute: "2-digit" } : size === DAY ? { weekday: "short", day: "numeric" } : size < 364 * DAY ? { day: "numeric", month: "short" } : { month: "short", year: "numeric" });
+  target.replaceChildren(el("div", { class: "lines" + (list.length > 9 ? " sik" : "") }, list.map(([k, ps]) => {
+    const sum = ps.reduce((a, p) => a + total(p), 0);
+    return el("div", {}, el("span", { text: name(k) }), sum
+      ? segments(ps.flatMap((p) => keys.map((q) => ({ key: q.key, n: p[q.key], lines: [fmtDateTime(p.t), ...keys.map((x) => `${x.label}: ${nf.format(p[x.key])}`)] }))), max, nf.format(sum), room)
+      : el("span", { class: "muted", text: "çağrı yok" }));
+  })));
+  return title;
 }
-/** Ölçüm geçmişi. points: [{ v, t, note }] eskiden yeniye. */
+/** Ölçüm geçmişi. points: [{ v, t, note }] eskiden yeniye. Hedef sayfada olmalı: genişliği oradan okunur. */
 export function lineChart(target, points, label) {
-  const W = 420, H = 190, L = 34, R = 34, T = 34, B = 42;
-  const vs = points.map((p) => p.v), lo = Math.min(0, ...vs), hi = Math.max(...vs, lo + 1e-9);
-  const x = (i) => (points.length === 1 ? W / 2 : L + (i * (W - L - R)) / (points.length - 1));
-  const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const W = Math.min(640, Math.max(260, target.clientWidth || 420)), H = 172, L = 14, R = 24, T = 34, B = 34;
+  const vs = points.map((p) => p.v), lo = Math.min(0, ...vs), hi = Math.max(...vs, lo + 1e-9), last = points.length - 1;
+  const x = (i) => (last ? L + (i * (W - L - R)) / last : L), y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
   const box = svg("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": label });
-  box.append(svg("line", { class: "gridline", x1: 12, x2: W - 12, y1: y(lo), y2: y(lo) }));
-  if (points.length > 1) box.append(svg("polyline", { class: "line", points: points.map((p, i) => `${x(i)},${y(p.v)}`).join(" ") }));
-  const last = points.length - 1, all = points.length <= 6;
+  box.append(svg("line", { class: "gridline", x1: 0, x2: W, y1: y(lo), y2: y(lo) }));
+  if (last) box.append(svg("polyline", { class: "line", points: points.map((p, i) => `${x(i)},${y(p.v)}`).join(" ") }));
   points.forEach((p, i) => {
-    box.append(svg("circle", { class: "dot", cx: x(i), cy: y(p.v), r: 6 }));
-    if (all || i === 0 || i === last) box.append(svg("text", { class: "value", x: x(i), y: y(p.v) - 12, "text-anchor": "middle" }, nf.format(p.v)));
-    const hit = svg("circle", { cx: x(i), cy: y(p.v), r: 16, fill: "transparent" });
+    box.append(svg("rect", { class: "dot", x: x(i) - 6, y: y(p.v) - 6, width: 12, height: 12 }));
+    if (points.length <= 6 || i === 0 || i === last) box.append(svg("text", { class: "value", x: i ? x(i) : 0, y: y(p.v) - 14, "text-anchor": i ? (i === last ? "end" : "middle") : "start", ...(i === last && i ? { dx: 10 } : {}) }, nf.format(p.v)));
+    const hit = svg("rect", { class: "hit", x: x(i) - 16, y: y(p.v) - 16, width: 32, height: 32 });
     hover(hit, [nf.format(p.v), fmtDateTime(p.t), ...(p.note ? [p.note] : [])]);
     box.append(hit);
   });
-  const date = (p) => new Date(p.t).toLocaleDateString("tr-TR");
-  const put = (px, anchor, text, dy) => box.append(svg("text", { x: px, y: H - dy, "text-anchor": anchor }, text));
-  const short = (s) => (s.length > 26 ? s.slice(0, 25) + "…" : s);
-  if (last === 0) put(W / 2, "middle", "İlk ölçüm, " + date(points[0]), 8);
-  else {
-    put(12, "start", "İlk ölçüm", 22);
-    put(12, "start", date(points[0]), 6);
-    put(W - 12, "end", short(points[last].note || "Son ölçüm"), 22);
-    put(W - 12, "end", date(points[last]), 6);
-  }
+  const date = (p) => new Date(p.t).toLocaleDateString("tr-TR", { day: "numeric", month: "short", year: "numeric" });
+  const put = (px, anchor, text) => box.append(svg("text", { x: px, y: H - 8, "text-anchor": anchor }, text));
+  if (last && date(points[0]) !== date(points[last])) put(0, "start", date(points[0]));
+  put(last ? W : 0, last ? "end" : "start", (last ? "" : "İlk ölçüm, ") + date(points[last]));
   target.replaceChildren(box);
 }

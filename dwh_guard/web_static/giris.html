@@ -4,13 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Giriş · dwh-guard</title>
+<link rel="icon" href="/isaret.svg" type="image/svg+xml">
+<link rel="preload" href="/atkinson-next.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/ortak.css">
 </head>
 <body>
 <main class="login">
-  <section class="card">
-    <h1>dwh-guard</h1>
-    <p class="muted">Size verilen erişim token'ıyla girin.</p>
+  <section>
+    <div>
+      <h1><span class="sr">dwh-guard</span><span class="wordmark" aria-hidden="true">dwh<i></i>guard</span></h1>
+      <p class="muted">Size verilen erişim token'ıyla girin.</p>
+    </div>
     <form id="form">
       <label class="field" for="token">Token
         <input id="token" name="token" type="password" autocomplete="current-password" required autofocus

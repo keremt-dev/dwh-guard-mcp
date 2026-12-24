@@ -1186,11 +1186,11 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       admin.py + admin_static/ (yönetim uygulaması, ayrı süreç) · managed.py (yönetimin yazdığı bağlantı dosyası)
                       db_check.py (bağlantının yetki denetimi, yalnızca katalog okur)
                       connections.py (çoklu bağlantı yönlendirmesi), access.py (token özeti, bitiş, yetki)
-                      web.py + web_static/ (web arayüzlerinin ortak girişi, oturumu ve ön yüz parçaları)
+                      web.py + web_static/ (web arayüzlerinin ortak girişi, oturumu, görünümü; Atkinson Hyperlegible yazı tipi, OFL 1.1)
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2392 test (+21 Trino, +183 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2396 test (+21 Trino, +183 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, yönetim, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),
