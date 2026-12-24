@@ -18,6 +18,21 @@ sonuçları döner; ham satır, kişisel veri (PII) ve DB'den gelen serbest meti
 | `tests/` | pytest; DB container'ı gerektirenler ortam yoksa atlanır |
 | `*-test/` | PostgreSQL / SQL Server / Oracle / Trino container test kitleri |
 
+## Hangi bilgi nerede
+
+`README.md` GitHub ziyaretçisi içindir: kısa kalır, ayrıntı eklenmez. Ayrıntı ilgili belgeye yazılır; işe başlamadan önce o belgeyi okuyun.
+
+| Konu | Belge |
+|---|---|
+| Araç davranışı, `run_check` kuralları, lehçe farkları | [docs/guard-kurallari.md](docs/guard-kurallari.md) |
+| Koruma katmanları, bilinen sınırlamalar | [docs/guvenlik.md](docs/guvenlik.md) |
+| Panel, çalışma alanı, yönetim, erişimler | [docs/web-arayuzleri.md](docs/web-arayuzleri.md) |
+| Kurulum, güncelleme, yedekleme | [docs/kurulum.md](docs/kurulum.md) |
+| Eval yöntemi ve sonuçları | [docs/olcum.md](docs/olcum.md), [evals/README.md](evals/README.md) |
+| PII kolon önerisi, NER, `dwh-guard-redact` | [docs/yardimci-araclar.md](docs/yardimci-araclar.md) |
+| Bileşenler, seçimlerin nedenleri | [docs/mimari.md](docs/mimari.md) |
+| Yerel deneme, container testleri, dosya haritası, test sayısı | [docs/gelistirme.md](docs/gelistirme.md) |
+
 ## Nasıl çalıştırılır
 
 ```powershell
@@ -52,7 +67,7 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
 ## Nasıl yayına alınır
 
 - `main` dalına doğrudan push yok: dal aç → PR → CI (Linux ve Windows'ta pytest + mock eval `--fail-on-leak`) yeşil → merge.
-- Container imajı: `Dockerfile`; müşteri kurulumu README'deki kontrol listesine göre yapılır.
+- Container imajı: `Dockerfile`; müşteri kurulumu [docs/kurulum.md](docs/kurulum.md)'deki kontrol listesine göre yapılır.
 
 ## Kurallar
 
@@ -88,7 +103,7 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
    SDK 2.x `MCPServer` API'si eski `FastMCP` örneklerinden farklıdır); hafızaya güvenmeyin.
 8. sqlglot sürüm aralığını (`pyproject.toml`, `requirements.txt`) yalnızca ayrı bir PR'da, testler yeni sürümle geçince
    yükseltin; guard kuralları sqlglot sınıflarına dayanır.
-9. Her değişiklikten sonra `pytest` ve mock eval geçmelidir; README'deki test sayısını güncelleyin.
+9. Her değişiklikten sonra `pytest` ve mock eval geçmelidir; `docs/gelistirme.md`'deki test sayısını güncelleyin.
 10. `PROGRESS.md`'ye ne değiştiğini, neden karar verildiğini ve neyin işe yaramadığını yazın; kurallar
    değişince bu dosyayı güncelleyin.
 11. Belgeler, araç açıklamaları ve kullanıcı mesajları Türkçedir; mevcut adlandırmayı koruyun.

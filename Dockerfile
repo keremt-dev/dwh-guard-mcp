@@ -1,9 +1,9 @@
-# Üretim ve demo imajı. Kurulum örneği: README "Container ile kurulum".
+# Üretim ve demo imajı. Kurulum örneği: docs/kurulum.md "Container ile kurulum".
 FROM python:3.12-slim
 
 # Kurulacak veritabanı sürücüleri (pyproject.toml ek paketleri). Yalnızca gerekeni kurmak için:
 #   docker build --build-arg EXTRAS=postgres -t dwh-guard-mcp .
-# mssql bu imajda çalışmaz: Microsoft ODBC sürücüsü ayrıca kurulmalı ve lisansı kabul edilmelidir (README).
+# mssql bu imajda çalışmaz: Microsoft ODBC sürücüsü ayrıca kurulmalı ve lisansı kabul edilmelidir (docs/kurulum.md).
 ARG EXTRAS=postgres,trino,oracle
 
 # Göreli denetim kaydı / bulgu defteri yolları config klasörüne (/etc, salt okunur) değil buraya çözülür.

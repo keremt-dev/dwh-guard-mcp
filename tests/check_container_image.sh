@@ -14,7 +14,7 @@ fail() { echo "HATA: $1" >&2; "$D" logs "$C" 2>&1 | tail -30 >&2 || true; exit 1
 if "$D" run --rm --entrypoint python "$IMG" -c "import pytest" 2>/dev/null; then fail "imajda pytest var"; fi
 test "$("$D" run --rm --entrypoint id "$IMG" -u)" = 10001 || fail "uid 10001 degil"
 
-# start <ek docker seçenekleri> -- <sunucu komutu>: README'deki sertleştirme seçenekleriyle başlatır, healthy bekler.
+# start <ek docker seçenekleri> -- <sunucu komutu>: docs/kurulum.md'deki sertleştirme seçenekleriyle başlatır, healthy bekler.
 start() {
   local opts=(); while [ "$1" != -- ]; do opts+=("$1"); shift; done; shift
   "$D" run -d --name "$C" --read-only --cap-drop ALL --security-opt no-new-privileges --health-interval 2s \
