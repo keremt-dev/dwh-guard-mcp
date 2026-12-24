@@ -181,8 +181,8 @@ Okurken dikkat:
 
 72 saniyelik demo videosu, [HyperFrames](https://hyperframes.heygen.com) ile HTML'den üretildi:
 [docs/demo/dwh-guard-demo.mp4](docs/demo/dwh-guard-demo.mp4).
-Türkçe altyazılı, arka planda müzik var, sahneler geçişlerle bağlanıyor. Ekranlar gerçek: demo çıktısı, izleme paneli
-ve yukarıdaki eval sonuçları kullanıldı.
+Türkçe altyazılı, arka planda müzik var, sahneler geçişlerle bağlanıyor. Demo çıktısı, izleme panelinin ekranları
+ve yukarıdaki eval sonuçları gerçek; paneldeki çağrılar uydurma bir denetim kaydından gelir.
 Kaynak dosyalar [docs/demo/video/](docs/demo/video/) altında: hikâye seçenekleri `STORYLINES.md`, çekim planı `SPEC.md`.
 Yeniden üretmek için Node.js 22+ ve FFmpeg (ffprobe dahil) gerekir; o klasörde:
 

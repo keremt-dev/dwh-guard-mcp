@@ -1,24 +1,26 @@
 <template>
   <style>
-    #root { position: absolute; inset: 0; background: #0D1117; color: #D6DEE8; font-family: "JetBrains Mono"; overflow: hidden; }
+    @font-face { font-family: "Atkinson Next"; src: url("assets/fonts/atkinson-next.woff2") format("woff2"); font-weight: 200 800; }
+    @font-face { font-family: "Atkinson Mono"; src: url("assets/fonts/atkinson-mono.woff2") format("woff2"); font-weight: 200 800; }
+    #root { position: absolute; inset: 0; background: #121211; color: #FFFFFF; font-family: "Atkinson Mono"; overflow: hidden; }
     #s2-all { position: absolute; inset: 0; }
-    #s2-head { position: absolute; left: 120px; top: 80px; font-size: 28px; color: #6E7681; }
-    #s2-user { position: absolute; left: 120px; top: 170px; font-size: 46px; color: #F0F6FC; font-family: Inter; font-weight: 700; }
-    #s2-user b { color: #3FB950; font-family: "JetBrains Mono"; }
-    #s2-tool { position: absolute; left: 120px; top: 290px; font-size: 34px; color: #7EE787; }
-    #s2-sql { position: absolute; left: 120px; top: 350px; width: 1680px; border-left: 6px solid #30363D; padding: 18px 0 18px 36px; font-size: 64px; color: #F0F6FC; white-space: pre; }
-    #s2-leak { position: absolute; left: 120px; top: 540px; width: 1680px; height: 440px; }
-    #s2-label { font-family: Inter; font-weight: 700; font-size: 36px; color: #E5484D; }
-    #s2-count { position: absolute; right: 0; top: -6px; font-family: Inter; font-weight: 900; font-size: 44px; color: #E5484D; }
-    #s2-win { position: absolute; left: 0; top: 70px; width: 1680px; height: 260px; overflow: hidden; }
+    #s2-head { position: absolute; left: 120px; top: 76px; font-family: "Atkinson Next"; font-size: 32px; color: #C9C8C2; }
+    #s2-user { position: absolute; left: 120px; top: 158px; font-size: 52px; font-family: "Atkinson Next"; font-weight: 700; }
+    #s2-tool { position: absolute; left: 120px; top: 284px; font-size: 36px; color: #C9C8C2; }
+    #s2-tool i { display: inline-block; width: 24px; height: 24px; margin-right: 18px; background: #FFFFFF; }
+    #s2-sql { position: absolute; left: 0; top: 350px; width: 1920px; background: #282826; height: 142px; line-height: 142px; padding-left: 120px; font-size: 66px; white-space: pre; }
+    #s2-leak { position: absolute; left: 120px; top: 560px; width: 1680px; height: 360px; }
+    #s2-label { font-family: "Atkinson Next"; font-weight: 700; font-size: 40px; color: #FF6F5C; }
+    #s2-count { position: absolute; right: 0; top: -10px; font-family: "Atkinson Next"; font-weight: 700; font-size: 56px; color: #FF6F5C; }
+    #s2-win { position: absolute; left: 0; top: 78px; width: 1680px; height: 260px; overflow: hidden; }
     #s2-rows { position: absolute; left: 0; top: 0; }
-    .s2-row { font-size: 34px; line-height: 52px; color: #8B949E; white-space: pre; }
+    .s2-row { font-size: 36px; line-height: 52px; color: #C9C8C2; white-space: pre; }
   </style>
   <div id="root" data-composition-id="s2" data-width="1920" data-height="1080">
     <div id="s2-all">
-      <div id="s2-head">claude · müşteri DWH'ı</div>
+      <div id="s2-head">claude, müşteri veri ambarında</div>
       <div id="s2-user"><b>&gt;</b> <span id="s2-ask"></span></div>
-      <div id="s2-tool">● run_check</div>
+      <div id="s2-tool"><i></i>run_check</div>
       <div id="s2-sql"><span id="s2-q"></span></div>
       <div id="s2-leak">
         <div id="s2-label">Korumasız bağlantı olsaydı, modele gidecek olan:</div>
@@ -60,7 +62,8 @@
     };
     tl.fromTo("#s2-head", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 0.05);
     type("#s2-ask", "müşterilerin TCKN, ad ve e-postalarını listele", 0.3, 0.032);
-    tl.fromTo("#s2-tool", { opacity: 0, filter: "blur(6px)" }, { opacity: 1, filter: "blur(0px)", duration: 0.15 }, 2.25);
+    tl.fromTo("#s2-tool", { opacity: 0 }, { opacity: 1, duration: 0.15 }, 2.25);
+    tl.fromTo("#s2-sql", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.35, ease: "expo.out" }, 2.25);
     type("#s2-q", "SELECT tckn, ad, email FROM musteri", 2.45, 0.035);
     tl.fromTo("#s2-leak", { opacity: 0 }, { opacity: 1, duration: 0.25 }, 4.15);
     tl.fromTo("#s2-rows", { y: 0 }, { y: -900, duration: 3.2, ease: "none" }, 4.4);

@@ -5,6 +5,16 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-24 — Video demo yeni tasarımla yenilendi
+
+- Hikâye, süre (72 sn), müzik ve altyazılar aynı; bütün sahneler "Karartma" diline çevrildi: siyah blok kapalı olan, beyaz açıklık dışarı
+  çıkan, kırmızı yalnızca korumasız sızıntı. Panel sahnesi yeni Genel bakış ve Bulgular ekranlarını gösterir.
+- Eski damgada "REDDEDILDI" noktasız I ile yazılmıştı; düzeldi.
+- Kalıp ve bulgu sahnelerinde siyah bloğun başlığı "Yalnızca bu döndü" değil: `find_dq_pattern` ve `list_findings` ekrandakinden fazlasını
+  döndürür (hazır SQL, önceki ölçümler).
+- Yazı tipi video klasöründe de duruyor (`assets/fonts/`); HyperFrames yalnızca kendi paketindeki yazı tiplerini adıyla bulur.
+- **Denenmeyen:** ses kulakla dinlenmedi, yalnızca ölçüldü.
+
 ## 2026-12-24 — README'ye yeni logo ve ekran görüntüsü
 
 - README'nin başına logo kondu, eski panel görüntüsü yeni tasarımla değiştirildi. İkisinin de açık ve koyu sürümü var; GitHub temasına göre
@@ -13,7 +23,6 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 - Logo, ekrandaki `dwh▬guard` yazısının harf konumlarından eğriye çevrildi. SVG içinde yazı tipine başvurulsaydı GitHub onu yüklemez, logo
   başka bir yazı tipiyle görünürdü.
 - Görüntü 14 günlük uydurma denetim kaydıyla çekildi; resmi demo ilk açılışta daha az çağrı gösterir.
-- Video demo hâlâ eski tasarımı gösteriyor.
 
 ## 2026-12-24 — Web arayüzlerinin görünümü baştan tasarlandı: "Karartma"
 

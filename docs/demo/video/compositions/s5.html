@@ -1,28 +1,39 @@
 <template>
   <style>
-    #root { position: absolute; inset: 0; background: #161616; overflow: hidden; }
-    #s5-cam { position: absolute; left: 0; top: 0; width: 1920px; height: 1900px; transform-origin: 0 0; }
-    #s5-shot { position: absolute; left: 0; top: 0; width: 1920px; height: 1900px; }
-    .s5-box { position: absolute; border: 4px solid; transform-origin: 0 50%; }
-    #s5-kpi { left: 191px; top: 182px; width: 168px; height: 103px; border-color: #E5484D; }
-    #s5-row { left: 36px; top: 1550px; width: 1848px; height: 38px; border-color: #2EA043; }
+    #root { position: absolute; inset: 0; background: #FFFFFF; overflow: hidden; }
+    .s5-cam { position: absolute; left: 0; top: 0; width: 1920px; height: 1214px; transform-origin: 0 0; }
+    .s5-cam img { position: absolute; left: 0; top: 0; width: 1920px; height: 1214px; }
+    .s5-mark { position: absolute; background: #121211; transform-origin: 0 50%; }
+    #s5-m1 { left: 57px; top: 263px; width: 923px; height: 9px; }
+    #s5-m2 { left: 751px; top: 509px; width: 81px; height: 7px; }
+    #s5-wipe { position: absolute; inset: 0; background: #121211; }
   </style>
   <div id="root" data-composition-id="s5" data-width="1920" data-height="1080">
-    <div id="s5-cam">
-      <img id="s5-shot" src="assets/screens/panel-full.png" alt="dwh-guard izleme paneli" />
-      <div class="s5-box" id="s5-kpi"></div>
-      <div class="s5-box" id="s5-row"></div>
+    <div class="s5-cam" id="s5-cam1" data-layout-allow-overflow>
+      <img id="s5-shot1" src="assets/screens/panel-genel.png" alt="İzleme paneli, Genel bakış" />
+      <div class="s5-mark" id="s5-m1"></div>
     </div>
+    <div class="s5-cam" id="s5-cam2" data-layout-allow-overflow>
+      <img id="s5-shot2" src="assets/screens/panel-bulgular.png" alt="İzleme paneli, Bulgular" />
+      <div class="s5-mark" id="s5-m2"></div>
+    </div>
+    <div id="s5-wipe" data-layout-allow-overlap></div>
   </div>
   <script>
     const tl = gsap.timeline({ paused: true });
-    tl.fromTo("#s5-cam", { scale: 1.06, x: -40, y: -20, filter: "blur(10px)" }, { scale: 1, x: 0, y: 0, filter: "blur(0px)", duration: 0.6, ease: "expo.out" }, 0);
-    tl.to("#s5-cam", { scale: 2.2, x: 355, y: 27, duration: 0.8, ease: "power2.inOut" }, 1.4);
-    tl.fromTo("#s5-kpi", { scaleX: 0, opacity: 0 }, { scaleX: 1, opacity: 1, duration: 0.35, ease: "expo.out" }, 2.3);
-    tl.to("#s5-kpi", { opacity: 0, duration: 0.2 }, 4.6);
-    tl.to("#s5-cam", { scale: 1.7, x: -910, y: -2126, duration: 1.1, ease: "power2.inOut" }, 4.8);
-    tl.fromTo("#s5-row", { scaleX: 0, opacity: 0 }, { scaleX: 1, opacity: 1, duration: 0.45, ease: "expo.out" }, 6.2);
-    tl.to("#s5-cam", { scale: 1.9, x: -1510, y: -2348, duration: 0.9, ease: "power2.inOut" }, 8.4);
+    tl.fromTo("#s5-cam1", { scale: 1.08, x: -76, y: -30 }, { scale: 1, x: 0, y: 0, duration: 0.7, ease: "expo.out" }, 0);
+    tl.to("#s5-cam1", { scale: 1.7, x: 0, y: 0, duration: 0.8, ease: "power2.inOut" }, 1.4);
+    tl.fromTo("#s5-m1", { scaleX: 0 }, { scaleX: 1, duration: 0.45, ease: "expo.out" }, 2.2);
+    tl.to("#s5-cam1", { scale: 1.2, x: 0, y: -400, duration: 0.9, ease: "power2.inOut" }, 3.5);
+    /* karartma bandı soldan geçer, arkasından bulgular sayfası açılır */
+    tl.fromTo("#s5-wipe", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.35, ease: "power3.in" }, 5.0);
+    tl.set("#s5-cam2", { opacity: 0 }, 0);
+    tl.set("#s5-cam2", { opacity: 1 }, 5.37);
+    tl.set("#s5-cam1", { opacity: 0 }, 5.37);
+    tl.to("#s5-wipe", { clipPath: "inset(0 0 0 100%)", duration: 0.4, ease: "power3.out" }, 5.4);
+    tl.fromTo("#s5-cam2", { scale: 1, x: 0, y: 0 }, { scale: 1.5, x: 0, y: -210, duration: 0.8, ease: "power2.inOut" }, 6.6);
+    tl.fromTo("#s5-m2", { scaleX: 0 }, { scaleX: 1, duration: 0.35, ease: "expo.out" }, 7.35);
+    tl.to("#s5-cam2", { scale: 1.9, x: -2015, y: -375, duration: 0.95, ease: "power2.inOut" }, 8.7);
     window.__timelines["s5"] = tl;
   </script>
 </template>
