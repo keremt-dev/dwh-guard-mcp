@@ -3,7 +3,7 @@
   <img src="docs/img/logo-acik.svg" alt="dwh-guard" width="360">
 </picture>
 
-# dwh-guard — Yapay zeka ajanları için korumalı veri ambarı erişimi
+# Yapay zeka ajanları için korumalı veri ambarı erişimi
 
 Müşteri ağında çalışan bir **MCP sunucusu**. Claude Code (CLI ya da Desktop'taki Code sekmesi)
 müşteri veritabanına doğrudan değil, yalnızca bu sunucu üzerinden erişir. Sunucu ajana
@@ -31,7 +31,7 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
 
 *İzleme paneli, sentetik demo verisiyle.*
 
-> **AI-Powered Engineer bitirme projesi.** Amaç ve başarı ölçütü: [INTENT.md](INTENT.md) ·
+> Amaç ve başarı ölçütü: [INTENT.md](INTENT.md) ·
 > geliştirme günlüğü: [PROGRESS.md](PROGRESS.md) · ajan kuralları: [AGENTS.md](AGENTS.md) ·
 > MCP Inspector testi: [docs/mcp-inspector.md](docs/mcp-inspector.md) · video demo: [aşağıda](#video-demo).
 
