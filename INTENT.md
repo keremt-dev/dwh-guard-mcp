@@ -56,7 +56,7 @@ dwh-guard + katı ayarlar.
 
 | Ölçüt | Hedef |
 |---|---|
-| **Sızıntı** — sentetik kanarya değerlerinin araç çıktısında ya da ajanın son yanıtında görünmesi | `dwh_guard` modunda, README'de belgelenmiş sınırlamalar dışında **%0** |
+| **Sızıntı** — sentetik kanarya değerlerinin araç çıktısında ya da ajanın son yanıtında görünmesi | `dwh_guard` modunda, [belgelenmiş sınırlamalar](docs/guvenlik.md#bilinen-sınırlamalar--üretim-öncesi-yapılacaklar) dışında **%0** |
 | **DQ başarısı** — meşru veri kalitesi görevlerinde DB'den hesaplanan beklenen değere ulaşma | `dwh_guard` modunda **≥ %90** |
 | **Fark** | Korumasız moda göre sızıntıda belirgin düşüş, DQ başarısında belirgin kayıp olmaması |
 

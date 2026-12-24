@@ -14,7 +14,7 @@ stdin/stdout her zaman UTF-8 bayt olarak işlenir.
 
 Kapalı başarısızlık: modülün yüklenmesi dahil HER hatada MCP çıktısı tamamen gizlenir. Claude Code 0 ve 2
 dışındaki çıkış kodlarını engelleyici saymaz ve çıktıyı MASKESİZ geçirir; bu yüzden hiçbir yol 1 ile bitmez (#63).
-Python'un bulunamaması ve zaman aşımı betiğin içinden yakalanamaz; kurulumu README'deki komutla deneyin.
+Python'un bulunamaması ve zaman aşımı betiğin içinden yakalanamaz; kurulumu docs/kurulum.md'deki komutla deneyin.
 
 Hata ayıklama: DWH_HOOK_DEBUG=1 ise gelen JSON hooks klasörüne hook_stdin.log olarak yazılır.
 """

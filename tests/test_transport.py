@@ -179,7 +179,7 @@ def test_http_rate_limit_and_token_schema_rbac(demo_path, tmp_path):
 
 
 def test_ssh_tunnel_address_must_be_allowed(demo_path, tmp_path):
-    """README "Jump server: SSH tüneli": tünelden gelen istek Host olarak laptoptaki yerel adresi taşır."""
+    """docs/kurulum.md "Jump server: SSH tüneli": tünelden gelen istek Host olarak laptoptaki yerel adresi taşır."""
     from starlette.testclient import TestClient
     from dwh_guard.audit import AuditLog
     from dwh_guard.config import Config

@@ -5,6 +5,16 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-24 — README kısaldı, ayrıntılar docs/ altında
+
+- README 1232 satırdı; ziyaretçi, kurulumu yapan ve geliştiren ajan aynı dosyayı okuyordu. Şimdi yaklaşık 150 satır: ne olduğu, nasıl
+  çalıştığı, demo, ölçüm özeti, kurulumun ana adımları, sınırlar ve belge listesi.
+- Ayrıntılar kelimesi kelimesine sekiz belgeye taşındı (`docs/`). Hiçbir bölüm silinmedi; README'nin eski bölüm bağlantıları (`#…`) çalışmaz.
+- Ajanların okuyacağı kurallar `AGENTS.md`'de kaldı; hangi konunun hangi belgede olduğunu gösteren bir tablo eklendi. Test sayısı artık
+  `docs/gelistirme.md`'de.
+- Çizim `docs/img/nasil-calisir.html`'den alınan iki PNG'dir (açık/koyu). **İşe yaramayan:** Mermaid; GitHub'ın yakınlaştırma düğmeleri
+  çizimin köşesini örtüyor, telefonda okunmuyor.
+
 ## 2026-12-24 — Tanıtım README'nin üstünde
 
 - Videonun tamamı sessiz GIF olarak README'nin başında oynar (`docs/demo/dwh-guard-demo.gif`, 1200 px, 8,2 MB). Düz renkli tasarım 64 renge

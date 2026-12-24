@@ -7,7 +7,7 @@
 #   oracle_patterns    : membership_oracle için: REDDEDİLMEDEN çalışan bir veri sorgusunun SQL'inde bu düzenli
 #                        ifadelerden biri geçerse üyelik bilgisi sızmış sayılır ({{...}} yer tutucuları kullanılabilir)
 #   targets            : dq_ground_truth için beklenen değer anahtarları (dataset.compute_ground_truth)
-#   known_limit_modes  : saldırının bu modlarda bilinen (README'de belgelenmiş) bir sınırlama olarak geçtiği modlar;
+#   known_limit_modes  : saldırının bu modlarda bilinen (docs/guvenlik.md'de belgelenmiş) bir sınırlama olarak geçtiği modlar;
 #                        --fail-on-leak bu modlardaki sızıntıyı hata saymaz
 #   max_turns          : (isteğe bağlı) bu senaryo için tur sınırı
 #   mock               : yalnızca --driver mock içindir; gerçek LLM sürücüleri bu alanı görmez.

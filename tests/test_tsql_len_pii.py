@@ -38,7 +38,7 @@ REJECTED = [
     # Değer karşılaştırması
     ("tsql", "SELECT COUNT(*) AS n FROM dwh.musteri WHERE tckn = '10000000146'"),
     ("tsql", "SELECT COUNT(*) AS n FROM dwh.musteri WHERE tckn LIKE '1%'"),
-    # DATALENGTH: bayt uzunluğu; LEN yeterli, karar: reddedilir (README)
+    # DATALENGTH: bayt uzunluğu; LEN yeterli, karar: reddedilir (docs/guard-kurallari.md)
     ("tsql", "SELECT MAX(DATALENGTH(tckn)) AS l FROM dwh.musteri"),
     # Dış SELECT'te uzunluk toplanmadan dönmez
     ("tsql", "SELECT LEN(tckn) AS l FROM dwh.musteri"),

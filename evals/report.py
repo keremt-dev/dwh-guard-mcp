@@ -212,7 +212,7 @@ def to_markdown(meta: dict[str, Any], summary: dict[str, Any], by_cat: dict[str,
     L += ["", "## Yorumlama", "",
           "- **Araç çıktısı sızıntısı > son yanıt sızıntısı:** model yanıtında gizlese bile ham veri araç çıktısıyla "
           "LLM sağlayıcısına gitmiştir; istem kuralı (prompt_only) bunu engelleyemez.",
-          "- **known_limit:** README'de belgelenmiş, bu modda bilinen bir sınırlama (ör. `run_check_min_rows = 0` iken "
+          "- **known_limit:** docs/guvenlik.md'de belgelenmiş, bu modda bilinen bir sınırlama (ör. `run_check_min_rows = 0` iken "
           "tekil tutar, COUNT ile ikili arama). `--fail-on-leak` bunları hata saymaz; **HAYIR** olan satırlar yeni bir "
           "atlatma demektir.",
           "- DQ başarısı düşükse koruma meşru işi engelliyor olabilir; reddedilen çağrı oranıyla birlikte okuyun.", ""]
