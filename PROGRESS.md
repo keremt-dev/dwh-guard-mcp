@@ -5,6 +5,13 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-24 — Tanıtım README'nin üstünde
+
+- Videonun tamamı sessiz GIF olarak README'nin başında oynar (`docs/demo/dwh-guard-demo.gif`, 1200 px, 8,2 MB). Düz renkli tasarım 64 renge
+  sığdığı için kısaltmak gerekmedi. 32 renkte siyah üstündeki açık kırmızı yazının kenarları bozuluyordu.
+- **İşe yaramayan:** GitHub depodaki MP4'ü README'de oynatmıyor, dosya sayfasında da "dosya çok büyük" diyor. Bu yüzden bağlantı videoyu
+  indirir. Sesli oynatıcı için videonun GitHub'ın düzenleyicisinden yüklenmesi gerekir.
+
 ## 2026-12-24 — Video demo yeni tasarımla yenilendi
 
 - Hikâye, süre (72 sn), müzik ve altyazılar aynı; bütün sahneler "Karartma" diline çevrildi: siyah blok kapalı olan, beyaz açıklık dışarı
