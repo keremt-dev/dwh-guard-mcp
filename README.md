@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/logo-koyu.svg">
+  <img src="docs/img/logo-acik.svg" alt="dwh-guard" width="360">
+</picture>
+
 # dwh-guard — Yapay zeka ajanları için korumalı veri ambarı erişimi
 
 Müşteri ağında çalışan bir **MCP sunucusu**. Claude Code (CLI ya da Desktop'taki Code sekmesi)
@@ -18,7 +23,13 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
                    ▼ salt-okunur kullanıcı                     Anthropic (Team)
              Müşteri DWH
 ```
-<img width="1873" height="850" alt="image" src="https://github.com/user-attachments/assets/d7768e76-f6f1-4ea7-a42a-bc81093cf65f" />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/panel-koyu.png">
+  <img src="docs/img/panel-acik.png" alt="İzleme panelinin Genel bakış sayfası: son 7 günün çağrıları, reddedilenler, hatalar ve ilgilenilmesi gerekenler" width="1360">
+</picture>
+
+*İzleme paneli, sentetik demo verisiyle.*
 
 > **AI-Powered Engineer bitirme projesi.** Amaç ve başarı ölçütü: [INTENT.md](INTENT.md) ·
 > geliştirme günlüğü: [PROGRESS.md](PROGRESS.md) · ajan kuralları: [AGENTS.md](AGENTS.md) ·
