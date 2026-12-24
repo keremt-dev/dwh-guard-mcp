@@ -5,6 +5,21 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-24 — README: kurulumda takılma yaratan eksikler, Linux'ta systemd, güncelleme ve yedekleme
+
+**Neden:** README güncel kodla karşılaştırıldı. Kontrol listesini olduğu gibi izleyen biri dört yerde takılıyordu.
+
+- **Eklenen adımlar:** paketin kurulması, örnek config'te değiştirilecek ayarlar (`http.allowed_hosts` olduğu gibi kalırsa her istek
+  421 alır), eksik ortam değişkeninde sunucunun durması, container'sız Linux için systemd birimi.
+- **Güncelleme ve yedekleme** bölümü yazıldı. Sürüm numarası değişmediğinde `--find-links` ile yapılan kurulum eski kodu bırakıyor;
+  denendi, `--force-reinstall` gerekiyor.
+- **Eski sayılar:** Trino 21 test, sonradan eklenen saldırı 6, eval paketi 36 senaryo. Şemaya çalışma alanı ve yönetim eklendi.
+- **Deneme:** Linux adımları README'den alınıp systemd çalışan bir container'da koşuldu (Debian, Python 3.12, SQLite). `/health` servis
+  açılırken sorulduğunda bağlantı reddediliyordu; komuta yeniden deneme eklendi.
+- **Bilinen pürüz:** MCP sunucusu, panel kullanılmasa da config'teki panel token'ının ortam değişkenini ister ve `panel.tokens`
+  `token_sha256` kabul etmez. Kod değişmedi, README davranışı anlatıyor.
+- **Doğrulanmayan:** Windows görevinin durdurulup yeniden başlatılması ve hizmet hesabının `setx` ile verilen değişkeni görevde görmesi.
+
 ## 2026-12-23 — README: nereye kurulur, jump server, internetsiz kurulum, Windows'ta arka planda çalıştırma
 
 **Neden:** kurulum listesi "bir VM açın" diyordu; veritabanına yalnızca jump server'dan erişilen müşteride ne yapılacağı yazmıyordu.

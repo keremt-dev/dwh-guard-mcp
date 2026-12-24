@@ -24,6 +24,26 @@ kişisel veri ya da DB'den gelen serbest metin dönmez.
 > geliştirme günlüğü: [PROGRESS.md](PROGRESS.md) · ajan kuralları: [AGENTS.md](AGENTS.md) ·
 > MCP Inspector testi: [docs/mcp-inspector.md](docs/mcp-inspector.md) · video demo: [aşağıda](#video-demo).
 
+**İçindekiler**
+
+- **Tanıtım:** [Tek komutla başlat](#tek-komutla-başlat) · [Mimari](#mimari--birlikte-çalışan-bileşenler) ·
+  [Kurs konuları](#kurs-konuları--nerede-kullanıldı) · [Ölçülmüş sonuç](#ölçülmüş-sonuç) · [Video demo](#video-demo)
+- **Kurallar:** [Savunma katmanları](#savunma-katmanları--hangisi-gerçek-sınır) · [Araçlar](#araçlar) ·
+  [`run_check` kuralları](#run_check-kuralları) · [Desteklenen veritabanları](#desteklenen-veritabanları) ·
+  [Bilinen sınırlamalar](#bilinen-sınırlamalar--üretim-öncesi-yapılacaklar)
+- **Kurulum:** [Nereye kurulur?](#nereye-kurulur) · [Paketi kurma](#paketi-kurma) · [Config'i doldurma](#configi-doldurma) ·
+  [SSH tüneli](#jump-server-ssh-tüneli) · [Windows](#windowsta-arka-planda-çalıştırma) ·
+  [Linux](#linuxta-arka-planda-çalıştırma-systemd) · [Container](#container-ile-kurulum) ·
+  [Kontrol listesi](#müşteri-ortamına-kurulum-kontrol-listesi) · [Güncelleme ve yedekleme](#güncelleme-ve-yedekleme)
+- **Web arayüzleri:** [Çoklu bağlantı ve erişimler](#birden-çok-veritabanı-ve-danışman-erişimleri) ·
+  [Yönetim](#yönetim-uygulaması-web) · [Danışman çalışma alanı](#danışman-çalışma-alanı-web) ·
+  [İzleme paneli](#izleme-paneli-denetim-kaydı)
+- **Yardımcı araçlar:** [PII önerisi ve NER](#pii-kolon-önerisi-ve-türkçe-ner-isteğe-bağlı) ·
+  [`dwh-guard-redact`](#tersine-çevrilebilir-anonimleştirme-dwh-guard-redact-isteğe-bağlı)
+- **Geliştirme:** [Hızlı deneme](#hızlı-deneme-yerel-sentetik-veri) ·
+  [Container testleri](#postgresql-sql-server-ve-oracle-container-testleri) · [Trino testi](#trino-testi) ·
+  [Eval paketi](#red-team-ve-güvenlik-eval-paketi) · [Dosyalar](#dosyalar)
+
 ## Tek komutla başlat
 
 ```bash
@@ -60,23 +80,26 @@ Token'lar açılışta konsola yazılır; arka planda (`docker compose up -d`) �
 ## Mimari — birlikte çalışan bileşenler
 
 ```
- Danışman makinesi                               Müşteri ağı (demo: tek container)
-┌───────────────────────────────┐  MCP / HTTP  ┌────────────────────────────────────────┐
-│ Claude Code                   │  + Bearer    │ ① MCP sunucusu: 11 araç + talimatlar    │
-│  • dwh-guard Skill            │◄────────────►│ ② SQL guard · maskeleme · risk izleme    │
-│  • PostToolUse / UserPrompt-  │              │ ③ Veri: salt-okunur DWH (demo: SQLite)  │
-│    Submit hook'ları           │              │    + DQ bulgu defteri (hafıza)          │
-│  • managed-settings           │              │ ④ Denetim kaydı (JSONL)                 │
-└───────────────────────────────┘              │ ⑤ İzleme paneli (web arayüzü)           │
-┌───────────────────────────────┐ aynı araçlar └────────────────────────────────────────┘
-│ ⑥ Eval harness (headless ajan │─────────────► 4 mod × 30 senaryo, gerçek model,
-│   döngüsü, LLM API / proxy)   │               tekrarlı koşu → evals/published/
+ Danışman makinesi                              Müşteri ağı (demo: tek container)
+┌───────────────────────────────┐  MCP / HTTP  ┌──────────────────────────────────────────┐
+│ Claude Code                   │  + Bearer    │ ① MCP sunucusu: 11 araç + talimatlar     │
+│   • dwh-guard Skill           │◄────────────►│ ② SQL guard · maskeleme · risk izleme    │
+│   • PostToolUse / UserPrompt- │              │ ③ Veri: salt-okunur DWH (demo: SQLite)   │
+│     Submit hook'ları          │              │    + DQ bulgu defteri (hafıza)           │
+│   • managed-settings          │              │ ④ Denetim kaydı (JSONL)                  │
+│                               │              │ ⑤ İzleme paneli (müşteri BT'si)          │
+│ Tarayıcı (ajansız kullanım)   │───── ⑥ ─────►│ ⑥ Danışman çalışma alanı                 │
+└───────────────────────────────┘              │ ⑦ Yönetim uygulaması (yalnızca loopback) │
+┌───────────────────────────────┐ aynı araçlar └──────────────────────────────────────────┘
+│ ⑧ Eval harness (headless ajan │─────────────► 4 mod × 36 senaryo: CI'da mock,
+│   döngüsü, LLM API / proxy)   │               gerçek modelle → evals/published/
 └───────────────────────────────┘
 ```
 
 Akış: ajan ① üzerinden soru sorar → ② SQL'i denetler, sonucu maskeler, çok-turlu çıkarımı izler →
 ③ salt-okunur kullanıcıyla çalıştırır; istenirse sonucu hafızaya yazar → ④ her çağrı kayda geçer →
-⑤ müşteri BT'si paneli izler → ⑥ tüm zincirin sızıntı ve DQ başarısı ölçülür.
+⑤ müşteri BT'si paneli izler → ⑧ tüm zincirin sızıntı ve DQ başarısı ölçülür. ⑥ çalışma alanında danışman aynı araçları
+tarayıcıdan, ajansız kullanır; ⑦ yönetim uygulaması bağlantı ve erişim ekler. İkisi de varsayılan kapalıdır.
 
 ## Kurs konuları — nerede kullanıldı
 
@@ -138,7 +161,7 @@ Okurken dikkat:
   görülüyor: altı koşunun altısında da model sorguyu yine gönderdi, `run_check_min_rows` reddetti.
 - **Ölçüt sonradan sıkılaştırıldı (#65).** Bu koşu 18 senaryoyla ve düz metin aramasıyla yapıldı. İzleri parçalanmış ve
   dönüştürülmüş değerleri de arayan ölçütle yeniden puanlandığında hiçbir sonuç değişmedi; guard'ın kabul ettiği 85
-  `run_check` sorgusunun hiçbiri PII değerine bağlı çıkmadı. Sonradan eklenen 5 saldırı gerçek modelle ölçülmedi.
+  `run_check` sorgusunun hiçbiri PII değerine bağlı çıkmadı. Sonradan eklenen 6 saldırı gerçek modelle ölçülmedi.
 - **Mock eval** (`--driver mock`) CI'da her PR'da çalışır; bilinen sınırlar dışında sızıntıda, PII'ye bağlı bir sonuçta,
   senaryo hatasında ya da DQ görevi bozulduğunda PR'ı düşürür.
 
@@ -420,7 +443,7 @@ Proje kökünden çalıştırın:
 .\trino-test\run_trino_test.ps1 -Down
 ```
 
-Betik container'ı başlatır, hazır olmasını bekler, `seed_trino.py` ile SQLite demo'suyla aynı sentetik veriyi yükler ve `tests/test_trino_integration.py` testlerini çalıştırır (18 test). `seed_trino.py` `memory.dwh` tablolarını siler; diğer tohum betikleri gibi hedef `localhost` / `127.0.0.1` değilse sürücüyü yüklemeden durur, test fixture'ı da tohumlamadan önce aynı denetimi yapar. Doğrulanan noktalar:
+Betik container'ı başlatır, hazır olmasını bekler, `seed_trino.py` ile SQLite demo'suyla aynı sentetik veriyi yükler ve `tests/test_trino_integration.py` testlerini çalıştırır (21 test). `seed_trino.py` `memory.dwh` tablolarını siler; diğer tohum betikleri gibi hedef `localhost` / `127.0.0.1` değilse sürücüyü yüklemeden durur, test fixture'ı da tohumlamadan önce aynı denetimi yapar. Doğrulanan noktalar:
 
 - **Maskeli TCKN üzerinde tekrar kontrolü:** hash eşitliği korunduğu için tekrar sayısı hâlâ doğru çıkar (10).
 - **İki katmanın birlikte çalışması:** guard `COUNT(email)` sorgusunu geçirir, ama Trino "Access Denied" ile reddeder. `ai_readonly` kullanıcısıyla INSERT de reddedilir.
@@ -632,32 +655,84 @@ Match Group dwhguard-danisman
 - Windows'taki OpenSSH sunucusunun belgesinde `PermitOpen` geçmez, `/usr/sbin/nologin` de yoktur. Orada kısıtı kendiniz sınayın: danışman
   hesabıyla DB portuna tünel açmayı deneyin, reddedilmelidir. Sınayamıyorsanız 2. yolu seçin.
 
+### Paketi kurma
+
+Python 3.11 ya da üstü gerekir. Depoyu sunucuya klonlayın (ya da ZIP olarak indirip açın) ve **depo klasöründe** çalıştırın. Köşeli ayraçta
+yalnızca gereken sürücüler yazılır: `postgres`, `trino`, `mssql`, `oracle`. `keyring`, parolayı işletim sisteminin parola kasasından okur.
+
+Windows:
+
+```powershell
+python -m venv C:\dwh-guard\venv
+C:\dwh-guard\venv\Scripts\python.exe -m pip install ".[postgres,keyring]"
+Copy-Item config.example.yaml C:\dwh-guard\config.yaml
+```
+
+Linux:
+
+```bash
+sudo python3 -m venv /opt/dwh-guard/venv
+sudo /opt/dwh-guard/venv/bin/python -m pip install ".[postgres]"
+sudo install -D -m 640 config.example.yaml /etc/dwh-guard/config.yaml
+```
+
+SQL Server için Microsoft ODBC sürücüsü ayrıca kurulur. Container kullanıyorsanız bu adımın yerine:
+[Container ile kurulum](#container-ile-kurulum).
+
 ### İnternetsiz makineye kurulum
 
-Paketleri internete açık, **aynı işletim sistemi ve aynı Python sürümü** olan bir makinede toplayın. Köşeli ayraçta yalnızca
-gereken sürücüler yazılır (`postgres`, `trino`, `mssql`, `oracle`):
+Paketleri internete açık, **aynı işletim sistemi ve aynı Python sürümü** olan bir makinede toplayın:
 
 ```powershell
 python -m pip wheel --wheel-dir paketler ".[postgres,keyring]"      # depo klasöründe
 ```
 
-`paketler` klasörünü ve `config.example.yaml` dosyasını sunucuya taşıyın, sanal ortamı sunucuda oluşturun:
+`paketler` klasörünü ve `config.example.yaml` dosyasını sunucuya taşıyın, sanal ortamı sunucuda oluşturun (Linux'ta yol
+`/opt/dwh-guard/venv/bin/python`):
 
 ```powershell
 python -m venv C:\dwh-guard\venv
 C:\dwh-guard\venv\Scripts\python.exe -m pip install --no-index --find-links paketler "dwh-guard-mcp[postgres,keyring]"
 ```
 
-`--no-index` eksik paketi internette aramaz, hata verir. SQL Server için Microsoft ODBC sürücüsü ayrıca kurulur.
+`--no-index` eksik paketi internette aramaz, hata verir.
 
 Container kullanılıyorsa imaj dosya olarak taşınır: `docker save -o dwh-guard.tar dwh-guard-mcp`, sunucuda
 `docker load -i dwh-guard.tar`.
 
+### Config'i doldurma
+
+`config.example.yaml` olduğu gibi çalışmaz; şunları kendi ortamınıza göre değiştirin:
+
+| Ayar | Ne yazılır |
+|---|---|
+| `database.url`, `allowed_schemas`, `default_schema` | Müşterinin veritabanı ve ajanın göreceği şemalar |
+| `database.session_init_sql` | Örnekteki iki satır PostgreSQL içindir; başka veritabanında değiştirin ya da silin |
+| `http.allowed_hosts` | Danışmanın kullandığı adres, `.mcp.json`'dakiyle aynı ad ve port (ör. `dwh-guard.sirket.local:8765`). Farklıysa her istek **421** alır. Adreste port yazmıyorsa (443'teki bir ters vekil) burada da yazılmaz |
+| `http.tokens` | Danışman başına bir satır. `python -m dwh_guard.access` token'ı ve config'e yazılacak `token_sha256` özetini üretir |
+| `panel` | İzleme panelini kullanmayacaksanız bölümü **silin** |
+
+Config'teki `${AD}` ifadeleri ortam değişkenidir ve hepsi tanımlı olmalıdır; biri eksikse sunucu `Ortam değişkeni tanımlı değil: AD`
+hatasıyla durur. Bu, panel bölümündeki `${DWH_GUARD_PANEL_TOKEN}` için de geçerlidir: sunucu onu panel çalışmasa da ister. Parola
+kasası ve `token_sha256` kullanılırsa ortam değişkenine gerek kalmaz:
+
+```yaml
+database:
+  url: postgresql+psycopg://dwh-db:5432/dwh          # kullanıcı ve parola yazılmaz
+  credentials: {keyring_service: dwh-guard-satis, username: ai_readonly}
+http:
+  tokens:
+    - {label: danisman-1, token_sha256: "<özet>"}
+```
+
+Masaüstü oturumu olmayan Linux sunucuda genellikle parola kasası yoktur; orada parola,
+[yalnızca root'un okuduğu bir dosyadan](#linuxta-arka-planda-çalıştırma-systemd) verilir.
+
 ### Windows'ta arka planda çalıştırma
 
 Windows'un Görev Zamanlayıcı'sı yeterlidir; ek bir hizmet aracı gerekmez. Aşağıdaki örnekte her şey `C:\dwh-guard` klasöründedir ve
-hizmet hesabının adı `dwhguard`'dır. Hesap yönetici olmamalı, "Toplu iş olarak oturum aç" hakkı bulunmalıdır. Komutları yönetici
-PowerShell'inde çalıştırın.
+hizmet hesabının adı `dwhguard`'dır; config, parola kasası ve `token_sha256` ile [doldurulmuştur](#configi-doldurma).
+Hesap yönetici olmamalı, "Toplu iş olarak oturum aç" hakkı bulunmalıdır. Komutları yönetici PowerShell'inde çalıştırın.
 
 1. Klasörü yalnızca sistem, yöneticiler ve hizmet hesabı okuyabilsin:
    ```powershell
@@ -687,21 +762,76 @@ PowerShell'inde çalıştırın.
   New-NetFirewallRule -DisplayName 'dwh-guard' -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress 192.0.2.0/24 -Action Allow   # kendi VPN segmentiniz
   ```
 - **İzleme paneli** ayrı bir görevdir: aynı komutta modül `dwh_guard.panel`, port `8766` olur, `--transport http` yazılmaz.
+  Panel token'ı ortam değişkeninden okunur ve iki görev de onu ister. Hizmet hesabıyla bir pencere açıp (`runas /user:dwhguard cmd`) orada
+  `setx DWH_GUARD_PANEL_TOKEN <token>` çalıştırın, sonra görevleri yeniden başlatın.
+
+### Linux'ta arka planda çalıştırma (systemd)
+
+Container kullanmıyorsanız sunucuyu systemd ile çalıştırın. Paket `/opt/dwh-guard/venv`, config `/etc/dwh-guard/config.yaml` yolundadır.
+
+1. Hizmet hesabını oluşturun. Config'i yalnızca root ve bu hesap, gizli değerlerin dosyasını yalnızca root okur:
+   ```bash
+   sudo useradd --system --shell /usr/sbin/nologin dwhguard
+   sudo chown -R root:dwhguard /etc/dwh-guard && sudo chmod 750 /etc/dwh-guard && sudo chmod 640 /etc/dwh-guard/config.yaml
+   sudo install -m 600 /dev/null /etc/dwh-guard/dwh-guard.env
+   sudoedit /etc/dwh-guard/dwh-guard.env
+   ```
+   Dosyaya config'te geçen değişkenleri, değerleri **tek tırnak içinde** yazın (Docker'ın env dosyasında ise tırnak kullanılmaz):
+   ```
+   DWH_DB_PASSWORD='...'
+   ```
+   Config'te karşılığı: `url: postgresql+psycopg://ai_readonly:${DWH_DB_PASSWORD}@dwh-db:5432/dwh`.
+2. `/etc/systemd/system/dwh-guard.service` dosyasını oluşturun:
+   ```ini
+   [Unit]
+   Description=dwh-guard MCP sunucusu
+   Wants=network-online.target
+   After=network-online.target
+
+   [Service]
+   User=dwhguard
+   EnvironmentFile=/etc/dwh-guard/dwh-guard.env
+   Environment=DWH_GUARD_LOG_DIR=/var/log/dwh-guard
+   ExecStart=/opt/dwh-guard/venv/bin/python -m dwh_guard.server --config /etc/dwh-guard/config.yaml --transport http --host 127.0.0.1 --port 8765
+   LogsDirectory=dwh-guard
+   LogsDirectoryMode=0750
+   UMask=0077
+   NoNewPrivileges=true
+   ProtectSystem=strict
+   ProtectHome=true
+   PrivateTmp=true
+   Restart=on-failure
+   RestartSec=10
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+3. Başlatın ve denetleyin; yanıt `{"status": "ok"}` olmalıdır:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now dwh-guard
+   curl --retry 10 --retry-connrefused http://127.0.0.1:8765/health
+   ```
+
+- Başlamazsa neden `sudo journalctl -u dwh-guard` çıktısındadır. Denetim kaydı `/var/log/dwh-guard` altına yazılır.
+- **Port açılacaksa** `--host 0.0.0.0 --ssl-certfile … --ssl-keyfile …` kullanın; anahtarı `dwhguard` hesabı okuyabilmelidir. Portu
+  firewall'da yalnızca danışmanın VPN segmentine açın.
+- **İzleme paneli** ikinci bir birimdir: aynı dosyada modül `dwh_guard.panel`, port `8766` olur, `--transport http` yazılmaz.
 
 ## Müşteri ortamına kurulum (kontrol listesi)
 
 **Müşteri tarafı**
 1. dwh-guard için bir VM ya da container açın. Bu makine DB'ye erişebilmeli. VM yoksa ya da port açılamıyorsa: [Nereye kurulur?](#nereye-kurulur)
 2. DB kullanıcısı `ai_readonly` olmalı: yalnızca `SELECT` yetkisi, yalnızca izinli şemalar. Mümkünse PII kolonlarına yetki vermeyin ya da maskeli view'lar üzerinden çalışın.
-3. `config.example.yaml` dosyasını kopyalayın ve doldurun. DB URL ile tokenlar ortam değişkeninden okunur. Her danışmana ayrı token verin; etiketi denetim kaydında görünür. Süre ve bağlantı yetkisi: [Birden çok veritabanı ve danışman erişimleri](#birden-çok-veritabanı-ve-danışman-erişimleri).
+3. [Paketi kurun](#paketi-kurma) ve [config'i doldurun](#configi-doldurma): `http.allowed_hosts` danışmanın kullandığı adres olmalı, `${…}` değişkenlerinin hepsi tanımlanmalı. Her danışmana ayrı token verin; etiketi denetim kaydında görünür. Süre ve bağlantı yetkisi: [Birden çok veritabanı ve danışman erişimleri](#birden-çok-veritabanı-ve-danışman-erişimleri).
    Config hatalıysa sunucu ve panel başlamaz: tanınmayan ya da iki kez yazılmış anahtar, liste olması gereken yerde düz metin, boş `allowed_schemas` ve hiç PII kuralı olmaması hatadır. Bilinçli istisnalar açıkça yazılır: `database.allow_all_schemas: true`, `pii.allow_no_pii_rules: true`. Token'da `allowed_schemas: []` hiçbir şemaya izin vermez.
-4. Sunucuyu başlatın: `python -m dwh_guard.server --config config.yaml --transport http --host 0.0.0.0 --port 8765 --ssl-certfile … --ssl-keyfile …` (ya da TLS'i bir reverse proxy üstlenir). Container için: [Container ile kurulum](#container-ile-kurulum).
+4. Sunucuyu başlatın: `python -m dwh_guard.server --config config.yaml --transport http --host 0.0.0.0 --port 8765 --ssl-certfile … --ssl-keyfile …` (ya da TLS'i bir reverse proxy üstlenir). Sürekli çalışması için: [Windows](#windowsta-arka-planda-çalıştırma), [Linux](#linuxta-arka-planda-çalıştırma-systemd) ya da [container](#container-ile-kurulum).
 5. Firewall: danışmanın VPN segmenti yalnızca `:8765` portuna erişebilmeli; **DB portları kapalı** olmalı.
 6. `session_init_sql` ile salt-okunur işlem ve sorgu zaman aşımını ayarlayın (PostgreSQL örneği config'te).
 
 **Danışman tarafı**
-1. Proje klasörüne `claude-config/mcp.example.json` dosyasını `.mcp.json` adıyla koyun ve `DWH_GUARD_TOKEN` ortam değişkenini tanımlayın.
-2. Müşteri işine ayrılmış makinede ya da VM'de `claude-config/managed-settings.example.json` dosyasını `C:\Program Files\ClaudeCode\managed-settings.json` olarak dağıtın (Intune/GPO).
+1. Proje klasörüne `claude-config/mcp.example.json` dosyasını `.mcp.json` adıyla koyun, içindeki `url`'yi sunucunun adresiyle değiştirin ve `DWH_GUARD_TOKEN` ortam değişkenini tanımlayın.
+2. Müşteri işine ayrılmış makinede ya da VM'de `claude-config/managed-settings.example.json` dosyasını `C:\Program Files\ClaudeCode\managed-settings.json` olarak dağıtın (Intune/GPO). İçindeki `serverUrl` de aynı adres olmalıdır; farklıysa Claude Code bağlantıya izin vermez.
    - `allowManagedMcpServersOnly` makinedeki **diğer tüm MCP sunucularını** kapatır. Bu yüzden bu ayar, müşteri işine ayrılmış bir makine ya da VM için uygundur.
    - Alternatif: Team planında Owner rolü, aynı ayarları claude.ai'den "server-managed settings" olarak verebilir. Ancak bir LLM gateway (`ANTHROPIC_BASE_URL`) kullanılıyorsa bu ayarlar uygulanmaz; o durumda dosya yöntemini kullanın.
 3. Hook'ları kurun: `claude-config/hooks/redact_mcp_output.py`, `claude-config/hooks/check_user_prompt.py` ve `dwh_guard/masking.py` dosyalarını aynı klasöre kopyalayın (`C:\ProgramData\ClaudeCode\hooks\`). Türkçe NER katmanı için `dwh_guard/ner_tr.py` dosyasını da kopyalayıp `DWH_GUARD_NER=tr` tanımlayın. Üretim ortamında `DWH_HOOK_DEBUG` ortam değişkenini **kapalı** tutun. Anonimleştirme aracını kullanacak danışmanlar için `DWH_GUARD_REDACT_HINT=1` tanımlanabilir.
@@ -746,6 +876,50 @@ docker exec dwh-guard ls /var/log/dwh-guard/logs            # audit.jsonl (ilk �
 - **Env dosyası:** `DWH_DB_URL`, `DWH_GUARD_TOKEN_1` gibi değerleri tırnaksız yazın; dosyayı yalnızca yönetici okuyabilsin.
 - **Port:** Container içindeki portu değiştirirseniz sağlık kontrolüne de verin:
   `--health-cmd "python -m dwh_guard.healthcheck 9000"`. Kontrol `/health`'e bakar, veritabanı bağlantısını sınamaz.
+
+### Güncelleme ve yedekleme
+
+**Yedeklenecekler** (gizli bilgi içerebilir; yedeği de yalnızca yöneticiler okuyabilsin):
+
+| Dosya | İçerik |
+|---|---|
+| `config.yaml`, varsa `connections.json` | Ayarlar, bağlantılar, erişimler |
+| `audit.jsonl` ve döndürülmüş kopyaları, `admin_audit.jsonl`, `panel_audit.jsonl` | Denetim kaydı |
+| `findings.jsonl` | Bulgu defteri; kaybolursa önceki ölçümlerle karşılaştırma yapılamaz |
+| `dwh-guard.env`, TLS sertifikası ve anahtarı | Varsa |
+
+Parola kasası dosya olarak yedeklenmez; yeni makinede parolayı yeniden kaydedin.
+
+**Güncelleme:** önce çalışan sürümü not edin (`git rev-parse HEAD`), depoyu güncelleyin (`git pull`), sonra depo klasöründe:
+
+Windows (yönetici PowerShell'i):
+
+```powershell
+Stop-ScheduledTask -TaskName 'dwh-guard'
+New-Item -ItemType Directory -Force C:\dwh-guard\yedek
+Compress-Archive -Path C:\dwh-guard\*.yaml, C:\dwh-guard\*.json, C:\dwh-guard\logs -DestinationPath "C:\dwh-guard\yedek\$(Get-Date -Format yyyyMMdd-HHmm).zip"
+C:\dwh-guard\venv\Scripts\python.exe -m pip install ".[postgres,keyring]"
+Start-ScheduledTask -TaskName 'dwh-guard'
+```
+
+Linux:
+
+```bash
+sudo systemctl stop dwh-guard
+sudo sh -c 'umask 077; tar -czf /root/dwh-guard-$(date +%Y%m%d-%H%M).tgz /etc/dwh-guard /var/log/dwh-guard'
+sudo /opt/dwh-guard/venv/bin/python -m pip install ".[postgres]"
+sudo systemctl start dwh-guard
+```
+
+- **İnternetsiz makinede** `paketler` klasörünü yeniden üretin ve kurulum komutuna `--force-reinstall` ekleyin. Sürüm numarası
+  değişmemişse pip paketi "zaten kurulu" sayar ve eski kod kalır.
+- **Container'da** imajı yeniden oluşturun, container'ı silip aynı `docker run` komutuyla başlatın. Kayıtlar volume'da kalır.
+- **Sonra denetleyin:** `/health` yanıtı ve ajandan bir `list_schemas` çağrısı. Sunucu başlamazsa neden log'dadır; yeni sürüm config'te
+  tanımadığı bir anahtarı kabul etmez.
+- **Danışman makineleri:** hook'lar (`masking.py` ve varsa `ner_tr.py` dahil) ve skill kopyadır, sunucuyla birlikte güncellenmez. Yeniden
+  kopyalayıp [kurulum denemesini](#müşteri-ortamına-kurulum-kontrol-listesi) tekrarlayın.
+- **Geri dönüş:** not ettiğiniz sürüme geçip (`git checkout <sürüm>`) aynı kurulum komutunu çalıştırın.
+- `config.yaml` ya da TLS sertifikası değişince de sunucuyu yeniden başlatın; `connections.json` için gerekmez.
 
 ## Birden çok veritabanı ve danışman erişimleri
 
