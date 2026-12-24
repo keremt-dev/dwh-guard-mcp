@@ -124,11 +124,14 @@ var, ama denenmedi.
 
 Adım adım: [Kurulum](docs/kurulum.md). Windows, Linux, container, SSH tüneli ve internetsiz makine anlatılıyor.
 
-> [!IMPORTANT]
-> Asıl sınır ağ kuralları ve veritabanı yetkileridir; dwh-guard bunların yerine geçmez.
-> Tablo ve kolon adları ile toplu sonuçlar Anthropic'e gider, müşterinin bunu yazılı olarak onaylaması gerekir.
-> PII tespiti kolon adına dayanır ve dar filtrelerle çıkarım tamamen engellenemez.
-> Üretime almadan önce [Bilinen sınırlamalar](docs/guvenlik.md#bilinen-sınırlamalar--üretim-öncesi-yapılacaklar) bölümünü okuyun.
+## Üretime almadan önce
+
+- **Asıl sınır** ağ kuralları ve veritabanı yetkileridir; dwh-guard bunların yerine geçmez.
+- **Dışarı çıkan bilgi:** tablo ve kolon adları ile toplu sonuçlar Anthropic'e gider. Müşterinin bunu yazılı olarak onaylaması gerekir.
+- **PII tespiti** kolon adına dayanır; adından anlaşılmayan kolonları config'e siz eklersiniz.
+- **Çıkarım:** çok dar filtrelerle küçük gruplar hakkında bilgi edinmek tamamen engellenemez.
+
+Tam liste: [Bilinen sınırlamalar](docs/guvenlik.md#bilinen-sınırlamalar--üretim-öncesi-yapılacaklar).
 
 ## Belgeler
 
