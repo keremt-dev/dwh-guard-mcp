@@ -56,7 +56,7 @@ _KEYS: dict[str, Any] = {
     "workspace": {"enabled": None},
     "admin": {"enabled": None, "tokens": [{"label": None, "token": None, "token_sha256": None, "expires": None}], "file": None,
               "audit_path": None, "auth_rate_limit": None, "auth_rate_window_s": None, "sqlite_dir": None},
-    "panel": {"tokens": [{"label": None, "token": None}], "allowed_hosts": None, "auth_rate_limit": None,
+    "panel": {"tokens": [{"label": None, "token": None, "token_sha256": None}], "allowed_hosts": None, "auth_rate_limit": None,
               "auth_rate_window_s": None, "recent_limit": None, "audit_path": None},
 }
 
@@ -239,7 +239,9 @@ class Config:
     def load(path: str | os.PathLike) -> "Config":
         base = Path(path).resolve().parent
         source = read_config(path)
-        admin = source.pop("admin", None) or {}   # token'larını yalnızca yönetim süreci okur; burada ortam değişkeni aranmaz
+        # Bu iki bölümün token'larını yalnızca kendi süreçleri okur; burada ortam değişkenleri aranmaz
+        admin = source.pop("admin", None) or {}
+        source.pop("panel", None)
         managed = managed_path(admin, base)
         multi = source.get("connections") is not None or managed is not None
         if managed and source.get("database") is not None:

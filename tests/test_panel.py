@@ -8,6 +8,7 @@ import anyio
 import pytest
 from mcp import Client
 
+from dwh_guard.access import token_digest
 from dwh_guard.audit import AuditLog
 from dwh_guard.panel import PanelConfig, build_panel_app, redact_sql, redact_text
 from dwh_guard.server import build_server
@@ -119,6 +120,17 @@ def test_admin_token_basic_and_bearer(panel):
     d = r.json()
     assert d["izleyen"] == "denetci"
     assert d["ozet"]["cagri"] == 5 and d["ozet"]["reddedilen"] == 3 and d["ozet"]["ok"] == 2
+
+
+def test_token_can_be_stored_as_digest(cfg, tmp_path):
+    p = _write_panel_cfg(tmp_path, cfg.audit_log, tokens=[{"label": "denetci", "token_sha256": token_digest(ADMIN)}])
+    assert ADMIN not in p.read_text(encoding="utf-8")
+    app = build_panel_app(PanelConfig.load(p))
+    assert _request(app, "GET", "/api/me", {"Authorization": f"Bearer {ADMIN}"}).json() == {"kullanici": "denetci"}
+    assert _request(app, "GET", "/api/me", _basic(token_digest(ADMIN))).status_code == 401       # özet, token yerine geçmez
+    r = _request(app, "GET", "/api/protection", _basic(ADMIN))
+    assert r.status_code == 200 and token_digest(ADMIN) not in r.text
+    assert token_digest(ADMIN) not in (tmp_path / "panel_audit.jsonl").read_text(encoding="utf-8")
 
 
 def test_rate_limit_after_failures(cfg, tmp_path):

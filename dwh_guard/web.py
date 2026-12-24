@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import ipaddress
 import json
 import secrets
@@ -158,15 +157,6 @@ class FailureLimiter:
             self._failures.move_to_end(ip)
             while len(self._failures) > self.max_tracked_ips:
                 self._failures.popitem(last=False)
-
-
-def match_token(tokens: dict[str, str], presented: str) -> str | None:
-    """Listedeki token'ın kendisi ya da None. Bütün liste gezilir (süre, hangi token'ın tuttuğunu ele vermez)."""
-    found = None
-    for tok in tokens:
-        if hmac.compare_digest(tok.encode(), presented.encode()):
-            found = tok
-    return found
 
 
 def expired_note(access: AccessTable, token: str) -> dict[str, Any]:

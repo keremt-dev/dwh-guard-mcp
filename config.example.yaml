@@ -133,7 +133,7 @@ panel:
   # Danışman token'larından FARKLI bir admin token'ı verin (en az 16 karakter).
   tokens:
     - label: musteri-bt
-      token: ${DWH_GUARD_PANEL_TOKEN}
+      token: ${DWH_GUARD_PANEL_TOKEN}   # ya da token_sha256: <özet> (python -m dwh_guard.access); MCP sunucusu bunu okumaz
   auth_rate_limit: 5                  # IP başına pencere içi en fazla başarısız deneme
   auth_rate_window_s: 300
   recent_limit: 200                   # "son olaylar" listesinde en fazla kayıt

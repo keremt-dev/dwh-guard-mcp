@@ -20,7 +20,7 @@ start() {
   "$D" run -d --name "$C" --read-only --cap-drop ALL --security-opt no-new-privileges --health-interval 2s \
     -p 127.0.0.1:18765:8765 -v "$C:/var/log/dwh-guard" -v "$PWD/config.example.yaml:/etc/dwh-guard/config.yaml:ro" \
     -e DWH_DB_URL=sqlite:////tmp/yok.db -e DWH_GUARD_TOKEN_1=ornek-token-0123456789 \
-    -e DWH_GUARD_PANEL_TOKEN=ornek-panel-0123456789 -e HTTP_PROXY=http://127.0.0.1:9 \
+    -e HTTP_PROXY=http://127.0.0.1:9 \
     ${opts[@]+"${opts[@]}"} "$IMG" "$@" >/dev/null
   for _ in $(seq 1 30); do
     test "$("$D" inspect -f '{{.State.Health.Status}}' "$C")" = healthy && return

@@ -710,11 +710,11 @@ Container kullanılıyorsa imaj dosya olarak taşınır: `docker save -o dwh-gua
 | `database.session_init_sql` | Örnekteki iki satır PostgreSQL içindir; başka veritabanında değiştirin ya da silin |
 | `http.allowed_hosts` | Danışmanın kullandığı adres, `.mcp.json`'dakiyle aynı ad ve port (ör. `dwh-guard.sirket.local:8765`). Farklıysa her istek **421** alır. Adreste port yazmıyorsa (443'teki bir ters vekil) burada da yazılmaz |
 | `http.tokens` | Danışman başına bir satır. `python -m dwh_guard.access` token'ı ve config'e yazılacak `token_sha256` özetini üretir |
-| `panel` | İzleme panelini kullanmayacaksanız bölümü **silin** |
+| `panel.tokens` | İzleme panelini kullanacaksanız ayrı bir token; `token_sha256` burada da geçerlidir |
 
 Config'teki `${AD}` ifadeleri ortam değişkenidir ve hepsi tanımlı olmalıdır; biri eksikse sunucu `Ortam değişkeni tanımlı değil: AD`
-hatasıyla durur. Bu, panel bölümündeki `${DWH_GUARD_PANEL_TOKEN}` için de geçerlidir: sunucu onu panel çalışmasa da ister. Parola
-kasası ve `token_sha256` kullanılırsa ortam değişkenine gerek kalmaz:
+hatasıyla durur. `panel` ve `admin` bölümlerindeki değişkenleri yalnızca o uygulamalar ister. Parola kasası ve `token_sha256`
+kullanılırsa ortam değişkenine gerek kalmaz:
 
 ```yaml
 database:
@@ -723,6 +723,9 @@ database:
 http:
   tokens:
     - {label: danisman-1, token_sha256: "<özet>"}
+panel:
+  tokens:
+    - {label: musteri-bt, token_sha256: "<başka bir özet>"}
 ```
 
 Masaüstü oturumu olmayan Linux sunucuda genellikle parola kasası yoktur; orada parola,
@@ -762,8 +765,6 @@ Hesap yönetici olmamalı, "Toplu iş olarak oturum aç" hakkı bulunmalıdır. 
   New-NetFirewallRule -DisplayName 'dwh-guard' -Direction Inbound -Protocol TCP -LocalPort 8765 -RemoteAddress 192.0.2.0/24 -Action Allow   # kendi VPN segmentiniz
   ```
 - **İzleme paneli** ayrı bir görevdir: aynı komutta modül `dwh_guard.panel`, port `8766` olur, `--transport http` yazılmaz.
-  Panel token'ı ortam değişkeninden okunur ve iki görev de onu ister. Hizmet hesabıyla bir pencere açıp (`runas /user:dwhguard cmd`) orada
-  `setx DWH_GUARD_PANEL_TOKEN <token>` çalıştırın, sonra görevleri yeniden başlatın.
 
 ### Linux'ta arka planda çalıştırma (systemd)
 
@@ -1073,7 +1074,7 @@ olarak yazılır; arama metni yazılmaz.
    panel:
      tokens:
        - label: musteri-bt
-         token: ${DWH_GUARD_PANEL_TOKEN}
+         token_sha256: "<özet>"        # python -m dwh_guard.access; ya da token: ${DWH_GUARD_PANEL_TOKEN}
    ```
 2. Paneli dwh-guard'ın çalıştığı makinede başlatın. Panel varsayılan olarak yalnızca `127.0.0.1:8766` adresini dinler:
    ```
@@ -1189,7 +1190,7 @@ dwh_guard/            server.py (MCP araçları, HTTP auth) · guard.py (SQL kur
                       redact.py (kayıttaki SQL ve metnin temizlenmesi) · dq_report.py (bulgu geçmişi, CSV/Markdown)
 claude-config/        managed-settings.example.json · mcp.example.json · hooks/ (çıktı maskeleme, istem DLP)
                       skills/dwh-guard (ajan iş akışı + veri kalitesi SQL kalıpları)
-tests/                2384 test (+21 Trino, +183 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
+tests/                2392 test (+21 Trino, +183 PostgreSQL/SQL Server/Oracle entegrasyon; ortam yoksa atlanır):
                       guard, maskeleme, araçlar, stdio/HTTP, hook, Trino, panel, çalışma alanı, yönetim, eval,
                       PII önerisi, NER, anonimleştirme kasası, validate_sql derleme yolları ve plan süzmesi, lehçe kararları,
                       Oracle guard kuralları (paket fonksiyonu, dblink, genel eş anlamlı),

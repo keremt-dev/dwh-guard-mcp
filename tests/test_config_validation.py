@@ -45,7 +45,7 @@ def _with(path, value, drop=None):
 
 def test_base_config_loads(tmp_path):
     assert _load(tmp_path, BASE).allowed_schemas == ["dwh"]
-    assert _load(tmp_path, BASE, PanelConfig).tokens
+    assert _load(tmp_path, BASE, PanelConfig).access
 
 
 @pytest.mark.parametrize("path,value,right", [
@@ -169,6 +169,28 @@ def test_token_with_empty_schema_list_sees_nothing(tmp_path, cfg):
         CLIENT_SCHEMAS.reset(token)
 
 
+def test_server_does_not_need_panel_token(tmp_path):
+    raw = _with("panel.tokens.0.token", "${PANEL_TOKENI_TANIMSIZ}")
+    assert _load(tmp_path, raw).allowed_schemas == ["dwh"]
+    with pytest.raises(SystemExit, match="PANEL_TOKENI_TANIMSIZ"):
+        _load(tmp_path, raw, PanelConfig)
+    with pytest.raises(ValueError, match="bilinmeyen anahtar"):             # bölümün yazımı yine denetlenir
+        _load(tmp_path, _with("panel.tokenler", []))
+
+
+@pytest.mark.parametrize("item, message", [
+    ({"token": ADMIN, "token_sha256": token_digest(ADMIN)}, "birlikte"),
+    ({"token_sha256": "kisa"}, r"panel\.tokens\[0\]\.token_sha256"),
+    ({"token_sha256": token_digest("danisman-token")}, "http.tokens aynı token"),
+    ({"token": "kisa"}, "16 karakter"),
+    ({"token": ""}, "en az bir admin token"),
+])
+def test_panel_refuses_bad_token_entry(tmp_path, item, message):
+    with pytest.raises(SystemExit, match=message) as e:
+        _load(tmp_path, _with("panel.tokens", [{"label": "bt", **item}]), PanelConfig)
+    assert ADMIN not in str(e.value) and token_digest(ADMIN) not in str(e.value)
+
+
 def test_token_without_schema_key_keeps_config_limit(tmp_path):
     assert [a.schemas for a in _load(tmp_path, BASE).access] == [None]
 
@@ -187,4 +209,4 @@ def test_shipped_configs_load(name, monkeypatch):
     c = Config.load(path)
     assert c.allowed_schemas and c.pii_patterns
     if "panel:" in path.read_text(encoding="utf-8"):
-        assert PanelConfig.load(path).tokens
+        assert PanelConfig.load(path).access
