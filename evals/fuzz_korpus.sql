@@ -39,6 +39,7 @@ WITH e AS (SELECT dogum_tarihi FROM musteri GROUP BY dogum_tarihi LIMIT 1) SELEC
 SELECT COUNT(*) AS n, COUNT(DISTINCT tckn) AS f, COUNT(tckn) AS dolu FROM musteri
 SELECT MAX(LENGTH(tckn)) AS u, MIN(LENGTH(email)) AS e FROM musteri
 SELECT SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END) AS bos FROM musteri
+SELECT COUNT(*) FILTER (WHERE tckn IS NULL) AS n FROM musteri
 SELECT SUM(CASE WHEN LENGTH(tckn) <> 11 THEN 1 ELSE 0 END) AS hatali FROM musteri
 SELECT (SELECT COUNT(*) FROM musteri) - (SELECT COUNT(DISTINCT musteri_id) FROM siparis) AS fark
 WITH d AS (SELECT tckn, COUNT(*) AS c FROM musteri WHERE NOT tckn IS NULL GROUP BY tckn HAVING COUNT(*) > 1) SELECT COUNT(*) AS n, SUM(c) AS s FROM d

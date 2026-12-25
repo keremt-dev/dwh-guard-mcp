@@ -13,8 +13,8 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 - **İşe yaramayan:** ilk sürüm "0 bulgu" diyordu ama kördü. Dokuz guard kuralı tek tek kapatılınca altısının yokluğunu fark etmedi: üyelik
   saldırılarındaki TCKN veritabanında yoktu, `LIMIT 1` hep NULL grubunu seçiyordu. Kapatılmış açıkların testlerinden derlenen
   `evals/fuzz_korpus.sql` ile sekizi yakalanıyor; dokuzuncuyu (`ORDER BY 2`) başka bir kural da kapatıyor. Ölçümün beş kuralı artık `tests/test_fuzz.py` içinde testtir.
-- **Açık kalan:** SQLite'ta `COUNT(*) FILTER (WHERE tckn IS NULL)` gereksiz yere reddediliyor (`_check_ungrouped_columns` FILTER
-  koşulundaki kolonu gruplanmamış sayıyor). Sızıntı değil, yanlış ret.
+- Derleme yazılırken bulunan yanlış ret ayrı PR'da düzeltildi: SQLite ve MySQL'de `COUNT(*) FILTER (WHERE tckn IS NULL)` reddediliyordu.
+  `_check_ungrouped_columns` FILTER koşulundaki kolonu gruplanmamış sayıyordu; oysa koşul grubun bütün satırlarında okunur.
 
 ## 2026-12-24 — README kısaldı, ayrıntılar docs/ altında
 

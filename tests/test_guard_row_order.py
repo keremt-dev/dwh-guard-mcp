@@ -179,3 +179,33 @@ def test_partition_by_forged_pii_name_is_not_trusted():
 def test_run_check_does_not_reveal_oldest_customer(cfg, inner):
     r = _call(cfg, "run_check", {"sql": _max(inner.replace("dwh.", ""))})
     assert r["durum"] == "REDDEDILDI" and "sonuc" not in r
+
+
+FILTERED_COUNTS = [
+    f"SELECT COUNT(*) FILTER (WHERE tckn IS NULL) AS n FROM {M}",
+    f"SELECT SUM(musteri_id) FILTER (WHERE sehir = 'Ankara' AND NOT tckn IS NULL) AS n FROM {M}",
+    f"SELECT MAX(n) AS n FROM (SELECT sehir, COUNT(*) FILTER (WHERE tckn IS NULL) AS n FROM {M} GROUP BY sehir) x",
+]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mysql", "postgres", "trino"])
+@pytest.mark.parametrize("sql", FILTERED_COUNTS)
+def test_filtered_aggregate_is_not_an_ungrouped_column(dialect, sql):
+    """FILTER koşulu grubun bütün satırlarında okunur; sonuç satır sırasına bağlı değildir."""
+    _check(sql, dialect)
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mysql"])
+@pytest.mark.parametrize("expr", [
+    "COUNT(*) FILTER (WHERE i > 50) OVER ()",         # pencerede koşul gruplanmış satırda okunur
+    "COUNT(*) FILTER (WHERE i > 50) + i",
+])
+def test_filter_does_not_hide_an_ungrouped_column(dialect, expr):
+    with pytest.raises(GuardViolation, match="GROUP BY'da yazılmalı"):
+        _check(_max(f"SELECT {expr} AS i FROM (SELECT i, 1 AS k FROM ({G}) a) b GROUP BY k"), dialect)
+
+
+def test_filtered_count_returns_the_same_as_case(cfg):
+    a, b = (_call(cfg, "run_check", {"sql": s.replace("dwh.", "")}) for s in (
+        FILTERED_COUNTS[0], f"SELECT SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END) AS n FROM {M}"))
+    assert a["durum"] == b["durum"] == "OK" and a["sonuc"] == b["sonuc"]
