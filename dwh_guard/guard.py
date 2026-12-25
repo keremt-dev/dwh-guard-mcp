@@ -1111,27 +1111,70 @@ class SqlGuard:
         return node.sql_name() if isinstance(node, exp.Func) else node.key.upper()
 
     def _check_ungrouped_columns(self, sel: exp.Select, pii: set[str]) -> None:
-        """SQLite ve MySQL: GROUP BY'da olmayan çıplak kolon, gruptan rastgele bir satırın değerini verir."""
+        """SQLite ve MySQL: GROUP BY'da olmayan çıplak kolon, gruptan rastgele bir satırın değerini verir.
+
+        Gruplamadan SONRA okunan her yer denetlenir: SELECT listesi, HAVING, ORDER BY, pencere fonksiyonunun girdisi ve
+        ilişkili alt sorgunun dış kolonu. Yalnızca toplama fonksiyonunun içi (ve FILTER koşulu) satır satır okunur."""
         if not (sel.args.get("group") or self._is_single_row(sel)) or not self._touches_pii(sel, pii):
             return
         group = self._group_terms(sel)
         if self._pii_fixed_within(sel, group, pii):
             return
         keys = {self._norm(k, sel) for k in group}
+        aliases = {p.alias.lower() for p in sel.expressions if isinstance(p, exp.Alias)}
 
         def free(node: exp.Expression) -> bool:
-            if self._norm(node, sel) in keys or isinstance(node, (exp.AggFunc, exp.Query)):
+            if self._norm(node, sel) in keys:
                 return False
-            # AGG(...) FILTER (WHERE ...): koşul grubun bütün satırlarında okunur. OVER ile kullanılan FILTER bunun dışında.
-            if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc) and not isinstance(node.parent, exp.Window):
+            if isinstance(node, exp.Query):
+                return any(self._reaches_outer(c, sel) and self._norm(c, sel) not in keys for c in node.find_all(exp.Column))
+            if isinstance(node, exp.Window):            # pencere gruplanmış satırlarda çalışır: fonksiyonun kendisi toplama sayılmaz
+                func, parts = node.this, [c for c in node.iter_expressions() if c is not node.this]
+                while isinstance(func, (exp.Filter, exp.IgnoreNulls, exp.RespectNulls, exp.WithinGroup)):
+                    parts += [c for c in func.iter_expressions() if c is not func.this]
+                    func = func.this
+                return any(free(c) for c in [*parts, *func.iter_expressions()])
+            if isinstance(node, exp.AggFunc) or (isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc)):
                 return False
-            return isinstance(node, exp.Column) or any(free(c) for c in node.iter_expressions())
+            if isinstance(node, exp.Column):
+                # Takma ad ancak kaynaklarda aynı adlı kolon olamazsa takma addır; gösterdiği ifade ayrıca denetlenir
+                return bool(node.table) or node.name.lower() not in aliases or self._may_supply(sel, node.name.lower())
+            return any(free(c) for c in node.iter_expressions())
 
-        for proj in sel.expressions:
-            if free(proj.unalias()):
+        having, order = sel.args.get("having"), sel.args.get("order")
+        after_group = [*sel.expressions, *([having.this] if having else []),
+                       *self._resolve_terms(order.expressions if order else [], sel), *(sel.args.get("windows") or [])]
+        for part in after_group:
+            if free(part.unalias()):
                 raise GuardViolation(
-                    f"PII kolonuna dokunan gruplu sorguda '{proj.sql(dialect=self.dialect)}' GROUP BY'da yazılmalı ya da "
-                    "MIN/MAX içinde olmalı; yoksa değer satırların geliş sırasına göre seçilir.")
+                    f"PII kolonuna dokunan gruplu sorguda '{part.sql(dialect=self.dialect)}' GROUP BY'da yazılmalı ya da "
+                    "MIN/MAX içinde olmalı; yoksa değer satırların geliş sırasına göre seçilir. Kural HAVING, ORDER BY, OVER (...) "
+                    "ve alt sorgular için de geçerlidir; alt sorguda kolonları kaynağın takma adıyla niteleyin.")
+
+    def _may_supply(self, sel: exp.Select, name: str) -> bool:
+        """SELECT'in kaynaklarından biri bu adda bir kolon veriyor olabilir mi? Gerçek tablonun kolonları bilinmez: evet."""
+        for src in self._row_sources(sel):
+            outputs = self._source_outputs(src)
+            if outputs is None or any(n is None or n == name for n, _ in outputs):
+                return True
+        return False
+
+    def _reaches_outer(self, col: exp.Column, outer: exp.Select) -> bool:
+        """Alt sorgudaki kolon `outer`ın kaynaklarından mı okunuyor? İç kaynaklardan geldiği kesin değilse evet."""
+        name, quals = col.name.lower(), [p.name.lower() for p in col.parts[:-1]][-2:]
+        sel = col.find_ancestor(exp.Select)
+        while sel is not None:
+            sources = self._row_sources(sel)
+            if sel is outer:
+                return any(self._source_matches(s, quals) for s in sources) if quals else self._may_supply(sel, name)
+            if quals:
+                found = any(self._source_matches(s, quals) for s in sources)
+            else:
+                found = any(n == name for s in sources for n, _ in self._source_outputs(s) or [])
+            if found or self._query_role(sel) == "satir":           # türetilmiş tablo ve CTE gövdesi dışarıyı görmez
+                return False
+            sel = sel.find_ancestor(exp.Select)
+        return False
 
     def _require_order_free(self, node: exp.Expression, sel: exp.Expression,
                             keys: list[exp.Expression], pii: set[str], what: str) -> None:

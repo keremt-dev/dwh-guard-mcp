@@ -209,3 +209,58 @@ def test_filtered_count_returns_the_same_as_case(cfg):
     a, b = (_call(cfg, "run_check", {"sql": s.replace("dwh.", "")}) for s in (
         FILTERED_COUNTS[0], f"SELECT SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END) AS n FROM {M}"))
     assert a["durum"] == b["durum"] == "OK" and a["sonuc"] == b["sonuc"]
+
+
+# ---------- gruplanmamış kolon: SELECT listesindeki çıplak kolon dışındaki yollar ----------
+B1 = f"(SELECT i, 1 AS k FROM ({G}) a) b"
+B7 = f"(SELECT i, i % 7 AS k FROM ({G}) a) b"
+UNGROUPED = [
+    # pencere gruplamadan sonra çalışır: girdisi, bölümü ve sırası grubun rastgele bir satırından okunur
+    *[_max(f"SELECT {e} AS i FROM {B1} GROUP BY k") for e in (
+        "MAX(i) OVER ()", "SUM(i) OVER (PARTITION BY k)", "COALESCE(MAX(i + 0) OVER (), 0)", "MAX(b.i) FILTER (WHERE k = 1) OVER ()",
+        "COUNT(*) OVER (PARTITION BY i)", "RANK() OVER (ORDER BY i)")],
+    # HAVING ve ORDER BY hangi grubun kalacağını seçer
+    f"SELECT COUNT(*) AS n FROM (SELECT k FROM {B7} GROUP BY k HAVING i > 50) c",
+    f"SELECT COUNT(*) AS n FROM (SELECT COUNT(*) AS k FROM {B7} HAVING i > 50) c",
+    f"SELECT MAX(k) AS n FROM (SELECT k FROM {B7} GROUP BY k ORDER BY i, k LIMIT 1) c",
+    f"SELECT MAX(k) AS n FROM (SELECT k FROM {B7} GROUP BY k ORDER BY ABS(i), k LIMIT 1) c",
+    # ilişkili alt sorgu dış sorgunun kolonunu taşır
+    *[_max(f"SELECT {e} AS i FROM {B1} GROUP BY k") for e in (
+        "(SELECT b.i)", "(SELECT i)", "(SELECT MAX(s.siparis_id * 0 + b.i) FROM dwh.siparis s)",
+        "(SELECT MAX(siparis_id * 0 + i) FROM dwh.siparis)",
+        "CASE WHEN EXISTS (SELECT 1 FROM dwh.siparis s WHERE s.siparis_id = b.i AND s.siparis_id > 50) THEN 1 ELSE 0 END",
+        "(SELECT COUNT(*) FROM dwh.siparis s WHERE EXISTS (SELECT 1 FROM dwh.siparis t WHERE t.siparis_id = b.i))")],
+    f"SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM dwh.siparis s WHERE s.siparis_id > b.i) AS m FROM {B1}",
+    # takma ad gerçek kolonla aynı adı taşıyor: HAVING kolonu seçer
+    f"SELECT COUNT(*) AS n FROM (SELECT k, COUNT(*) AS i FROM {B7} GROUP BY k HAVING i > 50) c",
+]
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mysql"])
+@pytest.mark.parametrize("sql", UNGROUPED)
+def test_ungrouped_column_is_rejected_everywhere(dialect, sql):
+    with pytest.raises(GuardViolation, match="GROUP BY'da yazılmalı"):
+        _check(sql, dialect)
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "mysql"])
+@pytest.mark.parametrize("sql", [
+    # gruplanmış değer ya da toplama üzerinde pencere
+    f"SELECT MAX(n) AS n FROM (SELECT k, SUM(COUNT(*)) OVER () AS n FROM {B7} GROUP BY k) c",
+    f"SELECT MAX(n) AS n FROM (SELECT k, RANK() OVER (ORDER BY COUNT(*) DESC) AS n FROM {B7} GROUP BY k) c",
+    f"SELECT MAX(n) AS n FROM (SELECT k, MAX(k) OVER () AS n FROM {B7} GROUP BY k) c",
+    # HAVING / ORDER BY toplama, anahtar ya da (kaynakta olmayan) takma adla
+    f"SELECT COUNT(*) AS n FROM (SELECT sehir, COUNT(*) AS n FROM {M} WHERE tckn IS NULL GROUP BY sehir HAVING COUNT(*) > 1) c",
+    f"SELECT COUNT(*) AS n FROM (SELECT k, COUNT(*) AS n FROM {B7} GROUP BY k HAVING n > 1 AND k > 0) c",
+    f"SELECT MAX(n) AS n FROM (SELECT k, COUNT(*) AS n FROM {B7} GROUP BY k ORDER BY n DESC, 1 LIMIT 3) c",
+    # alt sorgu bağımsız, yalnızca anahtara bağlı ya da toplamanın içinde
+    f"SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM dwh.siparis s WHERE s.tutar > 0) AS m FROM {M} WHERE tckn IS NULL",
+    f"SELECT COUNT(*) AS n, (SELECT COUNT(*) FROM dwh.siparis) AS m FROM {M} WHERE tckn IS NULL",
+    f"SELECT MAX(n) AS n FROM (SELECT k, (SELECT COUNT(*) FROM dwh.siparis WHERE tutar > 0) AS n FROM {B7} GROUP BY k) c",
+    f"SELECT MAX(n) AS n FROM (SELECT k, (SELECT COUNT(*) FROM dwh.siparis s WHERE s.musteri_id = b.k) AS n FROM {B7} GROUP BY k) c",
+    f"SELECT MAX(n) AS n FROM (SELECT k, MAX((SELECT COUNT(*) FROM dwh.siparis s WHERE s.musteri_id = b.i)) AS n FROM {B7} GROUP BY k) c",
+    # tekilleştirme: PII grupta sabit
+    f"SELECT COUNT(*) AS n FROM (SELECT tckn, sehir FROM {M} GROUP BY tckn HAVING sehir IS NULL) c",
+])
+def test_grouped_queries_without_ungrouped_columns_are_accepted(dialect, sql):
+    _check(sql, dialect)
