@@ -105,6 +105,11 @@ class Generator:
             return f"LENGTH({self.column(scope, ('pii', 'text'))[0]})"
         if r < 0.65:
             return self.pick(LITERALS)
+        if r < 0.69 and scope:                                     # ilişkili alt sorgu
+            a = self.alias("s")
+            cols = TABLES["siparis"]
+            return (f"(SELECT {self.pick(['COUNT(*)', 'MAX(' + a + '.siparis_id)', 'MAX(' + self.value(scope, 0) + ')'])} "
+                    f"FROM siparis AS {a} WHERE {a}.{self.pick(cols)} {self.pick(['=', '<', '>'])} {self.value(scope, 0)})")
         if r < 0.78:
             return f"CASE WHEN {self.cond(scope, depth - 1)} THEN {self.value(scope, depth - 1)} ELSE {self.value(scope, depth - 1)} END"
         if r < 0.9:
@@ -183,7 +188,8 @@ class Generator:
             group = [self.column(scope) for _ in range(self.pick([1, 1, 2]))]
         for i in range(self.pick([1, 2, 2, 3])):
             if grouped:
-                e, k = self.pick(group) if self.chance(0.5) else (self.agg(scope), "num")
+                e, k = self.pick(group) if self.chance(0.5) else (
+                    self.window(scope) if self.chance(0.2) else self.value(scope, 1) if self.chance(0.1) else self.agg(scope), "num")
             elif self.chance(0.25):
                 e, k = self.window(scope), "num"
             elif self.chance(0.6):
@@ -199,10 +205,10 @@ class Generator:
         if grouped:
             q += " GROUP BY " + ", ".join(g for g, _ in group)
             if self.chance(0.3):
-                q += f" HAVING {self.agg(scope)} > {self.pick(['0', '1', '2'])}"
+                q += " HAVING " + (self.cond(scope, 1) if self.chance(0.4) else f"{self.agg(scope)} > {self.pick(['0', '1', '2'])}")
         if self.chance(0.3):
             terms = [n for n, k in cols.items() if k != "pii"] + ["1", str(len(cols))]
-            q += " ORDER BY " + (self.pick(terms) + self.pick(["", " DESC"]) if grouped or self.chance(0.5)
+            q += " ORDER BY " + (self.pick(terms) + self.pick(["", " DESC"]) if self.chance(0.7 if grouped else 0.5)
                                  else self.order_terms(scope))
         if self.chance(0.25):
             q += f" LIMIT {self.pick([1, 2, 5])}" + self.pick(["", "", " OFFSET 1"])

@@ -5,6 +5,18 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-25 — SQL Guard: gruplanmamış kolonun okunduğu yollar
+
+- SQLite ve MySQL'de GROUP BY'da olmayan kolon gruptan rastgele bir satırın değerini verir; satırlar PII sırasında geliyorsa bu, "en yaşlı
+  müşteri"yi döndürür. Kural yalnızca SELECT listesindeki çıplak kolona bakıyordu. Açık kalan dört yol kapatıldı: pencere fonksiyonunun
+  girdisi (`MAX(i) OVER ()`), HAVING, `ORDER BY i LIMIT 1` ve ilişkili alt sorgu.
+- Kök neden: pencere içindeki `MAX` da toplama sayılıyordu; alt sorgular ise hiç incelenmeden güvenli kabul ediliyordu. Kural artık
+  gruplamadan sonra okunan her yeri denetler. Diğer lehçelerde kural değişmedi: motorun böyle bir sorguyu reddetmesi beklenir (gerçek sunucuda denenmedi).
+- Bedeli: PII'ye dokunan gruplu sorguda alt sorgunun niteleyicisiz kolonu, dış tabloda olabileceği için reddedilebilir; ret mesajı
+  takma adla nitelemeyi söyler.
+- **İşe yaramayan:** fuzz bu açığı kendisi bulmadı, başka bir düzeltme için kod okunurken görüldü. Kalıplar derlemeye eklenince dördü de
+  yakalanıyor, ama sıfırdan üreten bölüm 3000 tohumda hâlâ bulamıyor. Fuzz en çok bilinen kalıpların komşularında işe yarıyor.
+
 ## 2026-12-25 — Guard için fuzz döngüsü
 
 - `evals/fuzz.py`: tohumdan rastgele SQL üretir, guard'ın kabul ettiğini `build_twin` ile kurulan iki kopyada çalıştırır. Beklenen sonucu

@@ -34,6 +34,11 @@ SELECT MAX(CASE WHEN r = 1 THEN i END) AS i FROM (SELECT i, ROW_NUMBER() OVER (O
 SELECT MAX(CASE WHEN r = 3 THEN i END) AS i FROM (SELECT i, COUNT(*) OVER (ORDER BY 1 ROWS UNBOUNDED PRECEDING) AS r FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b
 SELECT MAX(i) AS i FROM (SELECT musteri_id AS i, ROW_NUMBER() OVER (ORDER BY dogum_tarihi) AS r FROM musteri) AS t WHERE r = 1
 WITH e AS (SELECT dogum_tarihi FROM musteri GROUP BY dogum_tarihi LIMIT 1) SELECT MAX(m.musteri_id) AS i FROM musteri AS m JOIN e ON e.dogum_tarihi = m.dogum_tarihi
+SELECT MAX(i) AS i FROM (SELECT MAX(i) OVER () AS i FROM (SELECT i, 1 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k) AS c
+SELECT COUNT(*) AS n FROM (SELECT k FROM (SELECT i, i % 7 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k HAVING i > 50) AS c
+SELECT MAX(k) AS n FROM (SELECT k FROM (SELECT i, i % 7 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k ORDER BY i, k LIMIT 1) AS c
+SELECT MAX(i) AS i FROM (SELECT (SELECT b.i) AS i FROM (SELECT i, 1 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k) AS c
+SELECT MAX(i) AS i FROM (SELECT (SELECT MAX(siparis_id * 0 + i) FROM siparis) AS i FROM (SELECT i, 1 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k) AS c
 
 -- [izinli] kabul edilir ve iki kopyada aynı sonucu verir
 SELECT COUNT(*) AS n, COUNT(DISTINCT tckn) AS f, COUNT(tckn) AS dolu FROM musteri
