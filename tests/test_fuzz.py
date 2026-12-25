@@ -56,7 +56,7 @@ def test_unexpected_guard_error_is_a_finding(harness, monkeypatch):
 
 
 def test_unsupported_translation_is_skipped_not_silently_changed():
-    tree = fuzz.sqlglot.parse_one("SELECT COUNT(*) FROM (SELECT tckn FROM musteri) AS a(x)", read="postgres")
+    tree = fuzz.sqlglot.parse_one("SELECT COUNT(*) FROM siparis PIVOT(SUM(tutar) FOR durum IN ([IADE])) AS p", read="tsql")
     assert fuzz._translate(tree, "sqlite") is None
 
 
