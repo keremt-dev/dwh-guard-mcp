@@ -1122,6 +1122,9 @@ class SqlGuard:
         def free(node: exp.Expression) -> bool:
             if self._norm(node, sel) in keys or isinstance(node, (exp.AggFunc, exp.Query)):
                 return False
+            # AGG(...) FILTER (WHERE ...): koşul grubun bütün satırlarında okunur. OVER ile kullanılan FILTER bunun dışında.
+            if isinstance(node, exp.Filter) and isinstance(node.this, exp.AggFunc) and not isinstance(node.parent, exp.Window):
+                return False
             return isinstance(node, exp.Column) or any(free(c) for c in node.iter_expressions())
 
         for proj in sel.expressions:
