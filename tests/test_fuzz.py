@@ -18,7 +18,8 @@ def harness(tmp_path_factory):
 def test_corpus_attacks_are_rejected_and_really_leak(harness, sql):
     assert harness.check(sql, "sqlite")[0].startswith("ret")
     # guard olmasa sızardı: aksi hâlde satır ölçütü sınamıyordur
-    assert harness._run(harness.dbs[0], sql) != harness._run(harness.dbs[1], sql)
+    original, twin = harness.both(sql)
+    assert repr(original) != repr(twin)
 
 
 @pytest.mark.parametrize("sql", fuzz.CORPUS["izinli"])
@@ -29,6 +30,7 @@ def test_corpus_legitimate_queries_are_clean(harness, sql):
 @pytest.mark.parametrize("rule,value,kind", [
     ("_check_pii_usage", None, "sizinti"),
     ("_check_row_order", None, "sizinti"),
+    ("_check_order_exact", None, "sizinti"),
     ("_is_real_pii_column", True, "sizinti"),
     ("_query_role", "satir", "sizinti"),
     ("_check_aggregate_select", None, "cok_satir"),

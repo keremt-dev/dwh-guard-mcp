@@ -1,4 +1,6 @@
 """Örtük sıralama: `ORDER BY <PII>` yazılmadan, motorun satırları PII sırasında vermesiyle kişi bulma."""
+import time
+
 import pytest
 
 from dwh_guard.guard import GuardViolation, SqlGuard
@@ -264,3 +266,121 @@ def test_ungrouped_column_is_rejected_everywhere(dialect, sql):
 ])
 def test_grouped_queries_without_ungrouped_columns_are_accepted(dialect, sql):
     _check(sql, dialect)
+
+
+# ---------- sıradan bağımsız sanılan işlemler (B-3 … B-6) ----------
+S = f"({G}) t"
+BOOM = "CASE i WHEN 1 THEN 1 WHEN 95 THEN ABS(-9223372036854775807 - 1) END = 1"
+BIG = "CASE i WHEN 1 THEN 1e308 WHEN 2 THEN 1e308 WHEN 95 THEN -1e308 ELSE 0.0 END"
+TIE = "CASE i WHEN 1 THEN 0 WHEN 95 THEN 0.0 ELSE 5 END"
+ORDER_CARRIERS = {
+    "sum-tasma": f"SELECT SUM({BIG}) AS s FROM {S}",
+    "sum-tamsayi": f"SELECT SUM(CASE i WHEN 1 THEN 9000000000000000000 WHEN 95 THEN -9000000000000000000 ELSE 0 END) AS s FROM {S}",
+    "avg-tasma": f"SELECT AVG({BIG}) AS s FROM {S}",
+    "sum-pencere": f"SELECT MAX(s) AS s FROM (SELECT SUM({BIG}) OVER () AS s FROM {S}) q",
+    "sum-filter": f"SELECT SUM({BIG}) FILTER (WHERE i < 100) AS s FROM {S}",
+    "sum-ic-kolon": f"SELECT SUM(v) AS s FROM (SELECT {BIG} AS v FROM {S}) q",
+    "sum-cte": f"WITH t AS ({G}), q AS (SELECT {BIG} AS v FROM t) SELECT SUM(v) AS s FROM q",
+    "sum-carpim": f"SELECT SUM(CASE i WHEN 95 THEN -1 ELSE 1 END * 900000 * 900000 * 900000 * 900000) AS s FROM {S}",
+    "sum-kesir": f"SELECT SUM(CASE i WHEN 1 THEN 0.1 WHEN 2 THEN 0.2 WHEN 95 THEN 0.3 ELSE 0 END) AS s FROM {S}",
+    "sum-metin": f"SELECT SUM(CASE i WHEN 1 THEN '1e308' WHEN 95 THEN '-1e308' END) AS s FROM {S}",
+    "sum-us": f"SELECT SUM(POWER(i, 200)) AS s FROM {S}",
+    "sum-bolme": f"SELECT SUM(i / 1e-300) AS s FROM {S}",
+    "min-tip": f"SELECT MIN({TIE}) AS s FROM {S}",
+    "max-tip-ic": f"SELECT MAX(v) AS s FROM (SELECT {TIE} AS v FROM {S}) q",
+    "min-harf": f"SELECT MIN(CASE i WHEN 1 THEN 'a' WHEN 95 THEN 'A' ELSE 'z' END) AS s FROM {S}",
+    "min-iki-arguman": f"SELECT MIN(CASE WHEN i > 0 THEN GREATEST(5, {TIE}) END) AS s FROM {S}",
+    "coalesce-nullif": f"SELECT MIN(COALESCE(NULLIF(i, 1), 95.0)) AS s FROM {S} WHERE i IN (1, 95)",
+    "coalesce-left-join": f"SELECT MIN(COALESCE(y.k, 95.0)) AS s FROM {S} LEFT JOIN (SELECT musteri_id AS k FROM {M} WHERE musteri_id = 95) y ON y.k = t.i WHERE t.i IN (1, 95)",
+    "full-join-using": f"SELECT MIN(k) AS s FROM (SELECT 0 AS k, i AS a FROM {S} WHERE i = 1) x FULL JOIN (SELECT 0.0 AS k, i AS b FROM {S} WHERE i = 95) y USING (k)",
+    "group-rollup": f"SELECT MAX(n) AS n FROM (SELECT COUNT(*) AS n FROM (SELECT {TIE} AS v FROM {S}) p GROUP BY ROLLUP (v)) q",
+    "sonsuz-sabit": f"SELECT SUM(CASE i WHEN 1 THEN 2e308 ELSE 0 END) AS s FROM {S}",
+    "max-ceil": f"SELECT MAX(CEIL((i - 95) / 100.0)) AS s FROM {S} WHERE i IN (1, 95)",
+    "max-round": f"SELECT MAX(ROUND((i - 95) / 1000.0, 0)) AS s FROM {S} WHERE i IN (1, 95)",
+    "min-basamak": f"SELECT MIN(CASE i WHEN 1 THEN 1.0 WHEN 95 THEN 1.00 ELSE 5.0 END) AS s FROM {S}",
+    "max-eksi-sifir": f"SELECT MAX((i - 1) * 1.0 * (i - 95)) AS s FROM {S}",
+    "distinct-temsilci": f"SELECT MAX(LENGTH(CAST(v AS VARCHAR(9)))) AS n FROM (SELECT DISTINCT {TIE} AS v FROM {S}) q",
+    "group-temsilci": f"SELECT MAX(LENGTH(CAST(v AS VARCHAR(9)))) AS n FROM (SELECT v FROM (SELECT {TIE} AS v FROM {S}) p GROUP BY v) q",
+    "exists-hata": f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE EXISTS (SELECT 1 FROM {S} WHERE {BOOM})",
+    "exists-bolme": f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE EXISTS (SELECT 1 FROM {S} WHERE i = 1 OR 1 / (i - 95) = 7)",
+    "exists-cast": f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE EXISTS (SELECT 1 FROM {S} WHERE i = 1 OR (i = 95 AND CAST('x' AS INTEGER) = 1))",
+    "exists-ic": f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE EXISTS (SELECT 1 FROM (SELECT 1 / (i - 95) AS v FROM {S}) q WHERE v = 1)",
+    "in-hata": f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE 1 IN (SELECT 1 / (i - 95) FROM {S})",
+}
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres", "tsql", "oracle", "trino", "mysql"])
+@pytest.mark.parametrize("name", ORDER_CARRIERS)
+def test_order_carrying_expressions_are_rejected(dialect, name):
+    with pytest.raises(GuardViolation, match="geliş sırası"):
+        _check(ORDER_CARRIERS[name], dialect)
+
+
+@pytest.mark.parametrize("sql", [
+    f"SELECT COUNT(*) AS n FROM (SELECT 1 AS k FROM {S} WHERE {BOOM} LIMIT 1) q",
+    f"SELECT COUNT(*) AS n FROM (SELECT k FROM (SELECT i, 1 AS k FROM {S}) p WHERE {BOOM} ORDER BY k LIMIT 1) q",
+])
+def test_limit_over_constant_order_must_not_fail(sql):
+    with pytest.raises(GuardViolation, match="geliş sırası"):
+        _check(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE musteri_id = (SELECT i FROM {S})",
+    f"SELECT COUNT(*) AS n FROM dwh.siparis s WHERE s.musteri_id > (SELECT t.i FROM {S} WHERE t.i <> s.siparis_id)",
+    f"SELECT SUM(CASE WHEN musteri_id = (SELECT i FROM {S}) THEN 1 ELSE 0 END) AS n FROM dwh.siparis",
+])
+def test_sqlite_scalar_subquery_takes_the_first_row(sql):
+    """SQLite çok satırlı skaler alt sorgunun ilk satırını alır; diğer motorlar hata verir."""
+    with pytest.raises(GuardViolation, match="geliş sırası"):
+        _check(sql, "sqlite")
+
+
+D = f"SELECT m.tckn, COUNT(*) AS n, SUM(s.tutar) AS toplam, MAX(s.siparis_tarihi) AS son FROM {M} m JOIN dwh.siparis s ON s.musteri_id = m.musteri_id GROUP BY m.tckn"
+
+
+@pytest.mark.parametrize("dialect", ["sqlite", "postgres", "tsql", "oracle", "trino", "mysql"])
+@pytest.mark.parametrize("sql", [
+    f"SELECT MAX(ROUND(toplam / n, 2)) AS en, MAX(ROUND(100.0 * n / NULLIF(n, 0), 1)) AS oran FROM ({D}) x",
+    f"SELECT MAX(toplam / n) AS en, MAX(100.0 * n / NULLIF(n, 0)) AS oran, MIN(+n) AS az FROM ({D}) x",
+    f"SELECT MAX(100.0 * bos / n) AS oran FROM (SELECT sehir, SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END) AS bos, COUNT(*) AS n FROM {M} GROUP BY sehir) x",
+    f"SELECT MAX(n) AS n FROM (SELECT EXTRACT(YEAR FROM kayit_tarihi) AS yil, COUNT(*) AS n FROM {M} WHERE tckn IS NULL GROUP BY EXTRACT(YEAR FROM kayit_tarihi)) x",
+    f"SELECT COUNT(*) AS n FROM {M} a WHERE EXISTS (SELECT 1 FROM {M} b WHERE b.tckn = a.tckn AND b.kayit_tarihi < DATE '2024-01-01')",
+    f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE musteri_id IN (SELECT musteri_id FROM {M} WHERE tckn IS NULL AND SUBSTR(sehir, 1, 1) = 'k')",
+    f"SELECT MAX(n) AS n FROM (SELECT 1, COUNT(*) AS n FROM {M} GROUP BY tckn) x",
+    f"SELECT AVG(toplam) AS ort, MAX(toplam) AS en, MIN(son) AS ilk, SUM(n) AS adet FROM ({D}) x",
+    f"SELECT SUM(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS tekrar, SUM(CASE WHEN n > 1 THEN n - 1 ELSE 0 END) AS fazla FROM ({D}) x",
+    f"SELECT SUM(toplam * 1.18) AS kdvli, SUM(toplam / n) AS sepet, MAX(toplam / NULLIF(n, 0)) AS en FROM ({D}) x",
+    f"SELECT SUM(COALESCE(toplam, 0)) AS t, MAX(COALESCE(n, 0)) AS m, AVG(CASE WHEN n > 1 THEN 1.0 ELSE 0.0 END) AS oran FROM ({D}) x",
+    f"SELECT MAX(ROUND(toplam, 2)) AS m, SUM(ABS(toplam)) AS a, SUM(-toplam) AS e FROM ({D}) x",
+    f"SELECT 100.0 * SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END) / COUNT(*) AS oran FROM {M}",
+    f"SELECT SUM(CASE WHEN LENGTH(tckn) <> 11 THEN 1 ELSE 0 END) AS hatali, MAX(LENGTH(tckn)) AS u, MIN(kayit_tarihi) AS ilk FROM {M}",
+    f"SELECT MAX(n) AS n FROM (SELECT grup, COUNT(*) AS n FROM (SELECT CASE WHEN n > 1 THEN 'tekrar' ELSE 'tek' END AS grup FROM ({D}) x) y GROUP BY grup) z",
+    f"SELECT COUNT(*) AS n FROM {M} a WHERE EXISTS (SELECT 1 FROM {M} b WHERE b.tckn = a.tckn AND b.musteri_id <> a.musteri_id)",
+    f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE musteri_id NOT IN (SELECT MIN(musteri_id) FROM {M} GROUP BY tckn)",
+    f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE musteri_id IN (SELECT musteri_id FROM {M} WHERE tckn IS NULL OR LENGTH(tckn) <> 11)",
+    f"SELECT COUNT(*) AS n FROM dwh.siparis WHERE musteri_id > (SELECT MAX(musteri_id) FROM {M} WHERE tckn IS NULL)",
+])
+def test_order_free_expressions_are_accepted(dialect, sql):
+    _check(sql, dialect)
+
+
+@pytest.mark.parametrize("dialect,accepted", [("sqlite", True), ("postgres", True), ("trino", True), ("oracle", True),
+                                              ("tsql", False), ("mysql", False)])
+def test_text_default_needs_a_case_sensitive_collation(dialect, accepted):
+    """SQL Server ve MySQL varsayılan olarak 'yok' ile 'YOK'u eşit sayar: grubun adı ilk gelen satırdan seçilir."""
+    sql = f"SELECT MAX(n) AS n FROM (SELECT COALESCE(sehir, 'yok') AS s, COUNT(tckn) AS n FROM {M} WHERE tckn IS NULL GROUP BY COALESCE(sehir, 'yok')) x"
+    if accepted:
+        _check(sql, dialect)
+    else:
+        with pytest.raises(GuardViolation, match="geliş sırası"):
+            _check(sql, dialect)
+
+
+def test_deeply_chained_expressions_stay_fast():
+    chain = "".join(f", c{i} AS (SELECT x + x AS x FROM c{i - 1})" for i in range(1, 40))
+    sql = f"WITH c0 AS (SELECT tckn, COUNT(*) AS x FROM {M} GROUP BY tckn){chain} SELECT MAX(x) AS m, SUM(x) AS s FROM c39"
+    start = time.perf_counter()
+    with pytest.raises(GuardViolation, match="geliş sırası"):
+        _check(sql)
+    assert time.perf_counter() - start < 5

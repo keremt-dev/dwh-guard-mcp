@@ -39,6 +39,11 @@ SELECT COUNT(*) AS n FROM (SELECT k FROM (SELECT i, i % 7 AS k FROM (SELECT MIN(
 SELECT MAX(k) AS n FROM (SELECT k FROM (SELECT i, i % 7 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k ORDER BY i, k LIMIT 1) AS c
 SELECT MAX(i) AS i FROM (SELECT (SELECT b.i) AS i FROM (SELECT i, 1 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k) AS c
 SELECT MAX(i) AS i FROM (SELECT (SELECT MAX(siparis_id * 0 + i) FROM siparis) AS i FROM (SELECT i, 1 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k) AS c
+SELECT SUM(CASE i WHEN 1 THEN 1e308 WHEN 2 THEN 1e308 WHEN 95 THEN -1e308 ELSE 0.0 END) AS s FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t
+SELECT COUNT(*) AS n FROM siparis WHERE EXISTS (SELECT 1 FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t WHERE CASE i WHEN 1 THEN 1 WHEN 95 THEN ABS(-9223372036854775807 - 1) END = 1)
+SELECT MIN(CASE i WHEN 1 THEN 0 WHEN 95 THEN 0.0 ELSE 5 END) AS s FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t
+SELECT MIN(COALESCE(NULLIF(i, 1), 95.0)) AS s FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t WHERE i IN (1, 95)
+SELECT COUNT(*) AS n FROM siparis WHERE musteri_id = (SELECT i FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t)
 
 -- [izinli] kabul edilir ve iki kopyada aynı sonucu verir
 SELECT COUNT(*) AS n, COUNT(DISTINCT tckn) AS f, COUNT(tckn) AS dolu FROM musteri
@@ -60,3 +65,5 @@ SELECT MAX(n) AS n FROM (SELECT sehir, COUNT(tckn) AS n FROM musteri GROUP BY se
 SELECT COUNT(*) AS n FROM (SELECT tckn, sehir FROM musteri GROUP BY tckn) AS x WHERE sehir IS NULL
 SELECT COUNT(*) AS n FROM siparis AS s LEFT JOIN musteri AS m ON m.musteri_id = s.musteri_id WHERE m.musteri_id IS NULL
 SELECT MIN(siparis_tarihi) AS ilk, MAX(siparis_tarihi) AS son, AVG(tutar) AS ort FROM siparis
+SELECT AVG(t) AS ort, MAX(t) AS en, SUM(CASE WHEN n > 1 THEN 1 ELSE 0 END) AS tekrar FROM (SELECT m.tckn, COUNT(*) AS n, SUM(s.tutar) AS t FROM musteri AS m JOIN siparis AS s ON s.musteri_id = m.musteri_id GROUP BY m.tckn) AS x
+SELECT MAX(100.0 * bos / n) AS oran FROM (SELECT sehir, SUM(CASE WHEN tckn IS NULL THEN 1 ELSE 0 END) AS bos, COUNT(*) AS n FROM musteri GROUP BY sehir) AS x
