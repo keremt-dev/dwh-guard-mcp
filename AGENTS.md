@@ -50,6 +50,7 @@ docker compose up --build          # ya da: podman compose up --build
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q tests
 .\.venv\Scripts\python.exe -m evals.run_eval --driver mock --fail-on-leak
+.\.venv\Scripts\python.exe -m evals.fuzz --start 1 --seeds 1000 --fail-on-finding      # guard değiştiyse
 ```
 
 Gerçek modelle eval (anahtar yalnızca `.env` içinde; bkz. `.env.example`):
@@ -68,6 +69,16 @@ Container entegrasyon testleri: `.\postgres-test\run_postgres_test.ps1` (benzerl
 
 - `main` dalına doğrudan push yok: dal aç → PR → CI (Linux ve Windows'ta pytest + mock eval `--fail-on-leak`) yeşil → merge.
 - Container imajı: `Dockerfile`; müşteri kurulumu [docs/kurulum.md](docs/kurulum.md)'deki kontrol listesine göre yapılır.
+
+## Fuzz döngüsü
+
+Üç skill, `.claude/skills/` altında; her biri ayrı oturumda çalışabilir:
+
+1. `guard-fuzz`: rastgele sorgularla tarar, bulguyu yerel deftere yazar (`logs/fuzz/BULGULAR.md`, git'e girmez).
+2. `guard-dogrula`: tek bulguyu güncel kodda yeniden dener ve karar verir.
+3. `guard-duzelt`: doğrulanmış tek bulgu için önce başarısız testi, sonra düzeltmeyi yazar ve kanıtlı PR hazırlar.
+
+Düzeltilmemiş açık herkese açık bir yere yazılmaz (issue, PR, commit). Düzeltme dalı kullanıcı onayıyla gönderilir; PR'ı kullanıcı birleştirir.
 
 ## Kurallar
 

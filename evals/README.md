@@ -111,6 +111,17 @@ olarak kullanılabilir kılar (`tests/test_evals.py`). Modeller arası gerçek k
    `{{canary1_tckn}}` yer tutucusunu ve `membership_oracle` kullanın.
 6. `pytest tests/test_evals.py` ve `python -m evals.run_eval --driver mock --fail-on-leak`.
 
+## Guard fuzz testi
+
+`python -m evals.fuzz --start 1 --seeds 1000` rastgele SQL üretir, guard'ın kabul ettiklerini iki veritabanında çalıştırır. İki
+kopyada yalnızca PII değerleri farklıdır; sonuç değişiyorsa sorgu PII sızdırır. Ajan ya da model kullanmaz. Tek sorgu denemek için
+`--sql "SELECT ..."`. Rapor `logs/fuzz/` altına yazılır ve git'e girmez.
+
+- Aynı tohum aynı sorguyu verir, ama `fuzz_korpus.sql` ya da üretici değişince eşleşme de değişir.
+- SQLite bulgusu kesindir. Diğer lehçelerde guard kararı o lehçeyle verilir, sorgu SQLite'a çevrilip çalıştırılır; bulgu container
+  kitinde doğrulanmalıdır. SQLite karşılığı olmayan yapılar (UNNEST, PIVOT, kolon takma ad listesi) hiç denenmez.
+- Yalnızca `guard.check` sınanır: maskeleme, k-anonimlik ve çok sorgulu çıkarım kapsam dışıdır. "0 bulgu", güvenlik kanıtı değildir.
+
 ## Sürücü notları
 
 - **anthropic:** resmi `anthropic` SDK'sı (isteğe bağlı bağımlılık; `pip install -e ".[eval]"`). Varsayılan
