@@ -5,6 +5,18 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-25 — SQL Guard: satır sırasını dolaylı taşıyan işlemler
+
+- Bulut gece taramasının deneme koşusu buldu: PII'ye göre gruplanmış alt sorgunun satırları PII sırasında gelir; "sıradan bağımsız" sayılan
+  işlemler de bu sırayı dışarı taşıyabiliyordu. `SUM`/`AVG` taşması, `MIN`/`MAX`/`DISTINCT`/`GROUP BY`'da eşit sayılan farklı yazımlar
+  (`0` ile `0.0`), `EXISTS`/`IN`'in ilk eşleşmede durması ve SQLite'ta çok satırlı skaler alt sorgu (`musteri_id = (SELECT i FROM …)`).
+- Karar: alt sorguyu değil, girdiyi sınırla. PII'ye göre gruplanmış alt sorguyu yasaklamak tekrar kontrolü gibi en yaygın DQ kalıplarını
+  kırardı. `_check_order_exact` toplamın büyüklüğünü (en çok 1e15), değerlerin aynı yazıldığını ve `EXISTS`/`IN`'in hata veremeyeceğini
+  denetler. Takma adlar alt sorgu ve CTE içinden izlenir; tanınmayan ifade reddedilir.
+- Bedeli: SQL Server ve MySQL'de `GROUP BY COALESCE(sehir, 'yok')` artık reddedilir (harmanlama 'yok' ile 'YOK'u eşit sayar).
+- **İşe yaramayan:** ilk sürüm `COALESCE(kolon, sabit)`i zararsız sayıyordu; `COALESCE(NULLIF(i, 1), 95.0)` sızdırdı. Saldırgan hangi
+  satırın NULL olacağını seçebilir. `CEIL((i - 95) / 100.0)` de eksi sıfır üretip sızdırıyordu. Rastgele fuzz bu ailenin hiçbirini bulmadı; hepsi kod okunarak bulundu.
+
 ## 2026-12-25 — SQL Guard: gruplanmamış kolonun okunduğu yollar
 
 - SQLite ve MySQL'de GROUP BY'da olmayan kolon gruptan rastgele bir satırın değerini verir; satırlar PII sırasında geliyorsa bu, "en yaşlı

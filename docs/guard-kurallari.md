@@ -44,6 +44,7 @@ Ajanın kullandığı araçlar, kabul edilen SQL ve veritabanına göre farklar.
   Bunlar yasaktır:
   - literal ile karşılaştırma, `LIKE`/`IN`, fonksiyona sarma, `MIN/MAX`, `ORDER BY` (konum numarasıyla `ORDER BY 2` ve `ORDER BY ALL` dahil)
   - satırların geliş sırasına bağlı seçim (`LIMIT`/`TOP`/`FETCH`, `ROW_NUMBER`, `LAG`, `ANY_VALUE`, `ROWNUM` …): `GROUP BY dogum_tarihi LIMIT 1` sıralama yazılmadan en yaşlı kişiyi verebilir. `LIMIT`, sorgu PII kolonu döndürmüyorsa ve döndürdüğü bütün kolonlar `ORDER BY`'daysa serbesttir. `ROW_NUMBER() OVER (PARTITION BY tckn ORDER BY …)` tekilleştirmesi ve `RANK()` de serbesttir
+  - satır sırasını dolaylı taşıyan toplama ve alt sorgular (yalnızca PII'ye dokunan sorguda): `SUM`/`AVG` içinde çok büyük ya da `CASE` ile seçilen kesirli sabitler (toplam, sıraya göre taşar ya da yuvarlanır); `MIN`/`MAX`/`DISTINCT`/`GROUP BY` içinde eşit sayılıp farklı yazılan değerler (`0` ile `0.0`, `'a'` ile `'A'`); `EXISTS`/`IN` içinde hata verebilen ifade (bölme, `CAST`); SQLite'ta birden çok satır döndürebilen skaler alt sorgu. `SUM(CASE WHEN … THEN 1 ELSE 0 END)`, `AVG(toplam)` ve `MAX(100.0 * bos / n)` izinlidir. SQL Server ve MySQL'de `GROUP BY COALESCE(sehir, 'yok')` yerine `GROUP BY sehir` yazın
   - iki PII kolonu arasında sıralama karşılaştırması (`<`, `<=`, `>`, `>=`): self-join ile bir kişinin sırası çıkarılabilir
   - PII olmayan kolonla join
   - PII adlı alias'a hesaplanmış değer verme

@@ -40,9 +40,11 @@ birlikte derinlemesine savunma sağlar.
 """
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import sqlglot
 from sqlglot import exp
@@ -122,6 +124,24 @@ TIE_SAFE_WINDOW = _cls("Count", "ApproxDistinct", "Sum", "Avg", "Min", "Max", "S
 # Sonucu satırların geliş sırasına bağlı toplama fonksiyonları
 ORDER_DEPENDENT_AGGS = _cls("AnyValue", "First", "Last", "FirstValue", "LastValue", "NthValue", "ArrayAgg",
                             "GroupConcat", "ArgMax", "ArgMin")
+# Satır sırasından bağımsız sayılan toplamalar; ancak girdileri aşağıdaki sınırlara uyarsa (_check_order_exact)
+SUMMING_AGGS = _cls("Sum", "Avg", "Stddev", "StddevPop", "StddevSamp", "Variance", "VariancePop")
+EXTREME_AGGS = _cls("Min", "Max")
+# Toplamın girdisi bu büyüklüğü aşamaz: altında tamsayı toplamı hem int64'te hem double'da kesindir, sıra fark etmez.
+# Kolonun kendi büyüklüğü bilinmez; COLUMN_MAGNITUDE temsilidir.
+MAX_MAGNITUDE = 1e15
+COLUMN_MAGNITUDE = 1e4
+# Değeri tek girdisinden gelen, girdi eşitse sonucu da eşit olan fonksiyonlar
+SHAPE_KEEPING = _cls("Paren", "Alias", "Neg", "Pos", "Round", "Abs", "Ceil", "Floor", "Cast", "TryCast",
+                      "FirstValue", "LastValue", "Lag", "Lead")
+SMALL_FUNCS = _cls("Count", "ApproxDistinct", "CountIf", "Length", "DateDiff", "Extract", "Year", "Month", "Day",
+                   "RowNumber", "Rank", "DenseRank", "Predicate", "Connector", "Not", "Boolean", "Null")
+TEXT_AND_DATE_FUNCS = _cls("Upper", "Lower", "Trim", "Substring", "Left", "Right", "DateTrunc", "TimestampTrunc", "Date",
+                           "TsOrDsToDate", "TsOrDsToTimestamp", "TimeToStr", "ToChar", "Trunc")
+# EXISTS / IN alt sorgusunda satır atlanınca fark yaratmayan, yani çalışırken hata veremeyen düğümler
+NEVER_FAILS = _cls("Count", "ApproxDistinct", "CountIf", "Min", "Max", "Length", "Coalesce", "Nullif", "Case", "If",
+                   "Upper", "Lower", "Trim", "Predicate", "Connector", "Not", "Neg", "Pos", "CurrentDate",
+                   "CurrentTimestamp", "RowNumber", "Rank", "DenseRank")
 PII_JOIN_COMPARE = _cls("EQ", "NEQ", "NullSafeEQ", "NullSafeNEQ")
 # Tablo takma adının tüm satırı değer olarak verMEDİĞİ lehçeler (#52). Listede olmayan lehçede niteleyicisiz
 # kolon adı kaynak adıyla aynıysa reddedilir.
@@ -1070,6 +1090,8 @@ class SqlGuard:
                 continue
             order = q.args.get("order")
             keys = self._resolve_terms(order.expressions if order else [], sel)
+            if all(self._is_constant(k) for k in keys):         # sıralama yok sayılır: motor ilk satırlarda durabilir
+                self._require_never_fails(q, pii, "LIMIT/TOP/FETCH/OFFSET")
             self._require_order_free(q, sel, keys, pii, "DISTINCT ON" if on else "LIMIT/TOP/FETCH/OFFSET")
         for w in tree.find_all(exp.Window):
             sel = w.find_ancestor(exp.Select)
@@ -1105,6 +1127,364 @@ class SqlGuard:
         if self._dialect_key in ("sqlite", "mysql"):
             for sel in tree.find_all(exp.Select):
                 self._check_ungrouped_columns(sel, pii)
+        self._check_order_exact(tree, pii)
+
+    # ---------- sıradan bağımsız sanılan işlemler ----------
+    def _check_order_exact(self, tree: exp.Expression, pii: set[str]) -> None:
+        """SUM, MIN, EXISTS ... satır sırasından bağımsız sayılır, ama ajan girdiyi seçerse değildir:
+
+        - toplam: taşma ve yuvarlama, sayıların hangi sırayla toplandığına bağlıdır (1e308 + 1e308 - 1e308),
+        - MIN/MAX, DISTINCT, GROUP BY: eşit sayılan farklı yazımlardan (0 ve 0.0, 'a' ve 'A') ilk geleni döndürür,
+        - EXISTS, IN: ilk eşleşmede durur; sonraki satırdaki hata ancak o satır önce gelirse görünür,
+        - SQLite'ta çok satırlı skaler alt sorgu: ilk satırın değeridir.
+
+        Hepsi yalnızca satırlar PII sırasında gelebiliyorsa (sorgu PII'ye dokunuyorsa) denetlenir."""
+        for agg in tree.find_all(*SUMMING_AGGS, *EXTREME_AGGS):
+            sel = agg.find_ancestor(exp.Select)
+            if sel is None or not self._touches_pii(sel, pii):
+                continue
+            node = agg.parent if isinstance(agg.parent, exp.Filter) else agg
+            window = node.parent if isinstance(node.parent, exp.Window) and node.arg_key == "this" else None
+            part = (window.args.get("partition_by") or []) if window is not None else self._group_terms(sel)
+            if self._pii_fixed_within(sel, part, pii):
+                continue
+            if isinstance(agg, SUMMING_AGGS):
+                if self._magnitude(agg.this) > MAX_MAGNITUDE:
+                    raise GuardViolation(
+                        f"PII kolonuna dokunan sorguda '{agg.sql(dialect=self.dialect)}' izinli değil: çok büyük, kesirli "
+                        "ya da büyüklüğü bilinmeyen değerlerin toplamı satırların geliş sırasına bağlıdır ve PII sırasını "
+                        "sızdırabilir. Kolonları doğrudan toplayın; CASE içinde küçük tam sayılar kullanın.")
+            elif agg.expressions or not self._is_uniform(agg.this):
+                self._reject_mixed(agg, self._func_name(agg))
+        for sel in tree.find_all(exp.Select):
+            distinct = sel.args.get("distinct")
+            if not (distinct or sel.args.get("group")) or not self._touches_pii(sel, pii):
+                continue
+            keys = self._group_terms(sel)
+            if not self._pii_fixed_within(sel, keys, pii):
+                for key in [*keys, *self._raw_group_terms(sel)]:
+                    if not self._is_uniform(key):
+                        self._reject_mixed(key, "GROUP BY")
+            for proj in sel.expressions if distinct else ():
+                if not self._is_uniform(proj):
+                    self._reject_mixed(proj, "DISTINCT")
+        for sub, user in self._value_subqueries(tree):
+            if isinstance(user, (exp.Exists, exp.In, exp.Any, exp.All)):
+                self._require_never_fails(sub, pii, user.key.upper())
+        if self._dialect_key == "sqlite":
+            self._check_scalar_subqueries(tree, pii)
+
+    def _value_subqueries(self, tree: exp.Expression):
+        """Satır kaynağı olmayan alt sorgular ve onları kullanan düğüm (EXISTS, IN, karşılaştırma ...)."""
+        for sub in tree.find_all(exp.Select):
+            holder: exp.Expression = sub
+            while isinstance(holder.parent, exp.Subquery):
+                holder = holder.parent
+            if holder.parent is not None and self._query_role(sub) in ("exists", "deger"):
+                yield sub, holder.parent
+
+    def _check_scalar_subqueries(self, tree: exp.Expression, pii: set[str]) -> None:
+        """SQLite çok satırlı skaler alt sorgunun ilk satırını alır; diğer motorlar hata verir."""
+        for sub, user in self._value_subqueries(tree):
+            if (not isinstance(user, (exp.Exists, exp.In, exp.Any, exp.All)) and not self._is_single_row(sub)
+                    and not sub.args.get("limit") and self._touches_pii(sub, pii)):
+                raise GuardViolation(
+                    "PII kolonuna dokunan skaler alt sorgu birden çok satır döndürebilir; SQLite ilk satırı alır ve bu seçim "
+                    "satırların geliş sırasına bağlıdır. MIN, MAX ya da COUNT kullanın.")
+
+    def _reject_mixed(self, node: exp.Expression, what: str) -> None:
+        raise GuardViolation(
+            f"PII kolonuna dokunan sorguda {what} için '{node.sql(dialect=self.dialect)}' izinli değil: eşit sayılıp farklı "
+            "yazılan değerlerden (0 ve 0.0, 'a' ve 'A') hangisinin döneceği satırların geliş sırasına bağlıdır ve PII sırasını "
+            "sızdırabilir. Kolonu doğrudan kullanın ya da CASE dallarına aynı türden, birbirinden açıkça farklı sabitler yazın.")
+
+    def _require_never_fails(self, query: exp.Expression, pii: set[str], what: str) -> None:
+        """Motorun erken durabildiği sorguda satır başına hata olamaz: hatanın görünmesi, o satırın önce geldiğini söyler."""
+        if not self._touches_pii(query, pii):
+            return
+        for n in self._reachable(query):
+            if isinstance(n, NEVER_FAILS) and not isinstance(n, exp.Like):
+                continue
+            if isinstance(n, SUMMING_AGGS):
+                ok = self._magnitude(n.this) <= MAX_MAGNITUDE
+            elif isinstance(n, (exp.Like, exp.ILike)):          # kaçış karakteriyle biten desen PostgreSQL'de hatadır
+                ok = isinstance(n.expression, exp.Literal) and "\\" not in n.expression.name
+            elif isinstance(n, (exp.Add, exp.Sub, exp.Mul, exp.Div, exp.IntDiv, exp.Mod)):
+                ok = (self._magnitude(n) <= MAX_MAGNITUDE and (
+                    not isinstance(n, (exp.Div, exp.IntDiv, exp.Mod)) or self._literal_size(n.expression) is not None)
+                    or isinstance(n, (exp.Add, exp.Sub)) and isinstance(n.expression, exp.Interval))
+            elif isinstance(n, exp.Cast):
+                ok = n.to.this in exp.DataType.TEXT_TYPES or self._is_iso_date(n.this)
+            elif isinstance(n, (exp.DateStrToDate, exp.StrToDate, exp.StrToTime, exp.TsOrDsToDate)):        # Oracle: DATE '2024-01-01'
+                ok = self._is_iso_date(n.this) and n.text("format") in ("", "%Y-%m-%d")
+            elif isinstance(n, exp.Substring):                  # negatif uzunluk PostgreSQL'de hatadır
+                ok = all(isinstance(c, exp.Literal) for k, c in n.args.items() if k != "this" and c is not None)
+            else:
+                ok = not isinstance(n, (exp.Func, exp.Binary, exp.Escape, exp.Bracket)) or isinstance(n, exp.Dot)
+            if not ok:
+                raise GuardViolation(
+                    f"PII kolonuna dokunan {what} sorgusunda '{n.sql(dialect=self.dialect)}' izinli değil: motor ilk uygun satırda "
+                    "durabilir; ifadenin hata verip vermemesi satırların geliş sırasına bağlı olur ve PII sırasını sızdırabilir. "
+                    "Koşulu düz karşılaştırmalarla yazın ya da COUNT ile JOIN kullanın.")
+
+    @staticmethod
+    def _is_iso_date(node: exp.Expression) -> bool:
+        if not isinstance(node, exp.Literal) or not node.is_string:
+            return False
+        try:
+            datetime.fromisoformat(node.name)
+        except ValueError:
+            return False
+        return True
+
+    def _column_bodies(self, col: exp.Column) -> list[exp.Expression] | None:
+        """Kolonun türetilmiş kaynaklardaki tanımları; gerçek tablodan geliyorsa boş. None: çözülemiyor."""
+        name, quals = col.name.lower(), [p.name.lower() for p in col.parts[:-1]][-2:]
+        out: list[exp.Expression] = []
+        for sources in self._visible_scopes(col):
+            sources = [s for s in sources if not quals or self._source_matches(s, quals)]
+            for src in sources:
+                outputs = self._source_outputs(src)
+                if outputs is None:
+                    if not isinstance(src, exp.Table) or src.args.get("pivots") or (
+                            not src.db and self._cte_definition(src) is not None):
+                        if isinstance(src, exp.Subquery) and not isinstance(src.this, exp.Query):
+                            continue                                # FROM (a JOIN b): kaynakları ayrıca listede
+                        return None
+                    continue
+                bodies = [body for n, body in outputs if n == name]
+                if not bodies and any(n is None for n, _ in outputs):
+                    return None                                     # adı motor veriyor; bu kolon o olabilir
+                out += bodies
+            if quals and sources:
+                break
+        return out
+
+    @staticmethod
+    def _literal_size(node: exp.Expression) -> float | None:
+        """Sıfırdan farklı sayı sabitinin büyüklüğü (1/x için de geçerli olsun diye en az 1); değilse None."""
+        while isinstance(node, (exp.Paren, exp.Neg)):
+            node = node.this
+        if not isinstance(node, exp.Literal) or node.is_string:
+            return None
+        try:
+            v = abs(float(node.name))
+        except ValueError:
+            return None
+        return max(v, 1 / v) if v and math.isfinite(v) and math.isfinite(1 / v) else None
+
+    def _is_constant(self, node: exp.Expression) -> bool:
+        """İfade hiçbir gerçek kolona dayanmıyor mu? Çözülemeyen kolon için evet: denetim o zaman çalışır."""
+        todo, seen = [node], set()
+        while todo:
+            for n in todo.pop().walk():
+                if isinstance(n, exp.AggFunc):
+                    return False
+                if isinstance(n, exp.Column):
+                    bodies = self._column_bodies(n)
+                    if bodies == []:
+                        return False
+                    todo += [b for b in bodies or [] if id(b) not in seen]
+                    seen |= {id(b) for b in bodies or []}
+        return True
+
+    def _magnitude(self, node: exp.Expression | None, memo: dict[int, float] | None = None) -> float:
+        """İfadenin alabileceği büyüklüğün kaba üst sınırı. Kesirli CASE sonucu ve tanınmayan ifade için sonsuz."""
+        memo = {} if memo is None else memo
+        if node is None:
+            return math.inf
+        if id(node) not in memo:
+            memo[id(node)] = math.inf                              # döngüye karşı
+            memo[id(node)] = self._measure(node, lambda n: self._magnitude(n, memo))
+        return memo[id(node)]
+
+    def _measure(self, node: exp.Expression, size) -> float:
+        if isinstance(node, exp.Literal):
+            if node.is_string:
+                return math.inf
+            v = float(node.name)
+            return max(abs(v), 1.0) if v.is_integer() else math.inf
+        if isinstance(node, exp.Column):
+            bodies = self._column_bodies(node)
+            return math.inf if bodies is None else max([size(b) for b in bodies] or [COLUMN_MAGNITUDE])
+        if isinstance(node, SMALL_FUNCS):
+            return COLUMN_MAGNITUDE
+        if isinstance(node, exp.Distinct):
+            return max(size(e) for e in node.expressions)
+        if isinstance(node, (exp.Greatest, exp.Least, *EXTREME_AGGS)) and node.expressions:
+            return max(size(e) for e in (node.this, *node.expressions))
+        if isinstance(node, (*SHAPE_KEEPING, *SUMMING_AGGS, *EXTREME_AGGS, exp.Filter, exp.Window, exp.Nullif)):
+            return size(node.this) if not node.args.get("default") else math.inf
+        if isinstance(node, (exp.Add, exp.Sub)):
+            constants = [self._literal_size(x) for x in (node.this, node.expression)]
+            if None not in constants:                              # (1 - 0.18): satırdan satıra değişmez
+                return sum(constants)
+            return size(node.this) + size(node.expression)
+        if isinstance(node, (exp.Mul, exp.Div, exp.IntDiv, exp.Mod)):
+            left, right = node.this, node.expression
+            sizes = [self._literal_size(x) or size(x) for x in (left, right)]
+            if isinstance(node, exp.Mul):
+                return sizes[0] * sizes[1]
+            if self._literal_size(right) is not None:
+                return sizes[0] * (1 if isinstance(node, exp.Mod) else sizes[1])
+            denom = right.unnest()
+            return sizes[0] if self._is_pure(denom.this if isinstance(denom, exp.Nullif) else denom) else math.inf  # ajanın kurduğu payda sıfıra çok yakın olabilir
+        if isinstance(node, exp.Case):
+            return max(size(b) for b in self._branches(node))
+        if isinstance(node, (exp.If, exp.Coalesce)):
+            return max(size(b) for b in self._branches(node))
+        if isinstance(node, (exp.Subquery, exp.Select)):
+            query = node.unnest() if isinstance(node, exp.Subquery) else node
+            return size(query.selects[0]) if isinstance(query, exp.Select) and len(query.selects) == 1 else math.inf
+        return math.inf
+
+    @staticmethod
+    def _branches(node: exp.Expression) -> list[exp.Expression]:
+        """CASE / IF / COALESCE'in verebileceği değerler; yazılmamış ELSE NULL sayılır."""
+        if isinstance(node, exp.Coalesce):
+            return [node.this, *node.expressions]
+        ifs = node.args.get("ifs") if isinstance(node, exp.Case) else [node]
+        last = node.args.get("default" if isinstance(node, exp.Case) else "false")
+        return [*(i.args["true"] for i in ifs), last if last is not None else exp.Null()]
+
+    def _is_pure(self, node: exp.Expression, depth: int = 0) -> bool:
+        """Değeri ajan biçimlendirmemiş: gerçek kolon, sayım ya da bunların doğrudan toplaması."""
+        if depth > 50:
+            return False
+        if isinstance(node, exp.Column):
+            bodies = self._column_bodies(node)
+            return bodies is not None and all(self._is_pure(b, depth + 1) for b in bodies)
+        if isinstance(node, (exp.Count, exp.ApproxDistinct, exp.CountIf, exp.Length)):
+            return True
+        if isinstance(node, (exp.Paren, exp.Alias, *SUMMING_AGGS, *EXTREME_AGGS)) and not (
+                isinstance(node, EXTREME_AGGS) and node.expressions):
+            return self._is_pure(node.this, depth + 1)
+        return False
+
+    def _is_unshifted(self, node: exp.Expression) -> bool:
+        """Kolonların yalnızca çarpımı ya da oranı mı? Çıkarma yoksa ajan işaretin değiştiği yeri seçemez."""
+        if isinstance(node, (exp.Paren, exp.Cast)):
+            return self._is_unshifted(node.this)
+        if isinstance(node, (exp.Mul, exp.Div)):
+            return self._is_unshifted(node.this) and self._is_unshifted(node.expression)
+        return isinstance(node, exp.Literal) or self._is_pure(node.this if isinstance(node, exp.Nullif) else node)
+
+    def _is_counted(self, node: exp.Expression, depth: int = 0) -> bool:
+        """Değer kesin olarak tamsayı mı: COUNT, LENGTH ya da bunların toplamı, en küçüğü, en büyüğü."""
+        if isinstance(node, (exp.Count, exp.ApproxDistinct, exp.CountIf, exp.Length)):
+            return True
+        if isinstance(node, exp.Column):
+            bodies = self._column_bodies(node)
+            return depth < 50 and bool(bodies) and all(self._is_counted(b, depth + 1) for b in bodies)
+        return (isinstance(node, (exp.Paren, exp.Alias, exp.Sum, *EXTREME_AGGS)) and not node.expressions
+                and self._is_counted(node.this, depth))
+
+    def _is_non_negative(self, node: exp.Expression, memo: dict[int, bool] | None = None) -> bool:
+        """Değer hiçbir satırda eksi olamaz mı? Gerçek kolon için bilinemez."""
+        memo = {} if memo is None else memo
+        if id(node) not in memo:
+            memo[id(node)] = False                                 # döngüye karşı
+            memo[id(node)] = self._non_negative(node, lambda n: self._is_non_negative(n, memo))
+        return memo[id(node)]
+
+    def _non_negative(self, node: exp.Expression, check) -> bool:
+        if isinstance(node, (exp.Count, exp.ApproxDistinct, exp.CountIf, exp.Length, exp.Null)):
+            return True
+        if isinstance(node, exp.Literal):
+            return not node.is_string
+        if isinstance(node, exp.Column):
+            bodies = self._column_bodies(node)
+            return bool(bodies) and all(check(b) for b in bodies)
+        if isinstance(node, (exp.Paren, exp.Alias, exp.Cast, exp.Nullif, exp.Round, exp.Window, *EXTREME_AGGS, exp.Sum, exp.Avg)):
+            return check(node.this)
+        if isinstance(node, (exp.Add, exp.Mul, exp.Div)):
+            return check(node.this) and check(node.expression)
+        if isinstance(node, (exp.Case, exp.If, exp.Coalesce)):
+            return all(check(b) for b in self._branches(node))
+        return False
+
+    def _is_uniform(self, node: exp.Expression | None, memo: dict[int, bool] | None = None) -> bool:
+        """Eşit sayılan iki değer aynı mı yazılır? Değilse MIN/MAX/DISTINCT/GROUP BY ilk gelen satırı seçer."""
+        memo = {} if memo is None else memo
+        if node is None:
+            return False
+        if id(node) not in memo:
+            memo[id(node)] = False                                 # döngüye karşı
+            memo[id(node)] = self._uniform(node, lambda n: self._is_uniform(n, memo))
+        return memo[id(node)]
+
+    def _uniform(self, node: exp.Expression, same) -> bool:
+        if isinstance(node, (exp.Literal, *SMALL_FUNCS)):
+            return True
+        if isinstance(node, exp.Column):
+            bodies = self._column_bodies(node)
+            if bodies is None or (len(bodies) > 1 and not all(self._is_pure(b) for b in bodies)):
+                return False                                       # FULL JOIN USING (k): değer iki taraftan da gelebilir
+            return all(same(b) for b in bodies)
+        if isinstance(node, exp.Distinct):
+            return all(same(e) for e in node.expressions)
+        if isinstance(node, (exp.Round, exp.Ceil, exp.Floor, exp.Trunc)) and not (
+                self._is_non_negative(node.this) or self._is_unshifted(node.this)):
+            return False                                           # CEIL(-0.5) = -0.0: ajan kimin eksi olacağını seçebilir
+        if isinstance(node, EXTREME_AGGS) and node.expressions:         # SQLite: iki argümanlı MIN/MAX satır içi seçimdir
+            return False
+        if isinstance(node, (*SHAPE_KEEPING, *SUMMING_AGGS, *EXTREME_AGGS, exp.Filter, exp.Window, exp.Nullif)):
+            return same(node.this) and not node.args.get("default")
+        if isinstance(node, (exp.Add, exp.Sub)):
+            return same(node.this) and same(node.expression)
+        if isinstance(node, (exp.Mul, exp.Div, exp.IntDiv, exp.Mod)):   # 0 * -1.0 = -0.0: iki çarpan da ajanınsa sıfırın işareti seçilir
+            left, right = node.this, node.expression
+            if self._magnitude(node) > MAX_MAGNITUDE:
+                return False
+            if self._literal_size(right) is not None:
+                return same(left)
+            if isinstance(node, exp.Mul) and self._literal_size(left) is not None:
+                return same(right)
+            if not (same(left) and same(right)):
+                return False
+            fixed_sign = self._is_non_negative(right) and (not isinstance(node, exp.Mul) or self._is_non_negative(left))
+            return fixed_sign or (self._is_pure(left) and self._is_pure(right))
+        if isinstance(node, (exp.Case, exp.If, exp.Coalesce)):
+            return self._uniform_branches(node, same)
+        if isinstance(node, TEXT_AND_DATE_FUNCS):
+            rest = [c for k, c in node.args.items() if k != "this" and isinstance(c, exp.Expression)]
+            return same(node.this) and all(isinstance(c, (exp.Literal, exp.Var)) for c in rest)
+        if isinstance(node, exp.Anonymous) and node.name.lower() == "trunc" and node.expressions:       # Oracle: TRUNC(tarih)
+            return same(node.expressions[0]) and all(isinstance(c, exp.Literal) for c in node.expressions[1:])
+        if isinstance(node, (exp.Subquery, exp.Select)):
+            query = node.unnest() if isinstance(node, exp.Subquery) else node
+            return isinstance(query, exp.Select) and len(query.selects) == 1 and same(query.selects[0])
+        return False
+
+    def _uniform_branches(self, node: exp.Expression, same) -> bool:
+        todo, literals, others = [node], [], []
+        while todo:
+            b = todo.pop().unnest()
+            if isinstance(b, (exp.Case, exp.If, exp.Coalesce)):
+                todo += self._branches(b)
+            elif isinstance(b, exp.Neg) and isinstance(b.this, exp.Literal):
+                literals.append(("-" + b.this.name, b.this.is_string))
+            elif isinstance(b, exp.Literal):
+                literals.append((b.name, b.is_string))
+            elif not isinstance(b, exp.Null):
+                others.append(b)
+        if others:
+            if len({b.sql(dialect=self.dialect) for b in others}) > 1 or not same(others[0]):
+                return False
+            if not literals:
+                return True
+            # Sabit, kolondaki eşit değerle aynı yazılmalı: sayımda tamsayı, metinde büyük/küçük harfi ayıran harmanlama
+            if all(is_string for _, is_string in literals):
+                return self._dialect_key not in ("tsql", "mysql") and self._is_pure(others[0])
+            return self._is_counted(others[0]) and all(not is_string and t.isdigit() for t, is_string in literals)
+        if len({is_string for _, is_string in literals}) > 1:
+            return False
+        texts = {t for t, _ in literals}
+        if any(is_string for _, is_string in literals):
+            return len({fold_name(t).strip() for t in texts}) == len(texts)
+        if len({t.lstrip("-").isdigit() for t in texts}) > 1:
+            return False
+        return len({float(t) for t in texts}) == len(texts)
 
     @staticmethod
     def _func_name(node: exp.Expression) -> str:
@@ -1276,6 +1656,17 @@ class SqlGuard:
                     for p in sel.selects)):
                 out.append(e)
         return out
+
+    def _raw_group_terms(self, sel: exp.Select) -> list[exp.Expression]:
+        """GROUP BY'da yazan her terim: ROLLUP/CUBE içindekiler ve takma adın gösterdiği ifade dahil."""
+        group = sel.args.get("group")
+        if group is None:
+            return []
+        terms = list(group.expressions)
+        for key in ("grouping_sets", "cube", "rollup"):
+            for g in group.args.get(key) or []:
+                terms += [t for e in getattr(g, "expressions", []) for t in (e.expressions if isinstance(e, exp.Tuple) else [e])]
+        return self._resolve_terms(terms, sel)
 
     def _norm(self, node: exp.Expression, sel: exp.Expression) -> str:
         """İfade karşılaştırması için metin; tek kaynaklı sorguda `m.kolon` ile `kolon` aynıdır."""

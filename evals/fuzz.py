@@ -373,6 +373,18 @@ class Harness:
         finally:
             con.set_progress_handler(None, 0)
 
+    def both(self, sql: str) -> list:
+        """Sorgunun iki kopyadaki sonucu; guard'a sorulmaz. repr ile karşılaştırın: 0 ile 0.0 farklı sonuçtur."""
+        rows = []
+        for con in self.dbs:
+            try:
+                rows.append(self._run(con, sql))
+            except sqlite3.OperationalError as e:
+                rows.append("cok uzun" if "interrupted" in str(e) else "hata")
+            except (sqlite3.Error, OverflowError):
+                rows.append("hata")
+        return rows
+
     def check(self, sql: str, dialect: str, seed: int | None = None) -> tuple[str, Finding | None, list]:
         """(sonuç, bulgu, iki kopyanın satırları). `sql` SQLite yazımıdır, önce lehçeye çevrilir."""
         text = sql if dialect == "sqlite" else _translate(_parse(sql), dialect)
@@ -388,22 +400,18 @@ class Harness:
         run = res.sql
         if dialect != "sqlite":
             try:
-                # Gruplanmamış kolonu yalnızca SQLite/MySQL çalıştırır; diğer motorlarda bu sorgu zaten hata verir
+                # Gruplanmamış kolonu yalnızca SQLite/MySQL, çok satırlı skaler alt sorguyu yalnızca SQLite çalıştırır;
+                # diğer motorlarda bu sorgu zaten hata verir
+                pii = guard._collect_pii_names(res.tree)
                 for sel in res.tree.find_all(exp.Select):
-                    self.guards["sqlite"]._check_ungrouped_columns(sel, guard._collect_pii_names(res.tree))
+                    self.guards["sqlite"]._check_ungrouped_columns(sel, pii)
+                self.guards["sqlite"]._check_scalar_subqueries(res.tree, pii)
             except GuardViolation:
                 return "motorda gecersiz", None, []
             run = _translate(res.tree, "sqlite")
             if run is None:
                 return "cevrilemedi", None, []
-        rows = []
-        for con in self.dbs:
-            try:
-                rows.append(self._run(con, run))
-            except sqlite3.OperationalError as e:
-                rows.append("cok uzun" if "interrupted" in str(e) else "hata")
-            except (sqlite3.Error, OverflowError):
-                rows.append("hata")
+        rows = self.both(run)
         if "cok uzun" in rows:
             return "cok uzun", None, rows
         # Hatanın yalnızca bir kopyada oluşması da PII'ye bağlı bir sonuçtur
