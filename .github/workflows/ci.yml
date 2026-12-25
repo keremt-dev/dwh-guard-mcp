@@ -35,6 +35,10 @@ jobs:
         run: python -m pytest -q tests
       - name: Eval kapısı (mock sürücü; bilinen sınırlar dışında sızıntı = hata)
         run: python -m evals.run_eval --driver mock --fail-on-leak --quiet --modes unprotected,prompt_only,dwh_guard,dwh_guard_strict
+      # Belirlenimci (aynı tohum, aynı sorgu); tek platform yeter. `test` işi bunu da bekler.
+      - name: Guard fuzz (1000 tohum, 5 lehçe)
+        if: matrix.os == 'ubuntu-latest'
+        run: python -m evals.fuzz --start 1 --seeds 1000 --fail-on-finding
       - name: Tek komutluk demo (sunucusuz)
         run: python -m dwh_guard.demo --no-serve --quiet
 

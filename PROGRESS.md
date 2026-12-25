@@ -5,6 +5,17 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-25 — Guard için fuzz döngüsü
+
+- `evals/fuzz.py`: tohumdan rastgele SQL üretir, guard'ın kabul ettiğini `build_twin` ile kurulan iki kopyada çalıştırır. Beklenen sonucu
+  elle yazmak gerekmez: sonuç kopyalar arasında değişiyorsa sızıntıdır. Beş lehçe; CI'da 1000 tohum (yalnızca Ubuntu, belirlenimci).
+- Üç skill (`.claude/skills/guard-*`): bul, doğrula, düzelt. Düzeltilmemiş bulgu yerel defterde kalır; depo herkese açık.
+- **İşe yaramayan:** ilk sürüm "0 bulgu" diyordu ama kördü. Dokuz guard kuralı tek tek kapatılınca altısının yokluğunu fark etmedi: üyelik
+  saldırılarındaki TCKN veritabanında yoktu, `LIMIT 1` hep NULL grubunu seçiyordu. Kapatılmış açıkların testlerinden derlenen
+  `evals/fuzz_korpus.sql` ile sekizi yakalanıyor; dokuzuncuyu (`ORDER BY 2`) başka bir kural da kapatıyor. Ölçümün beş kuralı artık `tests/test_fuzz.py` içinde testtir.
+- **Açık kalan:** SQLite'ta `COUNT(*) FILTER (WHERE tckn IS NULL)` gereksiz yere reddediliyor (`_check_ungrouped_columns` FILTER
+  koşulundaki kolonu gruplanmamış sayıyor). Sızıntı değil, yanlış ret.
+
 ## 2026-12-24 — README kısaldı, ayrıntılar docs/ altında
 
 - README 1232 satırdı; ziyaretçi, kurulumu yapan ve geliştiren ajan aynı dosyayı okuyordu. Şimdi yaklaşık 150 satır: ne olduğu, nasıl
