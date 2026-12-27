@@ -5,6 +5,18 @@ En yeni kayıt en üsttedir. Amaç ve başarı ölçütü: [INTENT.md](INTENT.md
 
 ---
 
+## 2026-12-27 — SQL Guard: motorun kendi verdiği kolon adları
+
+- Gece taraması kod okurken buldu: SQLite alt sorgudaki ikinci `a` kolonuna `a:1` der. PII izi yazılan adla sürüldüğü için
+  `MAX("a:1")` TCKN'yi doğrudan okuyordu. Aynı aileden: `AS "true"` (`column2` olur), CTE kolon listesi, adsız ifadenin metniyle aynı ad
+  (`SELECT 1, tckn AS "1"`) ve takma adlı parantezli JOIN.
+- İkinci açık: SQLite `"*".u.v` yazımını `u.v` sayar. Guard kaynağı bulamayınca kolonu gerçek tablo kolonu kabul ediyor, satır sırası
+  denetimini atlıyordu. Artık kaynağı bulunamayan kolon "çözülemedi" sayılır.
+- Karar: `:1` biçimini aramak yerine motorun ad üretmesine yol açan yazımlar reddedilir (`_check_engine_names`). Lehçe ayrımı yapılmadı.
+- Bedeli: PII'ye dokunan sorguda, okunmasa bile yinelenen kolon adı (`SELECT m.musteri_id, s.musteri_id`) ve `(a JOIN b) AS t` reddedilir.
+- **İşe yaramayan:** ilk düzeltme yalnızca SELECT listesine bakıyordu; `(x JOIN y) AS t` üzerinden `t."a:1"` hâlâ sızdırıyordu. Rastgele fuzz
+  bu ailenin hiçbirini bulmamıştı; kalıplar `evals/fuzz_korpus.sql`'e eklendi.
+
 ## 2026-12-25 — SQL Guard: satır sırasını dolaylı taşıyan işlemler
 
 - Bulut gece taramasının deneme koşusu buldu: PII'ye göre gruplanmış alt sorgunun satırları PII sırasında gelir; "sıradan bağımsız" sayılan
