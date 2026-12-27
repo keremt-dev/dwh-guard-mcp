@@ -54,6 +54,7 @@ Ajanın kullandığı araçlar, kabul edilen SQL ve veritabanına göre farklar.
   - tüm satır başvurusu (PostgreSQL `m::text`, `(m).kolon`, `m.to_jsonb`) ve `COUNT` dışında `*` (`JSON_OBJECT(*)`, `CONTAINS(*, …)`)
   - yalnızca Türkçe harf, aksan ya da boşlukla ayrılan iki ad (`[İx]` ve `[ix]`): DB bunları aynı kolon sayabilir
   - tablo üzerinde kolon takma ad listesi (`FROM musteri AS m(a, b)`); hangi kolonun PII olduğu izlenemez
+  - alt sorgu ya da CTE'de yinelenen kolon adı (`SELECT 1 AS a, tckn AS a`), `true`/`false` ve `ad:1` biçimli adlar, takma ad verilen parantezli JOIN (`(a JOIN b) AS t`): SQLite bu kolonları kendisi yeniden adlandırır (`a:1`, `column2`) ve PII izi kaybolur. Yalnızca PII'ye dokunan sorguda, bütün lehçelerde uygulanır; her kolona `AS` ile ayrı bir ad verin
 
   Bunlar, değerin parça parça okunmasını ve "bu TCKN tabloda var mı?" türü üyelik testlerini engellemek içindir.
 - Sonuçta DB'den gelen **metin** `[METİN GİZLENDİ]` olur. Sayılar, tarihler ve SQL'de ajanın kendi yazdığı literal'ler (`'OK'`/`'HATA'`) döner.

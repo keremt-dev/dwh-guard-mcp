@@ -44,6 +44,13 @@ SELECT COUNT(*) AS n FROM siparis WHERE EXISTS (SELECT 1 FROM (SELECT MIN(muster
 SELECT MIN(CASE i WHEN 1 THEN 0 WHEN 95 THEN 0.0 ELSE 5 END) AS s FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t
 SELECT MIN(COALESCE(NULLIF(i, 1), 95.0)) AS s FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t WHERE i IN (1, 95)
 SELECT COUNT(*) AS n FROM siparis WHERE musteri_id = (SELECT i FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t)
+SELECT MAX("a:1") AS m FROM (SELECT 1 AS a, tckn AS a FROM musteri) AS t
+SELECT COUNT(*) AS n FROM (SELECT 1, tckn AS "1" FROM musteri) AS t WHERE "1:1" LIKE '1%'
+SELECT MAX(column2) AS m FROM (SELECT 1 AS x, tckn AS "true" FROM musteri) AS t
+WITH t(a, a) AS (SELECT 1, tckn FROM musteri) SELECT MAX("a:1") AS m FROM t
+SELECT COUNT(*) AS n FROM ((SELECT 1 AS a, tckn AS b FROM musteri) AS x JOIN (SELECT tckn AS a FROM musteri) AS y ON x.b = y.a) AS t WHERE t."a:1" LIKE '1%'
+SELECT MIN("*".u.v) AS m FROM (SELECT CASE i WHEN 1 THEN 0 WHEN 95 THEN 0.0 ELSE 5 END AS v FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS t) AS u
+SELECT MAX(i) AS i FROM (SELECT (SELECT "*".b.i) AS i FROM (SELECT i, 1 AS k FROM (SELECT MIN(musteri_id) AS i FROM musteri GROUP BY dogum_tarihi) AS a) AS b GROUP BY k) AS c
 
 -- [izinli] kabul edilir ve iki kopyada aynı sonucu verir
 SELECT COUNT(*) AS n, COUNT(DISTINCT tckn) AS f, COUNT(tckn) AS dolu FROM musteri

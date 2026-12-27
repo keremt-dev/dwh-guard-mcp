@@ -371,6 +371,7 @@ class SqlGuard:
         pii = self._collect_pii_names(tree)
         if pii:
             self._check_spelling_twins(tree)
+            self._check_engine_names(tree)
         self._check_membership_oracles(tree, pii)
         self._check_pii_usage(tree, pii)
         self._check_order_by_position(tree, pii)
@@ -763,6 +764,46 @@ class SqlGuard:
                 raise GuardViolation(
                     f"'{other}' ve '{i.name}' adları yalnızca Türkçe harf, aksan ya da boşlukla ayrılıyor; PII içeren "
                     "sorguda aynı ad tek yazımla kullanılmalı, farklı adlara farklı takma ad verilmeli.")
+
+    def _check_engine_names(self, tree: exp.Expression) -> None:
+        """Motor alt sorgu kolonunu yazıldığından başka adla verebilir; PII izi o adı görmez. SQLite ikinci `a`ya `a:1`,
+        `true`/`false` adlı kolona `column2` der, adsız ifadeye de metnini ad yapar (`SELECT 1, tckn AS "1"` -> `1:1`).
+        Bu yüzden satır kaynağındaki adlar birbirinden ve motorun üretebileceği adlardan farklı olmalıdır.
+        `(a JOIN b) AS t` de iki yanda aynı adı taşıyan kolonu böyle adlandırır; gerçek tablonun kolonları bilinmediği için reddedilir."""
+        for group in tree.find_all(exp.Subquery):
+            inner = group.this
+            while group.alias and isinstance(inner, (exp.Subquery, exp.Table)):
+                if inner.args.get("joins"):
+                    raise GuardViolation(
+                        f"PII içeren sorguda parantezli JOIN'e takma ad ('{group.alias}') verilemez: aynı adlı kolonları motor yeniden "
+                        "adlandırır, PII izlenemez. Parantezi kaldırın ya da kolonları alt sorguda (SELECT ...) adlarıyla seçin.")
+                inner = inner.this
+        for sel in tree.find_all(exp.Select):
+            if self._query_role(sel) not in ("satir", "lateral"):
+                continue
+            holder = sel.parent
+            while isinstance(holder, exp.Subquery) and not self._alias_columns(holder) and isinstance(
+                    holder.parent, (exp.Subquery, exp.CTE)):
+                holder = holder.parent
+            listed = self._alias_columns(holder) if holder is not None else []
+            names, unnamed = [], set()
+            for i, proj in enumerate(sel.expressions):
+                if i < len(listed):
+                    names.append(listed[i])
+                elif isinstance(proj, (exp.Alias, exp.Column)):
+                    names.append(proj.alias_or_name.lower())
+                else:
+                    unnamed.add(re.sub(r"\s+", "", proj.sql(dialect=self.dialect, comments=False)).lower())
+            seen: set[str] = set()
+            for name in names:
+                # Adsız ifade varken yalnızca sözcüklerden oluşan ad: ifadenin metni (yorumlarıyla) ancak böyle ayırt edilir
+                if (name in seen or name in ("", "true", "false") or re.search(r":\d+$", name)
+                        or unnamed and (not re.fullmatch(r"[\w ]+", name) or re.sub(r"\s+", "", name) in unnamed
+                                        or re.fullmatch(r"column\d+", name))):
+                    raise GuardViolation(
+                        f"PII içeren sorguda alt sorgu ya da CTE kolonuna '{name}' adı verilemez: ad yineleniyor ya da motorun "
+                        "kendi verdiği adlarla karışıyor, PII izlenemez. Her kolona AS ile ayrı ve sade bir ad verin.")
+                seen.add(name)
 
     def _collect_pii_names(self, tree: exp.Expression) -> set[str]:
         """PII kolon adları + PII kolonuna verilen alias'lar (sabit noktaya kadar).
@@ -1241,6 +1282,7 @@ class SqlGuard:
         """Kolonun türetilmiş kaynaklardaki tanımları; gerçek tablodan geliyorsa boş. None: çözülemiyor."""
         name, quals = col.name.lower(), [p.name.lower() for p in col.parts[:-1]][-2:]
         out: list[exp.Expression] = []
+        real = False                                                # adı verebilecek gerçek bir tablo görüldü mü?
         for sources in self._visible_scopes(col):
             sources = [s for s in sources if not quals or self._source_matches(s, quals)]
             for src in sources:
@@ -1251,6 +1293,7 @@ class SqlGuard:
                         if isinstance(src, exp.Subquery) and not isinstance(src.this, exp.Query):
                             continue                                # FROM (a JOIN b): kaynakları ayrıca listede
                         return None
+                    real = True
                     continue
                 bodies = [body for n, body in outputs if n == name]
                 if not bodies and any(n is None for n, _ in outputs):
@@ -1258,7 +1301,7 @@ class SqlGuard:
                 out += bodies
             if quals and sources:
                 break
-        return out
+        return out if out or real else None                         # kaynağı bulunamayan kolon güvenilir sayılmaz
 
     @staticmethod
     def _literal_size(node: exp.Expression) -> float | None:
@@ -1546,7 +1589,8 @@ class SqlGuard:
         while sel is not None:
             sources = self._row_sources(sel)
             if sel is outer:
-                return any(self._source_matches(s, quals) for s in sources) if quals else self._may_supply(sel, name)
+                return (any(self._source_matches(s, quals) for s in sources) or not self._qualifier_resolves(col)
+                        if quals else self._may_supply(sel, name))
             if quals:
                 found = any(self._source_matches(s, quals) for s in sources)
             else:
@@ -1555,6 +1599,10 @@ class SqlGuard:
                 return False
             sel = sel.find_ancestor(exp.Select)
         return False
+
+    def _qualifier_resolves(self, col: exp.Column) -> bool:
+        quals = [p.name.lower() for p in col.parts[:-1]][-2:]
+        return not quals or any(self._source_matches(s, quals) for sources in self._visible_scopes(col) for s in sources)
 
     def _require_order_free(self, node: exp.Expression, sel: exp.Expression,
                             keys: list[exp.Expression], pii: set[str], what: str) -> None:
